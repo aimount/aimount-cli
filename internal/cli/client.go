@@ -261,7 +261,9 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		if err != nil || len(raw) > 16<<20 {
 			return bad(s, "invalid_response")
 		}
-		v, err = decodeJSON(raw, false)
+		// An ambiguous 401 identity response must not authorize Device login.
+		strict := method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
+		v, err = decodeJSON(raw, strict)
 		if err != nil {
 			return bad(s, "invalid_response")
 		}

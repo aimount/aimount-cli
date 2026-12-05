@@ -701,9 +701,15 @@ func TestExecutableLogoutCanonicalHostPreservesForeignPAT(t *testing.T) {
 
 func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 	bin := buildBinary(t)
-	for _, cancelFlight := range []bool{false, true} {
-		t.Run(strconv.FormatBool(cancelFlight), func(t *testing.T) {
+	for _, scenario := range []string{"first-login", "revoked", "cancelled"} {
+		t.Run(scenario, func(t *testing.T) {
+			cancelFlight := scenario == "cancelled"
 			home := t.TempDir()
+			dir := filepath.Join(home, "config", "aimount")
+			if runtime.GOOS == "darwin" {
+				dir = filepath.Join(home, "Library/Application Support/aimount")
+			}
+			authPath := filepath.Join(dir, "auth.json")
 			fake := filepath.Join(home, "bin")
 			os.Mkdir(fake, 0700)
 			pidPath := filepath.Join(home, "pid")
@@ -712,6 +718,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 			}
 			entered := make(chan struct{})
 			cancels := 0
+			const revokedPAT = "revoked-synthetic-PAT"
 			token := "aim_pat_0123456789ABCDEF_" + strings.Repeat("A", 43)
 			release := make(chan struct{})
 			defer close(release)
@@ -737,6 +744,15 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 					cancels++
 					io.WriteString(w, `{}`)
 				case "/v0/auth/identity":
+					if r.Header.Get("Authorization") == "Bearer "+revokedPAT {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusUnauthorized)
+						io.WriteString(w, `{"error":{"code":"invalid_credential","message":"Unauthorized"}}`)
+						return
+					}
+					if r.Header.Get("Authorization") != "Bearer "+token {
+						t.Error("wrong PAT checked")
+					}
 					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 				case "/v0/organizations":
 					io.WriteString(w, `{"items":[],"next_cursor":null}`)
@@ -745,6 +761,14 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 				}
 			}))
 			defer s.Close()
+			if scenario == "revoked" {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(authPath, []byte(`{"tokens":{"`+s.URL+`":"`+revokedPAT+`"}}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			ca := filepath.Join(home, "ca.pem")
 			os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0600)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -786,23 +810,17 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 			if !cancelFlight && e != nil {
 				t.Fatalf("login failed: %v %s", e, out.Bytes())
 			}
-			if strings.Contains(out.String(), token) {
+			if strings.Contains(out.String(), token) || strings.Contains(out.String(), revokedPAT) {
 				t.Fatal("token disclosed")
 			}
-			dir := filepath.Join(home, ".config", "aimount")
-			if runtime.GOOS == "darwin" {
-				dir = filepath.Join(home, "Library/Application Support/aimount")
-			} else {
-				dir = filepath.Join(home, "config", "aimount")
-			}
-			b, e := os.ReadFile(filepath.Join(dir, "auth.json"))
+			b, e := os.ReadFile(authPath)
 			if cancelFlight {
 				if !os.IsNotExist(e) || cancels != 1 {
 					t.Fatal("cancel published or did not cancel once", e, cancels)
 				}
 			} else {
-				if e != nil || !bytes.Contains(b, []byte(token)) {
-					t.Fatal("PAT not saved", e)
+				if e != nil || !bytes.Contains(b, []byte(token)) || bytes.Contains(b, []byte(revokedPAT)) {
+					t.Fatal("new PAT did not replace any old PAT", e)
 				}
 				for _, action := range []string{"status", "logout"} {
 					p := exec.CommandContext(ctx, bin, "auth", action, "--api-url", s.URL, "--output", "json")
@@ -816,6 +834,65 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 						t.Fatal("bad auth result")
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestExecutableAuthLoginPreservesPATOnUnconfirmedRejection(t *testing.T) {
+	bin := buildBinary(t)
+	for _, tc := range []struct {
+		name, body, code string
+		status           int
+	}{
+		{"non-JSON", "Unauthorized", "invalid_response", 401},
+		{"missing code", `{"error":{"message":"Unauthorized"}}`, "request_failed", 401},
+		{"unrecognized code", `{"error":{"code":"authentication_required"}}`, "authentication_required", 401},
+		{"ambiguous code", `{"error":{"code":"authentication_required","code":"invalid_credential"}}`, "invalid_response", 401},
+		{"wrong status", `{"error":{"code":"invalid_credential"}}`, "invalid_credential", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const pat = "saved-synthetic-PAT"
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/v0/auth/identity" || r.Header.Get("Authorization") != "Bearer "+pat {
+					t.Error("unexpected request during credential check")
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer s.Close()
+			home := t.TempDir()
+			dir := filepath.Join(home, "config", "aimount")
+			if runtime.GOOS == "darwin" {
+				dir = filepath.Join(home, "Library/Application Support/aimount")
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "auth.json")
+			before := []byte(`{"tokens":{"` + s.URL + `":"` + pat + `"}}`)
+			if err := os.WriteFile(path, before, 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			for _, auth := range [][]string{{"status"}, {"login"}, {"login", "--application-credentials"}} {
+				cmd := exec.CommandContext(ctx, bin, append([]string{"auth", "--api-url", s.URL, "--output=json"}, auth...)...)
+				cmd.Env = isolatedEnv(home)
+				out, err := cmd.Output()
+				var envelope struct {
+					OK    bool
+					Error struct {
+						Code    string
+						Details struct{ Status int }
+					}
+				}
+				if err == nil || json.Unmarshal(out, &envelope) != nil || envelope.OK || envelope.Error.Code != tc.code || envelope.Error.Details.Status != tc.status || bytes.Contains(out, []byte(pat)) {
+					t.Errorf("auth %v: got error %q and HTTP status %d, want %q and %d (exit error: %v)", auth, envelope.Error.Code, envelope.Error.Details.Status, tc.code, tc.status, err)
+				}
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+				t.Fatal("unconfirmed rejection changed saved authorization", err)
 			}
 		})
 	}

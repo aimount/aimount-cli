@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -325,7 +326,7 @@ func (r *runner) run(o Options) (Result, error) {
 		identity, e = client.request(r.ctx, "GET", "/v0/auth/identity", "", "")
 		if e != nil {
 			a, ok := e.(*APIError)
-			if !(login && !explicitToken && ok && a.Status == 401) {
+			if !(login && !explicitToken && ok && a.Status == http.StatusUnauthorized && a.Code == "invalid_credential") {
 				return result, e
 			}
 			token = ""
