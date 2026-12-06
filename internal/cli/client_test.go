@@ -57,6 +57,54 @@ func TestApplyTransportCannotReplayOnReusedConnection(t *testing.T) {
 	}
 }
 
+func TestRevokeCredentialByNameFailsClosed(t *testing.T) {
+	const runtimePath = "/v0/projects/prj_0000000000000001/applications/app_0000000000000001/runtime-credentials"
+	const app = "app_0000000000000001"
+	const item = `{"id":"0000000000000001","name":"backend","application_id":"` + app + `","created_at":"2026-11-01T00:00:00Z"}`
+	runtimePage := func(row string) string { return `{"items":[` + row + `],"next_cursor":null}` }
+	for _, tc := range []struct{ label, group, first, next, code string }{
+		{"revoked-only", "runtime-keys", runtimePage(strings.TrimSuffix(item, "}") + `,"revoked_at":"2026-11-02T00:00:00Z"}`), "", "credential_not_found"},
+		{"multiple-pages", "runtime-keys", strings.Replace(runtimePage(item), "null", `"next"`, 1), runtimePage(strings.Replace(item, "0000000000000001", "0000000000000002", 1)), "credential_name_ambiguous"},
+		{"wrong-application", "runtime-keys", runtimePage(strings.Replace(item, app, "app_0000000000000002", 1)), "", "invalid_response"},
+		{"bad-later-page", "runtime-keys", strings.Replace(runtimePage(item), "null", `"next"`, 1), `{}`, "invalid_response"},
+		{"duplicate-field", "runtime-keys", runtimePage(strings.TrimSuffix(item, "}") + `,"name":"different"}`), "", "invalid_response"},
+		{"webhook-no-match", "webhook-secrets", `{"items":[]}`, "", "credential_not_found"},
+		{"webhook-ambiguous", "webhook-secrets", `{"items":[` + item + `,` + strings.Replace(item, "0000000000000001", "0000000000000002", 1) + `]}`, "", "credential_name_ambiguous"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			path := runtimePath
+			if tc.group == "webhook-secrets" {
+				path = strings.Replace(runtimePath, "runtime-credentials", "tool-secrets", 1)
+			}
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != path {
+					t.Errorf("unexpected %s %s; ambiguous or invalid inventory must not mutate", r.Method, r.URL.Path)
+					w.WriteHeader(404)
+					return
+				}
+				if r.URL.Query().Get("cursor") == "next" {
+					io.WriteString(w, tc.next)
+				} else {
+					io.WriteString(w, tc.first)
+				}
+			}))
+			defer s.Close()
+			o := Options{Command: tc.group, Args: []string{"revoke"}, CredentialName: "backend"}
+			_, err := manageApplicationCredentials(t.Context(), newClient(s.URL, "synthetic"), o, "prj_0000000000000001", app)
+			var code string
+			switch e := err.(type) {
+			case *APIError:
+				code = e.Code
+			case *CommandError:
+				code = e.Code
+			}
+			if code != tc.code {
+				t.Fatal("wrong revoke outcome", err)
+			}
+		})
+	}
+}
+
 func TestOptionsAndNormalization(t *testing.T) {
 	o, err := parseOptions([]string{"--root", ".", "plan", "--api-url", "https://API.example:443/base/", "--project", "prj_0000000000000001", "--output", "json"}, map[string]string{"AIMOUNT_API_URL": ""}, true)
 	if err != nil || o.API != "https://api.example/base" || !o.NonInteractive {

@@ -94,7 +94,7 @@ func printText(out io.Writer, result Result) {
 		}
 	case "runtime-keys list", "webhook-secrets list":
 		line("Application", value["application_id"])
-		items := objects(value["items"])
+		items, _ := value["items"].([]object)
 		if len(items) == 0 {
 			fmt.Fprintln(out, "No credentials found.")
 			return
@@ -106,9 +106,9 @@ func printText(out io.Writer, result Result) {
 				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", item["id"], item["name"], item["created_at"], str(item["expires_at"]), str(item["revoked_at"]))
 			}
 		} else {
-			fmt.Fprintln(table, "ID\tCREATED")
+			fmt.Fprintln(table, "ID\tNAME\tCREATED")
 			for _, item := range items {
-				fmt.Fprintf(table, "%s\t%s\n", item["id"], item["created_at"])
+				fmt.Fprintf(table, "%s\t%s\t%s\n", item["id"], item["name"], item["created_at"])
 			}
 		}
 		table.Flush()

@@ -174,17 +174,22 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 }
 
 type APIError struct {
-	Status     int
-	Code       string
-	RetryAfter float64
-	Unknown    bool
+	Status       int
+	Code         string
+	RetryAfter   float64
+	Unknown      bool
+	CredentialID string
 }
 
 func (e *APIError) Error() string {
 	if e.Unknown {
 		return "apply outcome unknown; preserve the original request and key"
 	}
-	return "API " + strconv.Itoa(e.Status) + ": " + e.Code
+	message := "API " + strconv.Itoa(e.Status) + ": " + e.Code
+	if e.CredentialID != "" {
+		message += " (credential ID " + e.CredentialID + ")"
+	}
+	return message
 }
 
 type Client struct {
@@ -261,8 +266,8 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		if err != nil || len(raw) > 16<<20 {
 			return bad(s, "invalid_response")
 		}
-		// An ambiguous 401 identity response must not authorize Device login.
-		strict := method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
+		// Reject ambiguous credential identities, names and conflict details.
+		strict := credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
 		v, err = decodeJSON(raw, strict)
 		if err != nil {
 			return bad(s, "invalid_response")
@@ -273,9 +278,16 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		return bad(s, "invalid_response")
 	}
 	if s < 200 || s >= 300 {
-		code := str(obj(m["error"])["code"])
+		problem := obj(m["error"])
+		code := str(problem["code"])
+		var credentialID string
 		if credential != "" {
 			code = safeCredentialError(s, code)
+			if code == "credential_name_conflict" {
+				if id := str(obj(problem["details"])["credential_id"]); credentialIDValid(id) {
+					credentialID = id
+				}
+			}
 		} else if !regexp.MustCompile(`^[a-z0-9_]{1,80}$`).MatchString(code) {
 			code = "request_failed"
 		}
@@ -289,7 +301,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				retry = 0
 			}
 		}
-		return nil, &APIError{s, code, retry, mutation && (s >= 500 || code == "idempotency_in_progress")}
+		return nil, &APIError{Status: s, Code: code, RetryAfter: retry, Unknown: mutation && (s >= 500 || code == "idempotency_in_progress"), CredentialID: credentialID}
 	}
 	if credential != "" {
 		want := map[string]int{"GET": 200, "POST": 201, "DELETE": 204}[method]

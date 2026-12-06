@@ -108,6 +108,26 @@ func TestCobraFlagCompatibility(t *testing.T) {
 	}
 }
 
+func TestCredentialNameArguments(t *testing.T) {
+	for _, group := range []string{"runtime-keys", "webhook-secrets"} {
+		for _, args := range [][]string{
+			{"create", "--secret-file", "value"},
+			{"create", "--secret-file", "value", "--name", "unsafe/name"},
+			{"create", "--secret-file", "value", "--name", "one", "--name", "two"},
+			{"list", "--name", "one"},
+			{"revoke"},
+			{"revoke", "--name="},
+			{"revoke", "--name", "unsafe/name"},
+			{"revoke", "0000000000000001", "--name", "one"},
+			{"revoke", "0000000000000001", "--name="},
+		} {
+			if _, err := parseOptions(append(append([]string{group}, args...), "--application", "paperdesk"), nil, false); err == nil {
+				t.Errorf("%s accepted %v", group, args)
+			}
+		}
+	}
+}
+
 func TestScopedFlagsKeepInterspersedPlacement(t *testing.T) {
 	for _, args := range [][]string{
 		{"--prune", "plan"},

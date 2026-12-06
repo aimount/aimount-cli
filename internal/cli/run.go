@@ -56,6 +56,9 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 			exit = 2
 		}
 		details = object{"status": ae.Status, "unknown": ae.Unknown, "retry_after": ae.RetryAfter}
+		if ae.CredentialID != "" {
+			details["credential_id"] = ae.CredentialID
+		}
 	}
 	diagnostics := []Diagnostic{}
 	var fe *FileError

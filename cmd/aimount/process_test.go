@@ -1107,38 +1107,51 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 		{"scope", "runtime-keys", "unscoped", "application_credentials_required"},
 		{"app-guard", "runtime-keys", "guard", "application_changed"},
 		{"symlink", "runtime-keys", "symlink", "credential_file_exists"},
-		{"pending-symlink", "runtime-keys", "pending-symlink", "credential_file_pending"},
+		{"parent-symlink", "runtime-keys", "parent-symlink", "credential_file_unavailable"},
 		{"refusal", "webhook-secrets", "refusal", "tool_secret_limit"},
+		{"conflict", "runtime-keys", "conflict", "credential_name_conflict"},
+		{"unsafe-conflict-id", "webhook-secrets", "unsafe-conflict-id", "credential_name_conflict"},
 		{"server-error", "webhook-secrets", "server-error", "credential_create_unknown"},
 		{"lost-response", "webhook-secrets", "lost-response", "credential_create_unknown"},
-		{"malformed", "runtime-keys", "wrong-target", "credential_create_unknown"},
+		{"crash", "runtime-keys", "crash", ""},
+		{"wrong-target", "runtime-keys", "wrong-target", "credential_create_unknown"},
+		{"wrong-token-id", "runtime-keys", "wrong-token-id", "credential_create_unknown"},
+		{"wrong-name", "webhook-secrets", "wrong-name", "credential_create_unknown"},
+		{"malformed-value", "webhook-secrets", "malformed-value", "credential_file_unconfirmed"},
 		{"race", "webhook-secrets", "race", "credential_file_unconfirmed"},
 		{"lost-stage", "runtime-keys", "lost-stage", "credential_file_unconfirmed"},
-		{"receipt-blocked", "webhook-secrets", "receipt-blocked", "credential_file_unconfirmed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			final := filepath.Join(home, "secret")
-			marker := final + ".pending"
-			if tc.scenario == "symlink" || tc.scenario == "pending-symlink" {
-				which := final
-				if tc.scenario == "pending-symlink" {
-					which = marker
-				}
-				if err := os.Symlink(filepath.Join(home, "missing"), which); err != nil {
+			switch tc.scenario {
+			case "symlink":
+				if err := os.Symlink(filepath.Join(home, "missing"), final); err != nil {
 					t.Fatal(err)
 				}
+			case "parent-symlink":
+				link := filepath.Join(home, "linked")
+				if err := os.Symlink(t.TempDir(), link); err != nil {
+					t.Fatal(err)
+				}
+				final = filepath.Join(link, "secret")
 			}
 			route := base + "/applications/" + app + "/tool-secrets"
 			value := "whsec_" + secret
 			runtimeKey := tc.group == "runtime-keys"
 			if runtimeKey {
 				route = base + "/applications/" + app + "/runtime-credentials"
-				value = "aim_runtime_" + id + "_" + secret
+				tokenID := id
+				if tc.scenario == "wrong-token-id" {
+					tokenID = "0000000000000004"
+				}
+				value = "aim_runtime_" + tokenID + "_" + secret
 			}
 			meta := `{"id":"` + id + `","created_at":"` + stamp + `","application_id":"` + app + `","name":"local_backend","future_hash":"` + value + `"}`
 			if tc.scenario == "wrong-target" {
 				meta = strings.Replace(meta, app, "app_0000000000000001", 1)
+			} else if tc.scenario == "wrong-name" {
+				meta = strings.Replace(meta, "local_backend", "wrong_name", 1)
 			}
 			var posts atomic.Int32
 			var lists atomic.Int32
@@ -1160,39 +1173,65 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				case "GET " + base + "/stack/bindings":
 					io.WriteString(w, `{"version":1,"bindings":[{"kind":"application","slug":"paperdesk","id":"`+app+`"}]}`)
 				case "POST " + route:
-					posts.Add(1)
+					attempt := posts.Add(1)
 					body, _ := io.ReadAll(r.Body)
-					if runtimeKey && (string(body) != `{"name":"local_backend"}` || r.Header.Get("Content-Type") != "application/json") || !runtimeKey && len(body) != 0 {
+					if string(body) != `{"name":"local_backend"}` || r.Header.Get("Content-Type") != "application/json" {
 						t.Error("wrong credential create wire body")
 					}
-					info, err := os.Stat(marker)
-					if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-						t.Error("owner-only pending marker absent at POST", err)
+					entries, err := filepath.Glob(filepath.Join(home, ".aimount-credential-*"))
+					if err != nil || len(entries) == 0 {
+						t.Error("private staging absent at POST", err)
+					}
+					for _, entry := range entries {
+						info, err := os.Lstat(entry)
+						if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() != 0 {
+							t.Error("staging must be an empty owner-only file before POST", err)
+						}
 					}
 					if _, err := os.Lstat(final); !os.IsNotExist(err) {
 						t.Error("final visible before file publication")
 					}
+					if _, err := os.Lstat(final + ".pending"); !os.IsNotExist(err) {
+						t.Error("unexpected pending marker at POST", err)
+					}
+					conflict := func(existingID string) {
+						w.WriteHeader(409)
+						io.WriteString(w, `{"error":{"code":"credential_name_conflict","message":"`+value+`","details":{"credential_id":"`+existingID+`","future_hash":"`+value+`"}}}`)
+					}
 					switch tc.scenario {
-					case "race":
-						close(entered)
-						<-release
-					case "lost-stage":
-						if err := os.Remove(filepath.Join(marker, "value")); err != nil {
-							t.Error("cannot simulate disappearing staging file", err)
+					case "race", "crash":
+						if attempt == 1 {
+							close(entered)
+							<-release
+						} else {
+							conflict(id)
+							return
 						}
-					case "receipt-blocked":
-						if err := os.Mkdir(filepath.Join(marker, "receipt.json"), 0700); err != nil {
-							t.Error("cannot simulate receipt creation failure", err)
+					case "lost-stage":
+						for _, entry := range entries {
+							if err := os.Remove(entry); err != nil {
+								t.Error("cannot simulate disappearing staging file", err)
+							}
 						}
 					case "refusal":
 						w.WriteHeader(409)
 						io.WriteString(w, `{"error":{"code":"tool_secret_limit","message":"`+value+`"}}`)
+						return
+					case "conflict":
+						conflict(id)
+						return
+					case "unsafe-conflict-id":
+						conflict(value)
 						return
 					case "server-error":
 						w.WriteHeader(503)
 						io.WriteString(w, `{"error":{"code":"`+strings.ToLower(value)+`"}}`)
 						return
 					case "lost-response":
+						if attempt > 1 {
+							conflict(id)
+							return
+						}
 						conn, _, err := w.(http.Hijacker).Hijack()
 						if err != nil {
 							t.Error(err)
@@ -1204,19 +1243,27 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 					w.WriteHeader(201)
 					if runtimeKey {
 						io.WriteString(w, `{"credential":`+meta+`,"token":"`+value+`"}`)
+					} else if tc.scenario == "malformed-value" {
+						io.WriteString(w, meta)
 					} else {
 						io.WriteString(w, strings.TrimSuffix(meta, "}")+`,"secret":"`+value+`"}`)
 					}
 				case "GET " + route:
 					lists.Add(1)
 					if runtimeKey && r.URL.RawQuery == "" {
-						io.WriteString(w, `{"items":[],"next_cursor":"synthetic+/"}`)
+						revoked := strings.TrimSuffix(strings.Replace(meta, id, "0000000000000003", 1), "}") + `,"revoked_at":"` + stamp + `"}`
+						io.WriteString(w, `{"items":[`+revoked+`],"next_cursor":"synthetic+/"}`)
 						return
 					}
-					if runtimeKey && r.URL.Query().Get("cursor") != "synthetic+/" {
-						t.Error("runtime key list did not advance cursor")
+					if runtimeKey {
+						if r.URL.Query().Get("cursor") != "synthetic+/" {
+							t.Error("runtime key list did not advance cursor")
+						}
+						expired := strings.TrimSuffix(meta, "}") + `,"expires_at":"2026-11-02T00:00:00Z"}`
+						io.WriteString(w, `{"items":[`+expired+`],"next_cursor":null}`)
+					} else {
+						io.WriteString(w, `{"items":[`+meta+`]}`)
 					}
-					io.WriteString(w, `{"items":[`+meta+`],"next_cursor":null}`)
 				case "DELETE " + route + "/" + id:
 					revokes.Add(1)
 					w.WriteHeader(204)
@@ -1270,75 +1317,93 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 					if len(envelope.Error.Details) != 0 || strings.Contains(envelope.Error.Message, id) {
 						t.Fatal("unknown issuance claimed a credential ID")
 					}
+				case "credential_name_conflict":
+					wantID := tc.scenario != "unsafe-conflict-id"
+					gotID, present := envelope.Error.Details["credential_id"]
+					if err.(*exec.ExitError).ExitCode() != 2 || envelope.Error.Details["status"] != float64(409) || present != wantID || wantID && gotID != id || strings.Contains(envelope.Error.Message, id) != wantID {
+						t.Fatal("wrong safe conflict status, code, or ID")
+					}
 				}
 				return envelope.Result
 			}
-			args := []string{"--secret-file", final}
-			if runtimeKey {
-				args = append(args, "--name", "local_backend")
-			}
+			args := []string{"--secret-file", final, "--name", "local_backend"}
 			cmd := command("create", args...)
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			if tc.scenario == "race" {
+			defer func() {
+				cancel()
+				_ = cmd.Wait()
+			}()
+			if tc.scenario == "race" || tc.scenario == "crash" {
 				select {
 				case <-entered:
 				case <-ctx.Done():
 					t.Fatal("POST did not arrive")
 				}
+				if tc.scenario == "crash" {
+					if err := cmd.Process.Kill(); err != nil {
+						t.Fatal(err)
+					}
+					if err := cmd.Wait(); err == nil {
+						t.Fatal("process did not stop")
+					}
+				}
 				raw, err := command("create", args...).CombinedOutput()
-				parse(raw, err, "create", "credential_file_pending")
-				if err := os.WriteFile(final, []byte("do not replace"), 0600); err != nil {
-					t.Fatal(err)
+				parse(raw, err, "create", "credential_name_conflict")
+				if tc.scenario == "race" {
+					if err := os.WriteFile(final, []byte("do not replace"), 0600); err != nil {
+						t.Fatal(err)
+					}
 				}
 				close(release)
 			}
-			err := cmd.Wait()
-			result := parse(out.Bytes(), err, "create", tc.expectedCode)
+			var result map[string]any
+			if tc.scenario != "crash" {
+				err := cmd.Wait()
+				result = parse(out.Bytes(), err, "create", tc.expectedCode)
+			}
 			expectedPosts := int32(1)
 			switch tc.scenario {
-			case "unscoped", "guard", "symlink", "pending-symlink":
+			case "unscoped", "guard", "symlink", "parent-symlink":
 				expectedPosts = 0
+			case "race", "crash":
+				expectedPosts = 2
 			}
-			if posts.Load() != expectedPosts {
-				t.Fatalf("unexpected POST count: %d", posts.Load())
+			if posts.Load() != expectedPosts || revokes.Load() != 0 {
+				t.Fatalf("unexpected mutation count: POST=%d DELETE=%d", posts.Load(), revokes.Load())
 			}
-			_, err = os.Lstat(marker)
-			if (err == nil) != (tc.expectedCode == "credential_create_unknown" || tc.expectedCode == "credential_file_unconfirmed" || tc.scenario == "pending-symlink") {
-				t.Fatal("wrong pending marker state", err)
-			}
-			receiptPath := filepath.Join(marker, "receipt.json")
-			switch tc.scenario {
-			case "race", "lost-stage":
-				receipt, err := os.ReadFile(receiptPath)
-				info, statErr := os.Stat(receiptPath)
-				var fields map[string]string
-				if err != nil || statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || json.Unmarshal(receipt, &fields) != nil || len(fields) != 2 || fields["id"] != id || fields["application_id"] != app {
-					t.Fatal("receipt does not contain only the validated metadata in a private file", err, statErr)
-				}
-			case "receipt-blocked":
-				staged, err := os.ReadFile(filepath.Join(marker, "value"))
-				if err != nil || len(staged) != 0 {
-					t.Fatal("secret staging started before receipt storage", err)
-				}
-			default:
-				if _, err := os.Lstat(receiptPath); tc.expectedCode == "credential_create_unknown" && !os.IsNotExist(err) {
-					t.Fatal("unknown issuance produced a trusted receipt", err)
-				}
-			}
-			if tc.scenario == "receipt-blocked" || tc.scenario == "lost-stage" {
-				if _, err := os.Lstat(final); !os.IsNotExist(err) {
-					t.Fatal("secret published despite local file failure", err)
-				}
-			}
-			if tc.expectedCode == "credential_create_unknown" || tc.expectedCode == "credential_file_unconfirmed" {
+			if tc.scenario == "lost-response" {
 				raw, err := command("create", args...).CombinedOutput()
-				parse(raw, err, "create", "credential_file_pending")
-				if posts.Load() != expectedPosts {
-					t.Fatal("unreconciled marker allowed another POST")
+				parse(raw, err, "create", "credential_name_conflict")
+				if posts.Load() != 2 {
+					t.Fatal("manual retry did not reach the server once")
+				}
+			}
+			if tc.expectedCode == "credential_name_conflict" {
+				text := command("create", args...)
+				text.Args = append(text.Args[:3], text.Args[4:]...) // Drop --output=json.
+				raw, err := text.CombinedOutput()
+				if err == nil || !bytes.Contains(raw, []byte("credential_name_conflict")) || bytes.Contains(raw, []byte(id)) != (tc.scenario == "conflict") || bytes.Contains(raw, []byte(value)) {
+					t.Fatal("text did not report only safe conflict data", err)
+				}
+			}
+			if _, err := os.Lstat(final + ".pending"); !os.IsNotExist(err) {
+				t.Fatal("unexpected pending marker", err)
+			}
+			entries, err := filepath.Glob(filepath.Join(home, ".aimount-credential-*"))
+			wantStages := 0
+			if tc.scenario == "crash" {
+				wantStages = 1
+			}
+			if err != nil || len(entries) != wantStages {
+				t.Fatal("wrong staging state after create", entries, err)
+			}
+			if tc.scenario != "success" && tc.scenario != "race" && tc.scenario != "symlink" {
+				if _, err := os.Lstat(final); !os.IsNotExist(err) {
+					t.Fatal("secret published despite failed create", err)
 				}
 			}
 			if tc.scenario == "race" {
@@ -1353,18 +1418,27 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				if err != nil || statErr != nil || string(b) != value || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
 					t.Fatal("secret file missing, wrong, or not owner-only", err, statErr)
 				}
-				if result["id"] != id || result["application_id"] != app {
+				if result["id"] != id || result["application_id"] != app || result["name"] != "local_backend" {
 					t.Fatal("create metadata missing")
 				}
 				raw, err := command("list").CombinedOutput()
 				items, _ := parse(raw, err, "list", "")["items"].([]any)
-				if len(items) != 1 || items[0].(map[string]any)["id"] != id || lists.Load() != map[bool]int32{true: 2, false: 1}[runtimeKey] {
+				pages := int32(1)
+				if runtimeKey {
+					pages = 2
+				}
+				if len(items) != int(pages) || items[len(items)-1].(map[string]any)["id"] != id || items[len(items)-1].(map[string]any)["name"] != "local_backend" || lists.Load() != pages {
 					t.Fatal("wrong list results")
 				}
 				raw, err = command("revoke", id).CombinedOutput()
 				result = parse(raw, err, "revoke", "")
-				if result["id"] != id || result["revoked"] != true || revokes.Load() != 1 {
-					t.Fatal("exact-ID revoke not acknowledged")
+				if result["id"] != id || result["revoked"] != true || revokes.Load() != 1 || lists.Load() != pages {
+					t.Fatal("exact-ID revoke did not bypass listing")
+				}
+				raw, err = command("revoke", "--name", "local_backend").CombinedOutput()
+				result = parse(raw, err, "revoke", "")
+				if result["id"] != id || result["revoked"] != true || revokes.Load() != 2 || lists.Load() != 2*pages {
+					t.Fatal("revoke by name did not delete the exact unrevoked ID after all pages")
 				}
 			}
 		})

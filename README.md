@@ -135,33 +135,38 @@ mkdir -m 700 ./local-secrets  # Keep this directory out of version control
 # Use the linked Project or pass --project explicitly.
 aimount runtime-keys create --application paperdesk --name backend --secret-file ./local-secrets/runtime
 
-aimount webhook-secrets create --application paperdesk --secret-file ./local-secrets/webhook
+aimount webhook-secrets create --application paperdesk --name webhook --secret-file ./local-secrets/webhook
 
 aimount runtime-keys list --application paperdesk --output json
 aimount webhook-secrets list --application paperdesk --output json
 aimount runtime-keys revoke 0000000000000001 --application paperdesk
-aimount webhook-secrets revoke 0000000000000002 --application paperdesk
+aimount webhook-secrets revoke --name webhook --application paperdesk
 ```
 
 Each command resolves the explicit slug or alias in the selected Project.
-Automation can pass `--expect-application-id` to reject a changed binding. Create
-writes the exact one-time value, with no newline, to a new `0600` file in an
-existing user-owned directory that is not group/other writable. It never replaces
-an entry or prints the value. JSON create/revoke results expose `.result.id` and
-`.result.application_id`; list exposes `.result.items` and `.result.application_id`.
+Automation can pass `--expect-application-id` to reject a changed binding. Both
+create commands require `--name`. A name is unique within its Application and
+credential kind until explicitly revoked; an expired runtime key still holds its
+name. Create writes the exact one-time value, with no newline, to a new `0600`
+file in an existing user-owned directory that is not group/other writable. It
+never overwrites a file or prints the value. JSON create/revoke results expose
+`.result.id` and `.result.application_id`; list exposes `.result.items` and
+`.result.application_id`. Revoke accepts either an exact ID or `--name`, never
+both. Revoke by name requires exactly one unrevoked match in the Application.
 
-If issuance or publication is uncertain, do not retry or use that destination,
-even if a file exists. Keep the adjacent `<secret-file>.pending` marker. After
-validating a create response, the CLI saves an owner-only `receipt.json` in the
-marker with only `id` and `application_id` before it publishes the value. If
-local publication does not complete, `credential_file_unconfirmed` reports
-those IDs in text and in JSON `.error.details`, even if receipt storage failed.
-`credential_create_unknown` means issuance could not be confirmed; it reports
-no credential ID. List metadata for the same Application and explicitly revoke
-an identified unusable credential by its exact ID. Only remove the marker and
-any unusable file after reconciliation. The marker can also contain a private
-staging file with the value. CLI does not create a replacement or revoke
-an existing credential automatically.
+`credential_create_unknown` means issuance could not be confirmed. You can list
+metadata or explicitly retry with the **same name** in the **same Application**;
+a live name reservation returns `credential_name_conflict` (HTTP 409) with the
+existing ID in `.error.details.credential_id`. That conflict does not prove which
+attempt created the credential, and it does not recover the one-time value.
+`credential_file_unconfirmed` means issuance was confirmed but file delivery was
+not; the credential ID and Application ID appear in text and in JSON
+`.error.details.id` and `.error.details.application_id`. Do not trust an
+unconfirmed destination without reconciliation. A killed process may leave a
+private `.aimount-credential-*` temporary file; it does not block retries. Treat
+it as secret material and remove it after reconciliation. Explicitly revoke an
+unusable credential before creating a replacement. The CLI never retries,
+overwrites, or revokes automatically.
 
 ## Authored files
 

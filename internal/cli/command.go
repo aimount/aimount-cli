@@ -130,9 +130,9 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 				{"application", "Application slug or alias in the target Project (required)", &o.Application},
 				{"expect-application-id", "Refuse if the slug resolves to a different Application ID", &o.ExpectedApplicationID},
 				{"secret-file", "New file to receive the one-time secret (required)", &o.SecretFile},
-				{"name", "Name for the runtime key (required)", &o.CredentialName},
+				{"name", "Credential name (required for create; alternative to the ID for revoke)", &o.CredentialName},
 			} {
-				if f.name == "secret-file" && action != "create" || f.name == "name" && (action != "create" || name != "runtime-keys") {
+				if f.name == "secret-file" && action != "create" || f.name == "name" && action == "list" {
 					continue
 				}
 				input := &stringOption{target: f.target}
@@ -140,12 +140,14 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 				cmd.Flags().Var(input, f.name, f.usage)
 			}
 			if action == "revoke" {
-				cmd.Use = "revoke <credential-id>"
+				cmd.Use = "revoke (<credential-id> | --name <name>)"
 			}
 			cmd.Args = func(cmd *cobra.Command, args []string) error {
 				if action == "revoke" {
-					if len(args) != 1 || !credentialIDValid(args[0]) {
-						return commandError("command_invalid", "Provide one exact credential ID", 1)
+					byID := len(args) == 1 && credentialIDValid(args[0]) && !cmd.Flags().Changed("name")
+					byName := len(args) == 0 && nameRE.MatchString(o.CredentialName)
+					if !byID && !byName {
+						return commandError("command_invalid", "Provide either one exact credential ID or a valid --name, not both", 1)
 					}
 				} else if err := noArgs(cmd, args); err != nil {
 					return err
@@ -159,8 +161,8 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 				if action == "create" && o.SecretFile == "" {
 					return commandError("command_invalid", "Provide --secret-file", 1)
 				}
-				if action == "create" && name == "runtime-keys" && !nameRE.MatchString(o.CredentialName) {
-					return commandError("command_invalid", "Provide a valid runtime key --name", 1)
+				if action == "create" && !nameRE.MatchString(o.CredentialName) {
+					return commandError("command_invalid", "Provide a valid credential --name", 1)
 				}
 				return nil
 			}
