@@ -51,7 +51,7 @@ func TestStablePullPreservesUnmanagedAndRejectsChanges(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "stack")
 	os.Mkdir(root, 0750)
-	writeFiles(t, root, map[string]string{"models/old.yaml": "old", "unknown.txt": "preserved"})
+	writeFiles(t, root, map[string]string{"models/old.yaml": modelYAML, "unknown.txt": "preserved"})
 	os.Chmod(filepath.Join(root, "unknown.txt"), 0640)
 	before, err := os.Stat(root)
 	if err != nil {
@@ -60,13 +60,13 @@ func TestStablePullPreservesUnmanagedAndRejectsChanges(t *testing.T) {
 	if err := os.Symlink("unknown.txt", filepath.Join(root, "relative-link")); err != nil {
 		t.Fatal(err)
 	}
-	prepare := func() (map[string]string, []string, error) {
-		return map[string]string{"models/new.yaml": "new\n"}, []string{"models/old.yaml"}, nil
+	prepare := func() (map[string]string, error) {
+		return map[string]string{"models/new.yaml": modelYAML}, nil
 	}
 	var staged os.FileInfo
 	if _, err := testPull(t, root, prepare, func(stage string) error {
 		b, _ := os.ReadFile(filepath.Join(stage, "models/new.yaml"))
-		if string(b) != "new\n" {
+		if string(b) != modelYAML {
 			t.Fatal("stage missing")
 		}
 		staged, err = os.Stat(filepath.Join(stage, "models/new.yaml"))
@@ -94,17 +94,17 @@ func TestStablePullPreservesUnmanagedAndRejectsChanges(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "models/old.yaml")); !os.IsNotExist(err) {
 		t.Fatal("old managed remains")
 	}
-	_, err = testPull(t, root, func() (map[string]string, []string, error) {
+	_, err = testPull(t, root, func() (map[string]string, error) {
 		os.WriteFile(filepath.Join(root, "unknown.txt"), []byte("edited"), 0640)
-		return map[string]string{"models/new.yaml": "new"}, []string{"models/new.yaml"}, nil
+		return map[string]string{"models/new.yaml": modelYAML}, nil
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.Remove(filepath.Join(root, "models/new.yaml"))
 	os.Symlink("../unknown.txt", filepath.Join(root, "models/new.yaml"))
-	_, err = testPull(t, root, func() (map[string]string, []string, error) {
-		return map[string]string{"models/new.yaml": "bad"}, nil, nil
+	_, err = testPull(t, root, func() (map[string]string, error) {
+		return map[string]string{"models/new.yaml": "bad"}, nil
 	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatal(err)
@@ -115,8 +115,8 @@ func TestPullDetectsManagedContentModeAndDiscoveryChanges(t *testing.T) {
 	for _, change := range []string{"content", "mode", "added", "removed"} {
 		t.Run(change, func(t *testing.T) {
 			root := t.TempDir()
-			writeFiles(t, root, map[string]string{"models/old.yaml": "original"})
-			_, err := testPull(t, root, func() (map[string]string, []string, error) {
+			writeFiles(t, root, map[string]string{"models/old.yaml": modelYAML})
+			_, err := testPull(t, root, func() (map[string]string, error) {
 				switch change {
 				case "content":
 					os.WriteFile(filepath.Join(root, "models/old.yaml"), []byte("edited"), 0600)
@@ -127,7 +127,7 @@ func TestPullDetectsManagedContentModeAndDiscoveryChanges(t *testing.T) {
 				case "removed":
 					os.Remove(filepath.Join(root, "models/old.yaml"))
 				}
-				return map[string]string{"models/new.yaml": "new"}, []string{"models/old.yaml"}, nil
+				return map[string]string{"models/new.yaml": "new"}, nil
 			}, nil)
 			if err == nil || !strings.Contains(err.Error(), "local root changed") {
 				t.Fatal("managed change was not fenced", err)
@@ -142,23 +142,23 @@ func TestPullDetectsManagedContentModeAndDiscoveryChanges(t *testing.T) {
 func TestPullWholeOperationLockAndRefusedStage(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "stack")
 	os.Mkdir(root, 0700)
-	writeFiles(t, root, map[string]string{"models/old.yaml": "old"})
-	_, e := testPull(t, root, func() (map[string]string, []string, error) {
-		_, e := testPull(t, root, func() (map[string]string, []string, error) { t.Fatal("second prepare entered"); return nil, nil, nil }, nil)
+	writeFiles(t, root, map[string]string{"models/old.yaml": modelYAML})
+	_, e := testPull(t, root, func() (map[string]string, error) {
+		_, e := testPull(t, root, func() (map[string]string, error) { t.Fatal("second prepare entered"); return nil, nil }, nil)
 		if e == nil || !strings.Contains(e.Error(), "another resource command owns") {
 			t.Fatal(e)
 		}
-		return map[string]string{"models/new.yaml": "new"}, []string{"models/old.yaml"}, nil
+		return map[string]string{"models/new.yaml": "new"}, nil
 	}, func(stage string) error { return commandError("validation_failed", "candidate refused", 1) })
 	if e == nil || !strings.Contains(e.Error(), "candidate refused") {
 		t.Fatal(e)
 	}
-	if b, _ := os.ReadFile(filepath.Join(root, "models/old.yaml")); string(b) != "old" {
+	if b, _ := os.ReadFile(filepath.Join(root, "models/old.yaml")); string(b) != modelYAML {
 		t.Fatal("refusal lost root")
 	}
 }
 
-func testPull(t *testing.T, root string, prepare func() (map[string]string, []string, error), validate func(string) error) (map[string]string, error) {
+func testPull(t *testing.T, root string, prepare func() (map[string]string, error), validate func(string) error) (map[string]string, error) {
 	t.Helper()
 	root, lock, err := openResourceRoot(root)
 	if err != nil {
@@ -168,7 +168,9 @@ func testPull(t *testing.T, root string, prepare func() (map[string]string, []st
 	if err := noPendingPull(root); err != nil {
 		return nil, err
 	}
-	return replaceRoot(context.Background(), root, prepare, validate)
+	return replaceRoot(context.Background(), root, func(pullSnapshot) (map[string]string, error) {
+		return prepare()
+	}, validate)
 }
 
 func TestLocalStateSymlinkMalformedAndFreshAuthRefusal(t *testing.T) {

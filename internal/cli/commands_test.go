@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -218,6 +219,13 @@ func TestActualPullPreservesLocatorsThroughAliasAndDetectsChangedBindings(t *tes
 			t.Fatal(e)
 		}
 		r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_TOKEN": "synthetic"}, errOut: io.Discard}
+		withoutForce := o
+		withoutForce.Force = false
+		_, err := r.run(withoutForce)
+		var refused *CommandError
+		if !errors.As(err, &refused) || refused.Code != "force_required" || reads != 0 {
+			t.Fatalf("existing snapshot should require force before requesting Stack bindings: %v", err)
+		}
 		_, e = r.run(o)
 		s.Close()
 		if changed {
@@ -235,7 +243,7 @@ func TestActualPullPreservesLocatorsThroughAliasAndDetectsChangedBindings(t *tes
 				t.Fatal(e)
 			}
 			i, e := inspect(root)
-			if e != nil || wire(i.Locators) != `{"application/product/tool_endpoint/url":"MY_URL"}` {
+			if e != nil || wire(i.locators) != `{"application/product/tool_endpoint/url":"MY_URL"}` {
 				t.Fatal(i, e)
 			}
 			if _, e := os.Stat(filepath.Join(root, "applications/old_product.yaml")); !os.IsNotExist(e) {

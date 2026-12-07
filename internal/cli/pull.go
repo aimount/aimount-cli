@@ -130,34 +130,52 @@ func writePullFile(root *os.Root, path string, data []byte, mode os.FileMode) er
 
 // Snapshot only authored files: unrelated edits do not affect publication.
 func snapshotPull(ctx context.Context, path string) (map[string]pullEntry, error) {
+	snapshot, err := readPullSnapshot(ctx, path, false)
+	return snapshot.files, err
+}
+
+type pullSnapshot struct {
+	files      map[string]pullEntry
+	locators   map[string]string
+	legacyPath string
+}
+
+func readPullSnapshot(ctx context.Context, path string, inspect bool) (pullSnapshot, error) {
 	if ctx.Err() != nil {
-		return nil, commandError("cancelled", "Cancelled", 3)
+		return pullSnapshot{}, commandError("cancelled", "Cancelled", 3)
 	}
-	state := map[string]pullEntry{}
 	r, err := os.OpenRoot(path)
 	if err != nil {
-		return nil, err
+		return pullSnapshot{}, err
 	}
 	defer r.Close()
+	snapshot := pullSnapshot{files: map[string]pullEntry{}, locators: map[string]string{}}
+	var inspectionErr error
 	err = caught(func() {
-		for _, name := range discover(path).Managed {
+		for _, file := range discover(path).managed {
 			if ctx.Err() != nil {
 				return
 			}
-			if err := managedPath(path, name); err != nil {
+			if err := managedPath(path, file.path); err != nil {
 				fail(path, err.Error())
 			}
-			data, mode, err := pullFile(r, name)
+			data, mode, err := pullFile(r, file.path)
 			if err != nil || data == nil {
 				fail(path, "unreadable managed file")
 			}
-			state[name] = pullEntry{Path: name, Before: pullHash(data), Mode: uint32(mode)}
+			snapshot.files[file.path] = pullEntry{Path: file.path, Before: pullHash(data), Mode: uint32(mode)}
+			if inspect && file.kind != "" && inspectionErr == nil && snapshot.legacyPath == "" {
+				inspectionErr = snapshot.inspectDefinition(path, file, data)
+			}
 		}
 	})
 	if ctx.Err() != nil {
-		return nil, commandError("cancelled", "Cancelled", 3)
+		return pullSnapshot{}, commandError("cancelled", "Cancelled", 3)
 	}
-	return state, err
+	if err != nil {
+		return pullSnapshot{}, err
+	}
+	return snapshot, inspectionErr
 }
 
 func preparePull(ctx context.Context, path string, files map[string]string, beforeState map[string]pullEntry, validate func(string) error) (pullState, error) {

@@ -205,16 +205,16 @@ func openResourceRoot(root string) (string, *os.File, error) {
 	return root, lock, e
 }
 
-func replaceRoot(ctx context.Context, root string, prepare func() (map[string]string, []string, error), validate func(string) error) (map[string]string, error) {
-	before, e := snapshotPull(ctx, root)
+func replaceRoot(ctx context.Context, root string, prepare func(pullSnapshot) (map[string]string, error), validate func(string) error) (map[string]string, error) {
+	before, e := readPullSnapshot(ctx, root, true)
 	if e != nil {
 		return nil, e
 	}
-	files, _, e := prepare()
+	files, e := prepare(before)
 	if e != nil {
 		return nil, e
 	}
-	journal, e := preparePull(ctx, root, files, before, validate)
+	journal, e := preparePull(ctx, root, files, before.files, validate)
 	if e != nil {
 		return nil, e
 	}
