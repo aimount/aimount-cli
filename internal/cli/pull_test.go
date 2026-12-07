@@ -223,7 +223,7 @@ func TestPullWriteFailureRollsBackAlreadyPublishedFiles(t *testing.T) {
 
 func TestPullRefusesPhysicalPathAliasesBeforePublication(t *testing.T) {
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"models/FOO.yaml": "original"})
+	writeFiles(t, root, map[string]string{"models/FOO.yaml": modelYAML})
 	old, err := os.Stat(filepath.Join(root, "models/FOO.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -235,14 +235,14 @@ func TestPullRefusesPhysicalPathAliasesBeforePublication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err = testPull(t, root, func() (map[string]string, []string, error) {
-		return map[string]string{"models/foo.yaml": "new"}, []string{"models/FOO.yaml"}, nil
+	_, err = testPull(t, root, func() (map[string]string, error) {
+		return map[string]string{"models/foo.yaml": "new"}, nil
 	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "same physical file") {
 		t.Fatalf("aliased paths not refused in preflight: %v", err)
 	}
 	data, e := os.ReadFile(filepath.Join(root, "models/FOO.yaml"))
-	if e != nil || string(data) != "original" {
+	if e != nil || string(data) != modelYAML {
 		t.Fatal("preflight lost original", e)
 	}
 	if err := noPendingPull(root); err != nil {

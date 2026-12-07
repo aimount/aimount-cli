@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +11,10 @@ import (
 	"strings"
 	"testing"
 )
+
+func inspect(root string) (pullSnapshot, error) {
+	return readPullSnapshot(context.Background(), root, true)
+}
 
 const modelYAML = `version: 1
 kind: model
@@ -79,7 +85,7 @@ func TestCompleteLoadBeforeSecretsAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := render(g, inv.Locators)
+	files, err := render(g, inv.locators)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +137,8 @@ func TestDiscoveryAggregatesAndPreservesOrphans(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"agents/orphan/instruction.md", "models/a.yaml", "models/b.yaml"}
-	if got := discover(root).Managed; !slices.Equal(got, want) {
+	managed, err := snapshotPull(context.Background(), root)
+	if got := slices.Sorted(maps.Keys(managed)); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("managed files: got %v, want %v", got, want)
 	}
 	if _, err := inspect(root); err == nil || !strings.Contains(err.Error(), "models/a.yaml: expected mapping") {
@@ -562,8 +569,8 @@ func TestApplicationFilesStrictFixedDepthAndCanonical(t *testing.T) {
 		t.Fatal("empty Application not discovered", err, wire(g))
 	}
 	i, err := inspect(root)
-	if err != nil || wire(i.Managed) != `["applications/renamed.yaml"]` {
-		t.Fatal("wrong Application discovery", i.Managed, err)
+	if err != nil || wire(slices.Sorted(maps.Keys(i.files))) != `["applications/renamed.yaml"]` {
+		t.Fatal("wrong Application discovery", i.files, err)
 	}
 	files, err := render(g, nil)
 	if err != nil || files["applications/product.yaml"] != applicationYAML {
@@ -722,7 +729,7 @@ func TestApplicationToolEndpointRoundTripsWithoutEnvURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err = render(g, inv.Locators)
+	files, err = render(g, inv.locators)
 	if err != nil || files["applications/product.yaml"] != env {
 		t.Fatal("local locator not preserved", err, files["applications/product.yaml"])
 	}

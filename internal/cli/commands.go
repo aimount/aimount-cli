@@ -540,36 +540,32 @@ func (r *runner) run(o Options) (Result, error) {
 	path := "/v0/projects/" + projectID + "/stack"
 	if o.Command == "pull" {
 		var baseline object
-		files, e := replaceRoot(r.ctx, o.Root, func() (map[string]string, []string, error) {
-			local, e := inspect(o.Root)
-			if e != nil {
-				return nil, nil, e
-			}
-			if len(local.Managed) > 0 && !o.Force {
-				return nil, nil, commandError("force_required", "Existing managed files require --force", 1)
+		files, e := replaceRoot(r.ctx, o.Root, func(local pullSnapshot) (map[string]string, error) {
+			if len(local.files) > 0 && !o.Force {
+				return nil, commandError("force_required", "Existing managed files require --force", 1)
 			}
 			if local.legacyPath != "" {
-				return nil, nil, &FileError{Diagnostic{"schema", local.legacyPath, "Legacy Stack YAML; manually rename root name to slug and spec.display_name to spec.name where present, keep from_env unchanged, then retry pull"}}
+				return nil, &FileError{Diagnostic{"schema", local.legacyPath, "Legacy Stack YAML; manually rename root name to slug and spec.display_name to spec.name where present, keep from_env unchanged, then retry pull"}}
 			}
-			if len(local.Locators) > 0 {
-				baseline, e = client.request(r.ctx, "GET", path+"/bindings", "", "")
-				if e != nil {
-					return nil, nil, e
+			if len(local.locators) > 0 {
+				var err error
+				baseline, err = client.request(r.ctx, "GET", path+"/bindings", "", "")
+				if err != nil {
+					return nil, err
 				}
 			}
 			g, e := client.stack(r.ctx, projectID)
 			if e != nil {
-				return nil, nil, e
+				return nil, e
 			}
-			locs := local.Locators
+			locs := local.locators
 			if baseline != nil {
-				locs, e = pullLocators(g, local.Locators, objects(baseline["bindings"]))
+				locs, e = pullLocators(g, local.locators, objects(baseline["bindings"]))
 				if e != nil {
-					return nil, nil, e
+					return nil, e
 				}
 			}
-			files, e := render(g, locs)
-			return files, local.Managed, e
+			return render(g, locs)
 		}, func(stage string) error {
 			staged, e := load(stage, nil, true)
 			if e != nil {

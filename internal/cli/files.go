@@ -616,35 +616,32 @@ func safeText(root, path string) string {
 	return string(b)
 }
 
-type definition struct{ path, kind string }
+// A managed instruction has no YAML kind.
+type managedFile struct{ path, kind string }
 type packageFiles struct {
 	folder           string
 	children, nested []string
 }
 type inventory struct {
-	Managed       []string
-	Locators      map[string]string
-	legacyPath    string
+	managed       []managedFile
 	models        []string
 	applications  []string
 	tools, agents []packageFiles
-	definitions   []definition
 }
 
 func discover(root string) inventory {
-	i := inventory{Locators: map[string]string{}}
+	var i inventory
+	var instructions []managedFile
 	for _, f := range entries(filepath.Join(root, "applications")) {
 		if strings.HasSuffix(f, ".yaml") {
 			i.applications = append(i.applications, f)
-			i.definitions = append(i.definitions, definition{"applications/" + f, "application"})
-			i.Managed = append(i.Managed, "applications/"+f)
+			i.managed = append(i.managed, managedFile{"applications/" + f, "application"})
 		}
 	}
 	for _, f := range entries(filepath.Join(root, "models")) {
 		if strings.HasSuffix(f, ".yaml") {
 			i.models = append(i.models, f)
-			i.definitions = append(i.definitions, definition{"models/" + f, "model"})
-			i.Managed = append(i.Managed, "models/"+f)
+			i.managed = append(i.managed, managedFile{"models/" + f, "model"})
 		}
 	}
 	for _, dir := range []string{"tools", "agents"} {
@@ -662,23 +659,21 @@ func discover(root string) inventory {
 			files := []string{}
 			if slices.Contains(children, parent+".yaml") {
 				rel := dir + "/" + folder + "/" + parent + ".yaml"
-				i.Managed = append(i.Managed, rel)
-				i.definitions = append(i.definitions, definition{rel, parent})
+				i.managed = append(i.managed, managedFile{rel, parent})
 			}
 			if dir == "agents" {
 				if slices.Contains(children, "policies") {
 					fail("agents/"+folder+"/policies", "Agent Policies are unsupported; remove this directory and declare Plans in applications/*.yaml", "discovery")
 				}
 				if slices.Contains(children, "instruction.md") {
-					i.Managed = append(i.Managed, dir+"/"+folder+"/instruction.md")
+					instructions = append(instructions, managedFile{path: dir + "/" + folder + "/instruction.md"})
 				}
 			} else {
 				for _, f := range entries(filepath.Join(p, "contracts")) {
 					if strings.HasSuffix(f, ".yaml") {
 						files = append(files, f)
 						rel := dir + "/" + folder + "/contracts/" + f
-						i.Managed = append(i.Managed, rel)
-						i.definitions = append(i.definitions, definition{rel, "tool_contract"})
+						i.managed = append(i.managed, managedFile{rel, "tool_contract"})
 					}
 				}
 			}
@@ -690,46 +685,46 @@ func discover(root string) inventory {
 			}
 		}
 	}
-	sort.Strings(i.Managed)
+	i.managed = append(i.managed, instructions...)
 	return i
 }
-func inspect(root string) (inv inventory, err error) {
-	root, e := filepath.EvalSymlinks(root)
-	if e != nil {
-		return inv, errors.New("unreadable root")
+func (snapshot *pullSnapshot) inspectDefinition(root string, d managedFile, data []byte) error {
+	if len(data) > 256<<10 {
+		return &FileError{Diagnostic{"discovery", filepath.Join(root, d.path), "invalid resource file"}}
 	}
-	err = caught(func() {
-		inv = discover(root)
-		for _, d := range inv.definitions {
-			raw := safeText(root, filepath.Join(root, d.path))
-			doc, e := parseYAML(raw, d.path)
-			if e != nil {
-				panic(e)
-			}
-			if addressField(d.kind) == "slug" {
-				_, oldAddress := doc["name"]
-				_, oldLabel := obj(doc["spec"])["display_name"]
-				if oldAddress || oldLabel {
-					inv.legacyPath = d.path
-					return
-				}
-			}
-			if doc["kind"] == "model" && nameRE.MatchString(str(doc["slug"])) {
-				for _, n := range objects(obj(doc["spec"])["nodes"]) {
-					loc := str(obj(obj(n["credentials"])["api_key"])["from_env"])
-					if nameRE.MatchString(str(n["name"])) && envRE.MatchString(loc) {
-						inv.Locators["model/"+str(doc["slug"])+"/"+str(n["name"])+"/key"] = loc
-					}
-				}
-			}
-			if doc["kind"] == "application" && nameRE.MatchString(str(doc["slug"])) {
-				if loc := str(obj(obj(doc["spec"])["tool_endpoint"])["from_env"]); envRE.MatchString(loc) {
-					inv.Locators["application/"+str(doc["slug"])+"/tool_endpoint/url"] = loc
-				}
+	if !utf8.Valid(data) {
+		return &FileError{Diagnostic{"discovery", filepath.Join(root, d.path), "unreadable UTF-8 file"}}
+	}
+	doc, err := parseYAML(string(data), d.path)
+	if err != nil {
+		return err
+	}
+	if addressField(d.kind) == "slug" {
+		_, oldAddress := doc["name"]
+		_, oldLabel := obj(doc["spec"])["display_name"]
+		if oldAddress || oldLabel {
+			snapshot.legacyPath = d.path
+			return nil
+		}
+	}
+	slug := str(doc["slug"])
+	if !nameRE.MatchString(slug) {
+		return nil
+	}
+	switch doc["kind"] {
+	case "model":
+		for _, n := range objects(obj(doc["spec"])["nodes"]) {
+			loc := str(obj(obj(n["credentials"])["api_key"])["from_env"])
+			if nameRE.MatchString(str(n["name"])) && envRE.MatchString(loc) {
+				snapshot.locators["model/"+slug+"/"+str(n["name"])+"/key"] = loc
 			}
 		}
-	})
-	return
+	case "application":
+		if loc := str(obj(obj(doc["spec"])["tool_endpoint"])["from_env"]); envRE.MatchString(loc) {
+			snapshot.locators["application/"+slug+"/tool_endpoint/url"] = loc
+		}
+	}
+	return nil
 }
 
 type pendingSecret struct {
@@ -767,8 +762,10 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 		parsed := map[string]object{}
 		var errs []error
 		pending := []pendingSecret{}
-		for _, d := range inv.definitions {
-			collect(&errs, func() { parsed[d.path] = envelope(safeText(root, filepath.Join(root, d.path)), d.kind, d.path) })
+		for _, d := range inv.managed {
+			if d.kind != "" {
+				collect(&errs, func() { parsed[d.path] = envelope(safeText(root, filepath.Join(root, d.path)), d.kind, d.path) })
+			}
 		}
 		if len(errs) > 0 {
 			err = &fileErrors{errs}
