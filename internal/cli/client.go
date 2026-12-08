@@ -235,7 +235,7 @@ func stackErrorFields(body object) []validationField {
 		field := obj(v)
 		path, code := str(field["path"]), str(field["code"])
 		if validStackFieldPath(path) && slices.Contains([]string{
-			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference",
+			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference", "root_keyword_not_allowed",
 		}, code) {
 			safe = append(safe, validationField{path, code})
 		}

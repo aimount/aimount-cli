@@ -41,7 +41,9 @@ func TestStackFailuresKeepStatusAndSafeDiagnostics(t *testing.T) {
 		{"Plan request timeout", "plan", "request_timeout", 408, 1, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			good := object{"path": "graph.agents[0].spec.tools[1].slug", "code": "unknown_reference", "message": "synthetic_field_message_marker"}
+			const fieldPath = "graph.tools[0].spec.contracts[1].input_schema"
+			const fieldCode = "root_keyword_not_allowed"
+			good := object{"path": fieldPath, "code": fieldCode, "message": "synthetic_field_message_marker"}
 			fields := []any{good}
 			for _, bad := range []object{
 				{"path": "graph.applications[0].spec.models.synthetic_key_marker", "code": "invalid_type"},
@@ -88,10 +90,14 @@ func TestStackFailuresKeepStatusAndSafeDiagnostics(t *testing.T) {
 					data, err := decodeJSON(stdout.Bytes(), true)
 					failure := obj(obj(data)["error"])
 					details := obj(failure["details"])
-					if err != nil || stderr.Len() != 0 || !numberIs(details["status"], int64(tc.status)) || failure["code"] != tc.code || details["unknown"] != tc.unknown || len(list(details["fields"])) != count {
+					shown := list(details["fields"])
+					if err != nil || stderr.Len() != 0 || !numberIs(details["status"], int64(tc.status)) || failure["code"] != tc.code || details["unknown"] != tc.unknown || len(shown) != count {
 						t.Fatal("JSON error lost status, code, recovery condition or fields")
 					}
-				} else if stdout.Len() != 0 || strings.Count(stderr.String(), "graph.agents[0].spec.tools[1].slug: unknown_reference") != count || strings.Contains(stderr.String(), "graph.version") {
+					if count > 0 && (obj(shown[0])["path"] != fieldPath || obj(shown[0])["code"] != fieldCode) {
+						t.Fatal("JSON error lost Tool input-schema diagnostic")
+					}
+				} else if stdout.Len() != 0 || strings.Count(stderr.String(), fieldPath+": "+fieldCode) != count || strings.Contains(stderr.String(), "graph.version") {
 					t.Fatal("text output did not render only bounded validated fields")
 				}
 			}
