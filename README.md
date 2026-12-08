@@ -104,7 +104,16 @@ these spellings manually; no auth/config migration runs automatically.
 
 Plan/apply strictly parse the complete authored files, then let Stack API resolve
 aliases, references, lifecycle and omission/prune against current state.
-They do not download a preliminary export. API derives missing retain/remove
+They do not download a preliminary export. The API checks that the Plan request,
+complete Plan response and compact Apply request (including the full read-set)
+each fit in 16 MiB and each read-set array has at most 100,000 items. On
+`413 payload_too_large`, no plan is presented for approval
+and nothing is applied. Reduce the size of the complete desired configuration or
+reviewed changes and plan again; do not omit managed resources or preconditions to
+fit the limit. Common validation errors show a structural request path and reason
+code (text stderr or JSON `error.details.fields`), never supplied values.
+
+API derives missing retain/remove
 credential intentions; new keyed members still need explicit environment-backed
 replacement values. Pull retains staged complete-graph validation and atomic
 `--force` replacement, including matching local `from_env` and unmanaged files.
@@ -269,9 +278,11 @@ Optional `tool_endpoint` receives every `server_webhook` Tool call of the
 Application's local Agents; the receiver routes by `tool.id` or `tool.name`. Use
 exactly one of `url: https://...` (no credentials, query or fragment) or
 `from_env: VARIABLE`. A present variable sends its URL. A missing one keeps the
-saved URL only when it is already env-backed; a new or literal endpoint needs the
-variable. Pull never writes an env-backed URL: it keeps a matching local
-`from_env`, otherwise it writes `AIMOUNT_APPLICATION_<length>_<NAME>_13_TOOL_ENDPOINT_URL`
+saved URL only when the resolved Application (primary slug or alias) already has
+an env-backed address; a new or literal endpoint needs the variable. If either side
+is env-backed, Plan keeps both sources and flags an effective address change in
+text and JSON without showing either address. Pull never writes an env-backed
+URL: it keeps a matching local `from_env`, otherwise it writes `AIMOUNT_APPLICATION_<length>_<NAME>_13_TOOL_ENDPOINT_URL`
 (for `paperdesk`: `AIMOUNT_APPLICATION_9_PAPERDESK_13_TOOL_ENDPOINT_URL`).
 Signing secrets are managed in the App and never appear in files, plans or pull
 output; the CLI has no secret commands.
@@ -312,8 +323,9 @@ the complete identity bindings and resource ETag read-set; runtime keys, Users
 and Sessions never enter Stack configuration. Storages are referenced by slug,
 not managed or pruned by Stack. Reviewed bindings preserve the stable `sto_` ID,
 even for unused Storages; replacing a Storage under its slug requires a new plan.
-Pair the corrected API with a CLI that accepts `storage` bindings: older CLIs
-can reject these responses even if the authored files reference no Storage.
+Active Applications can only reference active Storages. Changing a referenced
+Storage's lifecycle after review requires a new plan. Use matching API and CLI
+versions so Apply can send the full reviewed read-set.
 Older incomplete Stack graphs are
 not partial-management inputs for this CLI/API contract. The former address
 `name` and `spec.display_name` fields are not accepted for the managed resources:
@@ -396,8 +408,9 @@ Application creation appears on stdout as `  CREATE application <id>`; stdout
 can be captured without hiding the review.
 
 Apply retains one route/body/read-set/server-Date-derived `s1` key in process
-memory. Unknown outcomes offer only explicit identical retry after Retry-After
-interactively; there is no automatic resend, replan, rekey or receipt journal.
+memory. Unknown outcomes, including an Apply request timeout, offer only explicit
+identical retry after Retry-After interactively; there is no automatic resend,
+replan, rekey or receipt journal.
 Leaving loses this memory and does not cancel or roll back server effects.
 Noninteractive unknown outcomes fail without another mutation.
 

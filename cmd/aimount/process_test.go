@@ -228,7 +228,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "applications/product.yaml"), []byte("version: 1\nkind: application\nslug: product\nspec:\n  name: Reviewed application\n  models: {}\n  agents: {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	const readSet = `{"resources":[],"bindings":[],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"credentials":[]}`
+	const readSet = `{"resources":[],"bindings":[],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[]}`
 	var writes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -356,7 +356,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 			if !strings.Contains(string(body), `"applications":[{"archived":false,"slug":"product","spec":{"agents":{},"models":{},"name":"Reviewed application"}}]`) {
 				t.Error("plan lost complete Application graph")
 			}
-			io.WriteString(w, `{"version":1,"read_set":{"resources":[{"kind":"application","id":"app_0123456789ABCDEF","etag":"original-application-etag"}],"bindings":[{"kind":"application","slug":"product","id":"app_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"credentials":[],"future_secret":"synthetic-private"},"changes":[{"kind":"model","slug":"smart","operation":"CREATE"},{"kind":"application","slug":"product","operation":"UPDATE","before":{"name":"Saved application","models":{},"agents":{}},"after":{"name":"Reviewed application","models":{},"agents":{}}}]}`)
+			io.WriteString(w, `{"version":1,"read_set":{"resources":[{"kind":"application","id":"app_0123456789ABCDEF","etag":"original-application-etag"}],"bindings":[{"kind":"application","slug":"product","id":"app_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[],"future_secret":"synthetic-private"},"changes":[{"kind":"model","slug":"smart","operation":"CREATE"},{"kind":"application","slug":"product","operation":"UPDATE","before":{"name":"Saved application","models":{},"agents":{}},"after":{"name":"Reviewed application","models":{},"agents":{}}}]}`)
 		case strings.HasSuffix(r.URL.Path, "/stack/apply"):
 			b, _ := io.ReadAll(r.Body)
 			writes = append(writes, captured{r.URL.Path, string(b), r.Header.Get("Idempotency-Key")})
@@ -431,7 +431,7 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 		case "/v0/projects/prj_0123456789ABCDEF/stack":
 			io.WriteString(w, `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{}}}]}`)
 		case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
-			io.WriteString(w, `{"version":1,"read_set":{"resources":[],"bindings":[],"credentials":[],"membership_incarnation":"synthetic","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0},"changes":[]}`)
+			io.WriteString(w, `{"version":1,"read_set":{"resources":[],"bindings":[],"credentials":[],"membership_incarnation":"synthetic","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"changes":[]}`)
 		case "/v0/projects/prj_0123456789ABCDEF/stack/apply":
 			io.WriteString(w, `{"version":1,"changed":false,"resources":[]}`)
 		default:

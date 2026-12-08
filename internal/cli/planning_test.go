@@ -66,7 +66,7 @@ func TestApplyRequireEmptyGuardsPlanReadSet(t *testing.T) {
 				case "GET /v0/projects/prj_0123456789ABCDEF":
 					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Example Project","status":"active"}`)
 				case "POST /v0/projects/prj_0123456789ABCDEF/stack/plan":
-					io.WriteString(w, `{"version":1,"read_set":{"resources":`+tc.resources+`,"bindings":`+tc.bindings+`,"credentials":[{"kind":"model","id":"","slug":"new_model","target":"primary","version":0}],"membership_incarnation":"membership","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0},"changes":`+tc.changes+`}`)
+					io.WriteString(w, `{"version":1,"read_set":{"resources":`+tc.resources+`,"bindings":`+tc.bindings+`,"credentials":[{"kind":"model","id":"","slug":"new_model","target":"primary","version":0}],"membership_incarnation":"membership","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"changes":`+tc.changes+`}`)
 				default:
 					t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
 					http.NotFound(w, req)

@@ -1296,7 +1296,7 @@ func authoredApplication(slug string, s object, locs map[string]string) object {
 }
 
 // remoteApplication projects consumed Application fields, dropping IDs and additions.
-func remoteApplication(s object, partial bool) object {
+func remoteApplication(s object, partial, redactLiteralEndpoint bool) object {
 	bad := func() { fail("export", "invalid exported Application", "remote") }
 	present := func(m object, k string, required bool) bool {
 		_, ok := m[k]
@@ -1438,10 +1438,10 @@ func remoteApplication(s object, partial bool) object {
 		})
 	}
 	if v, ok := s["tool_endpoint"]; ok {
-		// An env URL is never projected, even if a response includes it.
+		// Neither address in an env-backed change is projected, even if present.
 		switch e := obj(v); {
-		case e != nil && e["url_source"] == "env":
-			out["tool_endpoint"] = object{"url_source": "env"}
+		case e != nil && (e["url_source"] == "env" || e["url_source"] == "value" && redactLiteralEndpoint):
+			out["tool_endpoint"] = fields(e, "url_source")
 		case e != nil && e["url_source"] == "value" && str(e["url"]) != "":
 			out["tool_endpoint"] = fields(e, "url", "url_source")
 		default:
@@ -1453,13 +1453,13 @@ func remoteApplication(s object, partial bool) object {
 
 // readRemoteSpec validates consumed response fields and returns only safe fields.
 // A nil result is invalid; an empty object is a valid partial spec.
-func readRemoteSpec(kind string, s object, partial bool) object {
+func readRemoteSpec(kind string, s object, partial, redactLiteralEndpoint bool) object {
 	if s == nil {
 		return nil
 	}
 	if kind == "application" {
 		var out object
-		if caught(func() { out = remoteApplication(s, partial) }) != nil {
+		if caught(func() { out = remoteApplication(s, partial, redactLiteralEndpoint) }) != nil {
 			return nil
 		}
 		return out
