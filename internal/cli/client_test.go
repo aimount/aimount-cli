@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,88 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+type stackFixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f stackFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestStackFailuresKeepStatusAndSafeDiagnostics(t *testing.T) {
+	const path = "/v0/projects/prj_0123456789ABCDEF/stack/"
+	const requestBody = `{"graph":{"credential":"synthetic_request_marker"},"read_set":{"membership_version":9007199254740993}}`
+	const key = "s1.1796515200000.00000000-0000-4000-8000-000000000001"
+	for _, tc := range []struct {
+		name, operation, code string
+		status, exit, count   int
+		unknown               bool
+	}{
+		{"plan validation", "plan", "validation_failed", 400, 1, 100, false},
+		{"apply validation", "apply", "validation_failed", 400, 1, 100, false},
+		{"plan envelope refusal", "plan", "payload_too_large", 413, 1, 0, false},
+		{"apply envelope refusal", "apply", "payload_too_large", 413, 1, 0, false},
+		{"stale review", "apply", "stack_read_set_conflict", 409, 2, 0, false},
+		{"retry exact Apply", "apply", "idempotency_in_progress", 409, 1, 0, true},
+		{"Apply request timeout", "apply", "request_timeout", 408, 1, 0, true},
+		{"Apply timeout without API code", "apply", "request_failed", 408, 1, 0, true},
+		{"Plan request timeout", "plan", "request_timeout", 408, 1, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			good := object{"path": "graph.agents[0].spec.tools[1].slug", "code": "unknown_reference", "message": "synthetic_field_message_marker"}
+			fields := []any{good}
+			for _, bad := range []object{
+				{"path": "graph.applications[0].spec.models.synthetic_key_marker", "code": "invalid_type"},
+				{"path": "graph.agents[0].spec.tools[0].slug\n\x1b[31m", "code": "unknown_reference"},
+				{"path": "graph.models[999999999].slug", "code": "invalid"},
+				{"path": "graph.tools[0].spec." + strings.Repeat("name.", 30) + "name", "code": "invalid"},
+				{"path": "graph.models[0].slug", "code": "synthetic_code_marker"},
+			} {
+				fields = append(fields, bad)
+			}
+			for len(fields) < 100 {
+				fields = append(fields, good)
+			}
+			fields = append(fields, object{"path": "graph.version", "code": "required"})
+			responseBody := wire(object{"error": object{"code": tc.code, "message": "synthetic_response_marker", "details": object{"fields": fields}}})
+			calls := 0
+			c := &Client{API: "https://example.test", token: "synthetic_token", http: &http.Client{Transport: stackFixtureTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				raw, err := io.ReadAll(r.Body)
+				if err != nil || string(raw) != requestBody || r.Header.Get("Idempotency-Key") != key {
+					t.Fatal("request identity changed")
+				}
+				if tc.operation == "apply" && r.GetBody != nil {
+					t.Fatal("Apply transport allowed automatic replay")
+				}
+				return &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": {"1"}}, Body: io.NopCloser(strings.NewReader(responseBody))}, nil
+			})}}
+			_, err := c.request(context.Background(), "POST", path+tc.operation, requestBody, key)
+			var apiErr *APIError
+			if calls != 1 || !errors.As(err, &apiErr) || apiErr.Status != tc.status || apiErr.Code != tc.code || apiErr.Unknown != tc.unknown || apiErr.RetryAfter != 1 {
+				t.Fatal("API error or recovery classification changed", err)
+			}
+			count := tc.count
+			if count > 0 {
+				count -= 5 // Invalid fields in the bounded prefix are ignored.
+			}
+			for _, format := range []string{"json", "text"} {
+				var stdout, stderr bytes.Buffer
+				exit := printFailure(Options{Command: tc.operation, Output: format}, true, nil, err, &stdout, &stderr)
+				if exit != tc.exit || strings.Contains(stdout.String()+stderr.String(), "marker") || strings.ContainsRune(stdout.String()+stderr.String(), '\x1b') {
+					t.Fatal("exit or error redaction changed")
+				}
+				if format == "json" {
+					data, err := decodeJSON(stdout.Bytes(), true)
+					failure := obj(obj(data)["error"])
+					details := obj(failure["details"])
+					if err != nil || stderr.Len() != 0 || !numberIs(details["status"], int64(tc.status)) || failure["code"] != tc.code || details["unknown"] != tc.unknown || len(list(details["fields"])) != count {
+						t.Fatal("JSON error lost status, code, recovery condition or fields")
+					}
+				} else if stdout.Len() != 0 || strings.Count(stderr.String(), "graph.agents[0].spec.tools[1].slug: unknown_reference") != count || strings.Contains(stderr.String(), "graph.version") {
+					t.Fatal("text output did not render only bounded validated fields")
+				}
+			}
+		})
+	}
+}
 
 func TestExplicitCAFileUsesValidatedTLS(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) }))
@@ -209,7 +293,7 @@ func TestAPINonnumericHexPrefixedDNSNames(t *testing.T) {
 	}
 }
 
-const validReadSetJSON = `{"resources":[{"kind":"model","id":"mdl_0123456789ABCDEF","etag":"\"original-etag\""}],"bindings":[{"kind":"model","slug":"smart","id":"mdl_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"credentials":[{"kind":"model","id":"","slug":"new_model","target":"primary","version":0}]}`
+const validReadSetJSON = `{"resources":[{"kind":"model","id":"mdl_0123456789ABCDEF","etag":"\"original-etag\""}],"bindings":[{"kind":"model","slug":"smart","id":"mdl_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[{"kind":"model","id":"","slug":"new_model","target":"primary","version":0}]}`
 
 func TestPlanReadSetValidatesAndProjectsConsumedShape(t *testing.T) {
 	valid, e := decodeJSON([]byte(validReadSetJSON), false)
@@ -237,6 +321,8 @@ func TestPlanReadSetValidatesAndProjectsConsumedShape(t *testing.T) {
 		func(m object) { delete(m, "resources") }, func(m object) { m["credentials"] = nil }, func(m object) { m["bindings"] = object{} },
 		func(m object) { m["membership_version"] = json.Number("0") }, func(m object) { m["membership_access_epoch"] = json.Number("-1") }, func(m object) { m["project_lifecycle_epoch"] = json.Number("1.0000000000000001") },
 		func(m object) { m["membership_incarnation"] = object{"private": "synthetic-private"} },
+		func(m object) { delete(m, "storage_dependency_digest") },
+		func(m object) { m["storage_dependency_digest"] = "synthetic-private" },
 		func(m object) { obj(list(m["resources"])[0])["id"] = "tol_0123456789ABCDEF" }, func(m object) { obj(list(m["resources"])[0])["etag"] = "" },
 		func(m object) { obj(list(m["bindings"])[0])["slug"] = "INVALID" }, func(m object) { obj(list(m["credentials"])[0])["version"] = json.Number("-1") },
 		func(m object) { obj(list(m["credentials"])[0])["target"] = "INVALID" },
@@ -261,6 +347,47 @@ func TestPlanReadSetValidatesAndProjectsConsumedShape(t *testing.T) {
 			_, e = newClient(s.URL, "synthetic").request(context.Background(), "POST", "/v0/projects/prj_0123456789ABCDEF/stack/plan", "{}", "")
 			if e == nil || strings.Contains(e.Error(), "synthetic-private") {
 				t.Fatal("malformed read-set accepted or disclosed", e)
+			}
+		})
+	}
+}
+
+func TestPlanProjectsEndpointReviewAndRedactsEnvAddresses(t *testing.T) {
+	const hidden = `{"url_source":"env","url":"https://synthetic-private.invalid/tools"}`
+	const literal = `{"url_source":"value","url":"https://public.example.test/tools"}`
+	const redacted = `{"url_source":"value"}`
+	const changed = `,"env_endpoint_changed":true`
+	for _, tc := range []struct {
+		name, before, after, marker, want string
+		literalVisible                    bool
+	}{
+		{"changed", hidden, hidden, changed, "effective env-backed address changed", false},
+		{"env to value", hidden, redacted, changed, `url_source: "env" → "value"`, false},
+		{"value to env", redacted, hidden, changed, `url_source: "value" → "env"`, false},
+		{"raw mixed response", hidden, literal, changed, "effective env-backed address changed", false},
+		{"source only", hidden, redacted, "", `url_source: "env" → "value"`, false},
+		{"literal only", literal, `{"url_source":"value","url":"https://next.example.test/tools"}`, "", "https://public.example.test/tools", true},
+		{"incomplete literal only", literal, redacted, "", "", false},
+		{"invalid marker", hidden, hidden, `,"env_endpoint_changed":"synthetic-private"`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, `{"version":1,"read_set":`+validReadSetJSON+`,"changes":[{"kind":"application","slug":"portal","operation":"UPDATE","before":{"tool_endpoint":`+tc.before+`},"after":{"tool_endpoint":`+tc.after+`}`+tc.marker+`}]}`)
+			}))
+			defer s.Close()
+			plan, err := newClient(s.URL, "synthetic").request(context.Background(), "POST", "/v0/projects/prj_0123456789ABCDEF/stack/plan", "{}", "")
+			if tc.want == "" {
+				if err == nil || strings.Contains(err.Error(), "synthetic-private") {
+					t.Fatal("accepted or disclosed malformed endpoint marker", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, text := wire(plan), semantic(plan)
+			if strings.Contains(body+text, "synthetic-private") || !strings.Contains(text, tc.want) || strings.Contains(body, `"env_endpoint_changed":true`) != (tc.marker == changed) || strings.Contains(body+text, "public.example.test") != tc.literalVisible {
+				t.Fatal("wrong endpoint review", body, text)
 			}
 		})
 	}

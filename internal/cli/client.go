@@ -179,6 +179,68 @@ type APIError struct {
 	RetryAfter   float64
 	Unknown      bool
 	CredentialID string
+	Fields       []validationField
+}
+
+type validationField struct {
+	Path string `json:"path"`
+	Code string `json:"code"`
+}
+
+var fieldIndex = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\]$`)
+
+// Diagnostics name known wire fields, not arbitrary identifiers from the API.
+func validStackFieldPath(path string) bool {
+	if len(path) > 128 {
+		return false
+	}
+	root, _, _ := strings.Cut(path, ".")
+	switch root {
+	case "body", "prune":
+		return path == root
+	case "graph", "read_set":
+	default:
+		return false
+	}
+	for part := range strings.SplitSeq(path, ".") {
+		name, index, indexed := strings.Cut(part, "[")
+		if indexed {
+			switch name {
+			case "models", "tools", "agents", "applications", "nodes", "contracts", "credential_changes", "input_modalities", "output_modalities", "resources", "bindings", "credentials":
+				if !fieldIndex.MatchString(index) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		switch name {
+		case "graph", "read_set", "version", "models", "tools", "agents", "applications", "slug", "archived", "spec",
+			"name", "description", "instruction", "enabled", "current_contract", "contracts", "type", "input_schema", "output_schema", "webhook", "invocation_name", "timeout_seconds", "contract",
+			"nodes", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities", "tool_calling",
+			"default_model", "default_plan", "plans", "tool_endpoint", "url", "url_source",
+			"credential_changes", "credentials", "mode", "target", "action", "value",
+			"resources", "bindings", "kind", "id", "etag", "membership_incarnation", "membership_version", "membership_access_epoch", "project_lifecycle_epoch", "storage_dependency_digest":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func stackErrorFields(body object) []validationField {
+	var safe []validationField
+	raw := list(obj(body["details"])["fields"])
+	for _, v := range raw[:min(len(raw), 100)] {
+		field := obj(v)
+		path, code := str(field["path"]), str(field["code"])
+		if validStackFieldPath(path) && slices.Contains([]string{
+			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference",
+		}, code) {
+			safe = append(safe, validationField{path, code})
+		}
+	}
+	return safe
 }
 
 func (e *APIError) Error() string {
@@ -217,6 +279,7 @@ func (c *Client) serverTime() (int64, error) {
 func (c *Client) request(ctx context.Context, method, path, body, key string) (object, error) {
 	credential := credentialCollection(path)
 	mutation := method == "POST" && strings.HasSuffix(path, "/stack/apply")
+	planning := method == "POST" && strings.HasSuffix(path, "/stack/plan")
 	bad := func(status int, code string) (object, error) {
 		return nil, &APIError{Status: status, Code: code, Unknown: mutation}
 	}
@@ -301,7 +364,12 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				retry = 0
 			}
 		}
-		return nil, &APIError{Status: s, Code: code, RetryAfter: retry, Unknown: mutation && (s >= 500 || code == "idempotency_in_progress"), CredentialID: credentialID}
+		// A body timeout may occur before the server resolves an earlier attempt's receipt.
+		apiErr := &APIError{Status: s, Code: code, RetryAfter: retry, Unknown: mutation && (s >= 500 || s == http.StatusRequestTimeout || code == "request_timeout" || code == "idempotency_in_progress"), CredentialID: credentialID}
+		if (planning || mutation) && s == http.StatusBadRequest && code == "validation_failed" {
+			apiErr.Fields = stackErrorFields(problem)
+		}
+		return nil, apiErr
 	}
 	if credential != "" {
 		want := map[string]int{"GET": 200, "POST": 201, "DELETE": 204}[method]
@@ -375,7 +443,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		}
 		return object{"version": 1, "bindings": bindings}, nil
 	}
-	if method == "POST" && strings.HasSuffix(path, "/stack/plan") {
+	if planning {
 		changes, ok := m["changes"].([]any)
 		if !numberIs(m["version"], 1) || obj(m["read_set"]) == nil || !ok {
 			return bad(s, "invalid_response")
@@ -391,6 +459,13 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				return bad(s, "invalid_response")
 			}
 			projected := fields(r, "kind", "slug", "id", "operation", "archived", "runtime_cascade")
+			if v, present := r["env_endpoint_changed"]; present {
+				changed, ok := v.(bool)
+				if !ok || (changed && (r["kind"] != "application" || (r["operation"] != "UPDATE" && r["operation"] != "CREATE"))) {
+					return bad(s, "invalid_response")
+				}
+				projected["env_endpoint_changed"] = changed
+			}
 			if v, ok := r["erasure_scope"]; ok {
 				scope, ok := v.([]any)
 				if !ok {
@@ -403,9 +478,11 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				}
 				projected["erasure_scope"] = scope
 			}
-			for _, field := range []string{"before", "after"} {
+			for _, sides := range [][2]string{{"before", "after"}, {"after", "before"}} {
+				field, peer := sides[0], sides[1]
 				if spec, ok := r[field]; ok {
-					p := readRemoteSpec(str(r["kind"]), obj(spec), true)
+					redactLiteralEndpoint := r["operation"] == "UPDATE" && obj(obj(r[peer])["tool_endpoint"])["url_source"] == "env"
+					p := readRemoteSpec(str(r["kind"]), obj(spec), true, redactLiteralEndpoint)
 					if p == nil {
 						return bad(s, "invalid_response")
 					}
@@ -507,7 +584,7 @@ func (c *Client) stack(ctx context.Context, projectID string) (graph, error) {
 					return g, &APIError{Status: 200, Code: "invalid_response"}
 				}
 			}
-			spec := readRemoteSpec(kind, obj(r["spec"]), false)
+			spec := readRemoteSpec(kind, obj(r["spec"]), false, false)
 			if spec == nil {
 				return g, &APIError{Status: 200, Code: "invalid_response"}
 			}
@@ -573,6 +650,8 @@ func projectBindings(value any, readSet bool) []any {
 	return out
 }
 
+var storageDependencyDigestRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 func projectReadSet(m object) (object, error) {
 	bad := func() (object, error) { return nil, errors.New("invalid read-set response") }
 	if m == nil {
@@ -584,6 +663,11 @@ func projectReadSet(m object) (object, error) {
 		return bad()
 	}
 	out["membership_incarnation"] = incarnation
+	if digest := str(m["storage_dependency_digest"]); !storageDependencyDigestRE.MatchString(digest) {
+		return bad()
+	} else {
+		out["storage_dependency_digest"] = digest
+	}
 	for _, field := range []string{"membership_version", "membership_access_epoch", "project_lifecycle_epoch"} {
 		minimum := int64(0)
 		if field == "membership_version" {

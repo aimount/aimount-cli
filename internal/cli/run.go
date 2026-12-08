@@ -41,6 +41,10 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 		}
 		return 0
 	}
+	return printFailure(o, selected, args, e, out, errOut)
+}
+
+func printFailure(o Options, selected bool, args []string, e error, out, errOut io.Writer) int {
 	exit, code := 1, "validation_failed"
 	details := object{}
 	var ce *CommandError
@@ -58,6 +62,9 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 		details = object{"status": ae.Status, "unknown": ae.Unknown, "retry_after": ae.RetryAfter}
 		if ae.CredentialID != "" {
 			details["credential_id"] = ae.CredentialID
+		}
+		if len(ae.Fields) != 0 {
+			details["fields"] = ae.Fields
 		}
 	}
 	diagnostics := []Diagnostic{}
@@ -91,6 +98,11 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 		fmt.Fprintln(out, wire(object{"version": 1, "command": command, "ok": false, "error": object{"code": code, "message": e.Error(), "details": details}, "diagnostics": diagnostics}))
 	} else {
 		fmt.Fprintln(errOut, "Error: "+textValue(e.Error()))
+		if ae != nil {
+			for _, field := range ae.Fields {
+				fmt.Fprintf(errOut, "  %s: %s\n", field.Path, field.Code)
+			}
+		}
 	}
 	return exit
 }

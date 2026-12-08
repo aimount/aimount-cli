@@ -124,6 +124,9 @@ func semantic(plan object) string {
 				}
 			}
 			lines = append(lines, line)
+			if c["env_endpoint_changed"] == true {
+				lines = append(lines, "  tool_endpoint: effective env-backed address changed (addresses redacted)")
+			}
 			if c["operation"] == "CREATE" {
 				lifecycle := "active"
 				if c["archived"] == true {
