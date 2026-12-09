@@ -74,8 +74,6 @@ func printText(out io.Writer, result Result) {
 		line("Account", obj(obj(value["identity"])["principal"])["user_id"])
 		line("Organization", value["organization_id"])
 		line("Credential", value["credential_source"])
-		line("Project Organization slug", value["project_organization_slug"])
-		line("Stack empty", value["stack_empty"])
 		if result.Command == "link" {
 			fmt.Fprintln(out, "Project linked. Use 'aimount pull' to export its Stack.")
 		} else if value["project"] == nil {

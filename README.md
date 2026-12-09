@@ -53,7 +53,7 @@ aimount projects list
 aimount link --project prj_0000000000000001 --root ./stack
 aimount unlink --root ./stack
 aimount status --root ./stack
-aimount status --stack --project prj_0000000000000001 --output json
+aimount status --project prj_0000000000000001 --output json
 aimount resolve application paperdesk --root ./stack
 aimount plan --root ./stack
 aimount apply --root ./stack --require-empty  # First apply to an empty Project
@@ -73,7 +73,7 @@ using your shell's normal completion setup.
 Flags may be interspersed with command arguments. Common flags are `--root`,
 `--api-url`, `--project`, `--organization`, `--output text|json`,
 `--non-interactive` and `--no-color`. `--prune` belongs to plan/apply;
-`--require-empty` and `--auto-approve` to apply, `--stack` to status, `--force`
+`--require-empty` and `--auto-approve` to apply, `--force`
 to pull and `--yes` to link.
 
 API precedence: `--api-url`, `AIMOUNT_API_URL`, global configuration,
@@ -89,11 +89,8 @@ and a newline; JSON success puts it in `.result.application_id`. A valid read
 without a match returns `application_not_found`; authorization, API, transport,
 malformed and ambiguous binding errors are not treated as misses.
 
-`status --stack` also reads the selected Project's Organization and Stack
-bindings. In JSON, `.result.project_organization_slug` identifies the Project's
-actual Organization, not the one selected by `switch`. `.result.stack_empty` is
-true only when there are no bindings of any kind, including aliases and Storage.
-Ordinary status does not perform these extra reads.
+Use `status` to inspect the effective Project. For first-time provisioning,
+`apply --require-empty` checks for existing bindings using its own plan.
 
 API hostnames use IDNA ASCII canonicalization and numeric default-port removal,
 so equivalent Unicode/ASCII hosts and zero-padded ports select the same saved PAT.

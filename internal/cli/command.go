@@ -176,8 +176,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	link := leaf(root, "link", "Bind a Stack directory to an existing Project", "  aimount link --project prj_0000000000000001 --root ./stack")
 	link.Flags().BoolVar(&o.Yes, "yes", false, "Approve replacing the local Project binding")
 	leaf(root, "unlink", "Remove the local Project binding", "")
-	status := leaf(root, "status", "Show API, account and Project context", "")
-	status.Flags().BoolVar(&o.Stack, "stack", false, "Also show the Project's Organization slug and whether its Stack is empty")
+	leaf(root, "status", "Show API, account and Project context", "")
 	resolve := group("resolve", "Resolve a saved Stack slug to its resource ID")
 	application := leaf(resolve, "application", "Resolve an Application's primary slug or alias", "  aimount resolve application paperdesk")
 	application.Use = "application <slug>"

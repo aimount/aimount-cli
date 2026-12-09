@@ -495,7 +495,7 @@ func (r *runner) run(o Options) (Result, error) {
 		projectID = str(chosen["id"])
 	}
 	if projectID == "" {
-		if o.Command == "status" && !o.Stack {
+		if o.Command == "status" {
 			return finish("status", object{"api": api, "identity": identity, "organization_id": nullable(organization), "saved_project": binding["project_id"], "project": nil})
 		}
 		return bad("project_required", "Use --project, AIMOUNT_PROJECT or link")
@@ -521,22 +521,6 @@ func (r *runner) run(o Options) (Result, error) {
 		v["identity"] = identity
 		v["organization_id"] = nullable(organization)
 		v["saved_project"] = binding["project_id"]
-		if o.Stack {
-			projectOrg := str(project["organization_id"])
-			if !idValid(projectOrg, "org") {
-				return result, &APIError{Status: 200, Code: "invalid_response"}
-			}
-			org, e := client.request(r.ctx, "GET", "/v0/organizations/"+projectOrg, "", "")
-			if e != nil {
-				return result, e
-			}
-			bindings, e := client.discoveryBindings(r.ctx, path+"/bindings")
-			if e != nil {
-				return result, e
-			}
-			v["project_organization_slug"] = org["slug"]
-			v["stack_empty"] = len(bindings) == 0
-		}
 		return finish("status", v)
 	}
 	if o.Command == "resolve" || o.Command == "runtime-keys" || o.Command == "webhook-secrets" {
