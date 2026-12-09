@@ -25,7 +25,7 @@ type Options struct {
 	Args                                       []string
 	Root, API, Project, Organization, Output   string
 	NonInteractive, Prune, Force, Approve, Yes bool
-	Recover, Stack, RequireEmpty               bool
+	Recover, RequireEmpty                      bool
 	ApplicationCredentials                     bool
 	Application, ExpectedApplicationID         string
 	SecretFile, CredentialName                 string
@@ -377,8 +377,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 			return bad(s, "invalid_response")
 		}
 		if credential == "runtime-credentials" && method == "GET" {
-			cursor, present := m["next_cursor"]
-			if text, ok := cursor.(string); !present || cursor != nil && (!ok || text == "" || len(text) > 2048) {
+			if cursor, ok := pageCursor(m); !ok || len(cursor) > 2048 {
 				return bad(s, "invalid_response")
 			}
 		}
@@ -538,11 +537,10 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				}
 				out = append(out, fields(r, "id", "slug", "organization_id", "name", "created_at", "updated_at", "version", "status", "deleted_at", "restore_until", "role"))
 			}
-			cursor, present := m["next_cursor"]
-			if text, ok := cursor.(string); !present || (cursor != nil && (!ok || text == "")) {
+			if _, ok := pageCursor(m); !ok {
 				return bad(s, "invalid_response")
 			}
-			return object{"items": out, "next_cursor": cursor}, nil
+			return object{"items": out, "next_cursor": m["next_cursor"]}, nil
 		}
 		if e := validateDiscoveryResource(m, "org"); e != nil || str(m["id"]) != strings.TrimPrefix(path, "/v0/organizations/") {
 			return bad(s, "invalid_response")
@@ -745,6 +743,17 @@ func validateDiscoveryResource(m object, prefix string) error {
 	}
 	return nil
 }
+
+// An empty result represents an explicit null; missing and invalid cursors fail.
+func pageCursor(page object) (string, bool) {
+	value, present := page["next_cursor"]
+	if value == nil {
+		return "", present
+	}
+	cursor, ok := value.(string)
+	return cursor, ok && cursor != ""
+}
+
 func (c *Client) pages(ctx context.Context, path string) ([]any, error) {
 	items := []any{}
 	seen := map[string]bool{}
@@ -761,12 +770,12 @@ func (c *Client) pages(ctx context.Context, path string) ([]any, error) {
 		if len(items) > 100000 {
 			return nil, &APIError{Status: 200, Code: "invalid_response"}
 		}
-		if p["next_cursor"] == nil {
-			return items, nil
-		}
-		cursor, ok := p["next_cursor"].(string)
+		cursor, ok := pageCursor(p)
 		if !ok || seen[cursor] {
 			return nil, &APIError{Status: 200, Code: "invalid_response"}
+		}
+		if cursor == "" {
+			return items, nil
 		}
 		seen[cursor] = true
 		path = strings.Split(path, "?")[0] + "?cursor=" + url.QueryEscape(cursor)

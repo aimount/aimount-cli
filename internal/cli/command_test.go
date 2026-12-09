@@ -42,7 +42,7 @@ func TestOfflineCommandHelp(t *testing.T) {
 		{[]string{"completion", "--help"}, "zsh"},
 		{[]string{"resolve"}, "application"},
 		{[]string{"resolve", "application", "--help"}, "application <slug>"},
-		{[]string{"status", "--help"}, "--stack"},
+		{[]string{"status", "--help"}, "aimount status"},
 		{[]string{"apply", "--help"}, "--require-empty"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -99,6 +99,7 @@ func TestCobraFlagCompatibility(t *testing.T) {
 		{"plan", "--require-empty"},
 		{"apply", "--require-empty", "--prune"},
 		{"apply", "--stack"},
+		{"status", "--stack"},
 		{"resolve", "application"},
 		{"resolve", "application", "first", "second"},
 	} {
@@ -290,72 +291,46 @@ func TestResolveApplicationOutput(t *testing.T) {
 	}
 }
 
-func TestStatusStackUsesProjectOrganizationAndAllBindings(t *testing.T) {
+func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	const projectID = "prj_0123456789ABCDEF"
 	const projectOrg = "org_0123456789ABCDEF"
 	const selectedOrg = "org_0000000000000001"
-	for _, tc := range []struct {
-		name, bindings string
-		stack, empty   bool
-	}{
-		{name: "ordinary status skips both extra reads"},
-		{name: "empty", stack: true, empty: true, bindings: "[]"},
-		{name: "storage-only is not empty", stack: true, bindings: `[{"kind":"storage","slug":"docs","id":"sto_0123456789ABCDEF"}]`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method + " " + r.URL.Path {
-				case "GET /v0/auth/identity":
-					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
-				case "GET /v0/projects/" + projectID:
-					io.WriteString(w, `{"id":"`+projectID+`","organization_id":"`+projectOrg+`","slug":"playground","name":"Playground","status":"active"}`)
-				case "GET /v0/organizations/" + projectOrg:
-					if !tc.stack {
-						t.Error("ordinary status fetched Organization")
-					}
-					io.WriteString(w, `{"id":"`+projectOrg+`","slug":"project_org","name":"Project Organization"}`)
-				case "GET /v0/projects/" + projectID + "/stack/bindings":
-					if !tc.stack {
-						t.Error("ordinary status fetched bindings")
-					}
-					io.WriteString(w, `{"version":1,"bindings":`+tc.bindings+`}`)
-				default:
-					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
-			dir, err := globalDirectory()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := atomicJSON(filepath.Join(dir, "config.json"), object{"api_url": server.URL, "contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selectedOrg}}}); err != nil {
-				t.Fatal(err)
-			}
-			args := []string{"status", "--project", projectID, "--root", t.TempDir(), "--output=json"}
-			if tc.stack {
-				args = append(args, "--stack")
-			}
-			var out, stderr bytes.Buffer
-			exit := Main(context.Background(), args, map[string]string{"AIMOUNT_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
-			var envelope object
-			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || exit != 0 || stderr.Len() != 0 || envelope["ok"] != true {
-				t.Fatalf("exit=%d stdout=%q stderr=%q: %v", exit, &out, &stderr, err)
-			}
-			result := obj(envelope["result"])
-			if result["organization_id"] != selectedOrg || obj(result["project"])["organization_id"] != projectOrg {
-				t.Fatal("wrong Organization identities", result)
-			}
-			if tc.stack {
-				if result["project_organization_slug"] != "project_org" || result["stack_empty"] != tc.empty {
-					t.Fatal("wrong Stack status", result)
-				}
-			} else if _, present := result["stack_empty"]; present {
-				t.Fatal("ordinary status gained opt-in fields", result)
-			}
-		})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+		case "GET /v0/projects/" + projectID:
+			io.WriteString(w, `{"id":"`+projectID+`","organization_id":"`+projectOrg+`","slug":"playground","name":"Playground","status":"active"}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	dir, err := globalDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicJSON(filepath.Join(dir, "config.json"), object{"api_url": server.URL, "contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selectedOrg}}}); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"status", "--project", projectID, "--root", t.TempDir(), "--output=json"}
+	var out, stderr bytes.Buffer
+	exit := Main(context.Background(), args, map[string]string{"AIMOUNT_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
+	var envelope object
+	if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || exit != 0 || stderr.Len() != 0 || envelope["ok"] != true {
+		t.Fatalf("exit=%d stdout=%q stderr=%q: %v", exit, &out, &stderr, err)
+	}
+	result := obj(envelope["result"])
+	if result["organization_id"] != selectedOrg || obj(result["project"])["organization_id"] != projectOrg {
+		t.Fatal("wrong Organization identities", result)
+	}
+	for _, key := range []string{"project_organization_slug", "stack_empty"} {
+		if _, present := result[key]; present {
+			t.Fatalf("ordinary status returned %s: %v", key, result)
+		}
 	}
 }
 
