@@ -320,7 +320,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "stack")
 	os.MkdirAll(filepath.Join(root, "models"), 0700)
-	os.WriteFile(filepath.Join(root, "models/smart.yaml"), []byte("version: 1\nkind: model\nslug: smart\nspec:\n  name: Smart\n  limits: {context_window_tokens: 8192, max_output_tokens: 1024}\n  capabilities: {input_modalities: [text], output_modalities: [text], tool_calling: false}\n  nodes:\n    - name: primary\n      display_name: Primary\n      provider: openai_compatible\n      api: responses\n      base_url: https://provider.example/v1\n      model: test\n      credentials: {none: {}}\n"), 0600)
+	os.WriteFile(filepath.Join(root, "models/smart.yaml"), []byte("version: 1\nkind: model\nslug: smart\nspec:\n  name: Smart\n  limits: {context_window_tokens: 8192, max_output_tokens: 1024}\n  capabilities: {input_modalities: [text], output_modalities: [text]}\n  nodes:\n    - name: primary\n      display_name: Primary\n      provider: openai_compatible\n      api: responses\n      base_url: https://provider.example/v1\n      model: test\n      credentials: {none: {}}\n"), 0600)
 	if err := os.MkdirAll(filepath.Join(root, "agents/support"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +513,7 @@ func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
 					app, models, tools, agents := `"models":{},"agents":{}`, "[]", "[]", "[]"
 					if mode == "connected" {
 						app = `"models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF","slug":"smart"}}},"agents":{"main":{"agent":{"id":"agt_0123456789ABCDEF","slug":"zulu"}},"helper":{"agent":{"slug":"zulu"}},"form":{"agent":{"slug":"alpha"},"models":["fast"],"storages":[{"id":"sto_0123456789ABCDEF","slug":"docs"}],"memory":"read_write"}},"plans":{"plus":{"display_name":"Plus","agents":{"main":{"input":false},"form":{"memory":"read"}},"limits":[{"agents":["helper","form"],"requests":5,"period":"1h"}],"users":["never-output"]}}`
-						models = `[{"slug":"smart","spec":{"name":"Smart","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"],"tool_calling":false},"nodes":[{"name":"primary","display_name":"Primary","provider":"openai_compatible","api":"responses","base_url":"https://provider.example/v1","model":"test","credentials":{"mode":"none"}}]}}]`
+						models = `[{"slug":"smart","spec":{"name":"Smart","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"nodes":[{"name":"primary","display_name":"Primary","provider":"openai_compatible","api":"responses","base_url":"https://provider.example/v1","model":"test","credentials":{"mode":"none"}}]}}]`
 						tools = `[{"slug":"lookup","spec":{"name":"Lookup Tool","enabled":true,"current_contract":"v1","contracts":[{"name":"v1","description":"Lookup","type":"client","input_schema":{"type":"object","additionalProperties":false},"output_schema":{}}]}}]`
 						agents = `[{"slug":"zulu","spec":{"name":"Zulu Assistant","instruction":"Help","tools":[{"slug":"lookup","contract":"v1","id":"tol_0123456789ABCDEF"}]}},{"slug":"alpha","spec":{"name":"Alpha","instruction":"Help","tools":[{"slug":"lookup"}]}}]`
 					}
