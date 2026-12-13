@@ -734,6 +734,20 @@ type pendingSecret struct {
 }
 
 var portableNodeFields = strings.Fields("name display_name enabled route_weight provider model api base_url thinking output_token_parameter credentials")
+var modalityFields = []string{"input_modalities", "output_modalities"}
+
+func validModalities(inputs []any, output any) bool {
+	seen := map[string]bool{}
+	for _, v := range inputs {
+		value := str(v)
+		if !slices.Contains([]string{"text", "image", "file"}, value) || seen[value] {
+			return false
+		}
+		seen[value] = true
+	}
+	outputs := list(output)
+	return seen["text"] && len(outputs) == 1 && outputs[0] == "text"
+}
 
 // These optional settings are only defined for compatible Chat Completions.
 func invalidNodeOption(n object) string {
@@ -801,22 +815,11 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				}
 				limits["context_window_tokens"] = contextN
 				limits["max_output_tokens"] = outputN
-				caps := strictObject(s["capabilities"], strings.Fields("input_modalities output_modalities tool_calling"), strings.Fields("input_modalities output_modalities tool_calling"), path)
+				caps := strictObject(s["capabilities"], modalityFields, modalityFields, path)
 				inputs := collection(caps["input_modalities"], path, 1)
-				valid := false
-				unique := map[string]bool{}
-				for _, v := range inputs {
-					x := str(v)
-					if !slices.Contains([]string{"text", "image", "file"}, x) || unique[x] {
-						fail(path, "invalid capabilities")
-					}
-					unique[x] = true
-					valid = valid || x == "text"
-				}
-				if !valid || wire(caps["output_modalities"]) != `["text"]` {
+				if !validModalities(inputs, caps["output_modalities"]) {
 					fail(path, "invalid capabilities")
 				}
-				boolean(caps["tool_calling"], path)
 				names := map[string]bool{}
 				nodes := []any{}
 				enabled := false
@@ -1110,7 +1113,7 @@ func orderedKeys(m object) []string {
 	case m["context_window_tokens"] != nil:
 		order = strings.Fields("context_window_tokens max_output_tokens")
 	case m["input_modalities"] != nil:
-		order = strings.Fields("input_modalities output_modalities tool_calling")
+		order = modalityFields
 	case m["current_contract"] != nil:
 		order = strings.Fields("name description enabled current_contract")
 	case m["input_schema"] != nil:
@@ -1183,7 +1186,7 @@ func render(g graph, locs map[string]string) (files map[string]string, err error
 			s := obj(m["spec"])
 			out := fields(s, "name", "description")
 			out["limits"] = fields(obj(s["limits"]), "context_window_tokens", "max_output_tokens")
-			out["capabilities"] = fields(obj(s["capabilities"]), "input_modalities", "output_modalities", "tool_calling")
+			out["capabilities"] = fields(obj(s["capabilities"]), modalityFields...)
 			nodes := []any{}
 			for _, n := range objects(s["nodes"]) {
 				v := fields(n, portableNodeFields...)
@@ -1521,28 +1524,10 @@ func readRemoteSpec(kind string, s object, partial, redactLiteralEndpoint bool) 
 		}
 		if v, ok := s["capabilities"]; ok {
 			m := obj(v)
-			if m == nil {
+			if !validModalities(list(m["input_modalities"]), m["output_modalities"]) {
 				return nil
 			}
-			a, ok := m["input_modalities"].([]any)
-			if !ok || len(a) == 0 || wire(m["output_modalities"]) != `["text"]` {
-				return nil
-			}
-			seen := map[string]bool{}
-			for _, v := range a {
-				value := str(v)
-				if !slices.Contains([]string{"text", "image", "file"}, value) || seen[value] {
-					return nil
-				}
-				seen[value] = true
-			}
-			if !seen["text"] {
-				return nil
-			}
-			if _, ok := m["tool_calling"].(bool); !ok {
-				return nil
-			}
-			out["capabilities"] = fields(m, "input_modalities", "output_modalities", "tool_calling")
+			out["capabilities"] = fields(m, modalityFields...)
 		}
 		if !readArray("nodes", !partial, func(m object) object {
 			if !nameRE.MatchString(str(m["name"])) || !slices.Contains([]string{"api_key", "none"}, str(obj(m["credentials"])["mode"])) {

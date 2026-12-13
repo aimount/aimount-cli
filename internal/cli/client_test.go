@@ -543,8 +543,8 @@ func TestRemoteSpecProjectionPreservesConsumedValues(t *testing.T) {
 		complete               bool
 	}{
 		{"model", "model",
-			`{"name":" Safe ","description":"line\r\nnext","limits":{"context_window_tokens":9007199254740991,"max_output_tokens":1e3,"future_secret":"never-output"},"capabilities":{"input_modalities":["file","text","image"],"output_modalities":["text"],"tool_calling":false,"future_secret":"never-output"},"nodes":[{"name":"z","credentials":{"mode":"api_key","key":"never-output"},"enabled":false,"route_weight":2e0,"provider":" provider ","base_url":"https://example.test/"},{"name":"a","credentials":{"mode":"none"}}],"enabled":true,"instruction":"ignored","future_secret":"never-output"}`,
-			`{"name":" Safe ","description":"line\r\nnext","limits":{"context_window_tokens":9007199254740991,"max_output_tokens":1e3},"capabilities":{"input_modalities":["file","text","image"],"output_modalities":["text"],"tool_calling":false},"nodes":[{"name":"z","credentials":{"mode":"api_key"},"enabled":false,"route_weight":2e0,"provider":" provider ","base_url":"https://example.test/"},{"name":"a","credentials":{"mode":"none"}}]}`, true},
+			`{"name":" Safe ","description":"line\r\nnext","limits":{"context_window_tokens":9007199254740991,"max_output_tokens":1e3,"future_secret":"never-output"},"capabilities":{"input_modalities":["file","text","image"],"output_modalities":["text"],"future_secret":"never-output"},"nodes":[{"name":"z","credentials":{"mode":"api_key","key":"never-output"},"enabled":false,"route_weight":2e0,"provider":" provider ","base_url":"https://example.test/"},{"name":"a","credentials":{"mode":"none"}}],"enabled":true,"instruction":"ignored","future_secret":"never-output"}`,
+			`{"name":" Safe ","description":"line\r\nnext","limits":{"context_window_tokens":9007199254740991,"max_output_tokens":1e3},"capabilities":{"input_modalities":["file","text","image"],"output_modalities":["text"]},"nodes":[{"name":"z","credentials":{"mode":"api_key"},"enabled":false,"route_weight":2e0,"provider":" provider ","base_url":"https://example.test/"},{"name":"a","credentials":{"mode":"none"}}]}`, true},
 		{"tool schemas and webhook settings drop destinations", "tool",
 			`{"name":"Lookup","contracts":[{"name":"2","type":"client","input_schema":{"future_keyword":{"const":9007199254740993}},"output_schema":{"const":1e400,"examples":["1e400"]},"future_secret":"never-output"},{"name":"1","type":"server_webhook","input_schema":{},"output_schema":{},"webhook":{"url_source":"env","url":{"private":"never-output"},"auth":"bearer_token","timeout_seconds":3e1,"invocation_name":" raw ","token":"never-output"}},{"name":"value","type":"server_webhook","input_schema":{},"output_schema":{},"webhook":{"timeout_seconds":1}}]}`,
 			`{"name":"Lookup","contracts":[{"name":"2","type":"client","input_schema":{"future_keyword":{"const":9007199254740993}},"output_schema":{"const":1e400,"examples":["1e400"]}},{"name":"1","type":"server_webhook","input_schema":{},"output_schema":{},"webhook":{"timeout_seconds":3e1,"invocation_name":" raw "}},{"name":"value","type":"server_webhook","input_schema":{},"output_schema":{},"webhook":{"timeout_seconds":1}}]}`, true},
@@ -601,11 +601,11 @@ func TestRemoteSpecRejectsMalformedConsumedFieldsInExportAndPlan(t *testing.T) {
 		{"model", `{"nodes":[],"limits":{"context_window_tokens":1,"max_output_tokens":2}}`},
 		{"model", `{"nodes":[],"limits":{"context_window_tokens":9007199254740992,"max_output_tokens":1}}`},
 		{"model", `{"nodes":[],"capabilities":null}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":[],"output_modalities":["text"],"tool_calling":true}}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":["image"],"output_modalities":["text"],"tool_calling":true}}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text","text"],"output_modalities":["text"],"tool_calling":true}}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text"],"output_modalities":[],"tool_calling":true}}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text"],"output_modalities":["text"],"tool_calling":"true"}}`},
+		{"model", `{"nodes":[],"capabilities":{"input_modalities":[],"output_modalities":["text"]}}`},
+		{"model", `{"nodes":[],"capabilities":{"input_modalities":["image"],"output_modalities":["text"]}}`},
+		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text","text"],"output_modalities":["text"]}}`},
+		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text"],"output_modalities":[]}}`},
+		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text"],"output_modalities":["image"]}}`},
 		{"model", `{"nodes":{}}`},
 		{"model", `{"nodes":[null]}`},
 		{"model", `{"nodes":[{"name":"INVALID","credentials":{"mode":"none"}}]}`},
@@ -664,7 +664,7 @@ func TestRemoteSpecRejectsMalformedConsumedFieldsInExportAndPlan(t *testing.T) {
 }
 
 func TestRemoteModelNodeOptionsInExportAndPlan(t *testing.T) {
-	const spec = `{"name":"Safe","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"],"tool_calling":false},"nodes":[{"name":"safe","display_name":"Safe","model":"test","credentials":{"mode":"none"},"base_url":"https://provider.example/v1","provider":"openai_compatible","api":"chat_completions","thinking":"disabled","output_token_parameter":"max_tokens"}]}`
+	const spec = `{"name":"Safe","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"nodes":[{"name":"safe","display_name":"Safe","model":"test","credentials":{"mode":"none"},"base_url":"https://provider.example/v1","provider":"openai_compatible","api":"chat_completions","thinking":"disabled","output_token_parameter":"max_tokens"}]}`
 	for _, field := range []string{"", "before", "after"} {
 		if _, err := remoteSpecResponse(t, "model", spec, field); err != nil {
 			t.Fatal("valid Node options rejected", field, err)
@@ -706,7 +706,7 @@ func TestExportRefusesMalformedConsumedBoundsAndLifecycle(t *testing.T) {
 			t.Error("malformed lifecycle accepted")
 		}
 	}
-	for _, extra := range []string{`"limits":{"context_window_tokens":{"private":"secret"},"max_output_tokens":1},`, `"capabilities":{"input_modalities":["unknown"],"output_modalities":["text"],"tool_calling":true},`} {
+	for _, extra := range []string{`"limits":{"context_window_tokens":{"private":"secret"},"max_output_tokens":1},`, `"capabilities":{"input_modalities":["unknown"],"output_modalities":["text"]},`} {
 		body := `{"version":1,"models":[{"slug":"smart","spec":{"name":"Smart",` + extra + `"nodes":[]}}],"tools":[],"agents":[],"applications":[]}`
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
 		c := newClient(s.URL, "synthetic")

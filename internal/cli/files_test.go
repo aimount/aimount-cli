@@ -22,7 +22,7 @@ slug: smart
 spec:
   name: Smart
   limits: {context_window_tokens: 8192, max_output_tokens: 1024}
-  capabilities: {input_modalities: [text], output_modalities: [text], tool_calling: true}
+  capabilities: {input_modalities: [text], output_modalities: [text]}
   nodes:
     - name: primary
       display_name: Primary
@@ -170,7 +170,6 @@ spec:
       - text
     output_modalities:
       - text
-    tool_calling: true
   nodes:
     - name: primary
       display_name: Primary
@@ -184,6 +183,15 @@ spec:
 `
 	if f["models/smart.yaml"] != want {
 		t.Fatalf("canonical model differs:\n%s", f["models/smart.yaml"])
+	}
+}
+
+func TestAuthoredModelRejectsToolCallingOverride(t *testing.T) {
+	root := t.TempDir()
+	yaml := strings.Replace(modelYAML, "output_modalities: [text]", "output_modalities: [text], tool_calling: false", 1)
+	writeFiles(t, root, map[string]string{"models/smart.yaml": yaml})
+	if _, err := load(root, nil, false); err == nil {
+		t.Fatal("accepted a model-level tool switch")
 	}
 }
 

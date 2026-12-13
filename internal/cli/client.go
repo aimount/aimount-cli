@@ -217,7 +217,7 @@ func validStackFieldPath(path string) bool {
 		switch name {
 		case "graph", "read_set", "version", "models", "tools", "agents", "applications", "slug", "archived", "spec",
 			"name", "description", "instruction", "enabled", "current_contract", "contracts", "type", "input_schema", "output_schema", "webhook", "invocation_name", "timeout_seconds", "contract",
-			"nodes", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities", "tool_calling",
+			"nodes", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities",
 			"default_model", "default_plan", "plans", "tool_endpoint", "url", "url_source",
 			"credential_changes", "credentials", "mode", "target", "action", "value",
 			"resources", "bindings", "kind", "id", "etag", "membership_incarnation", "membership_version", "membership_access_epoch", "project_lifecycle_epoch", "storage_dependency_digest":
