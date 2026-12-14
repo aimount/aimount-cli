@@ -117,8 +117,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	root.Args = noArgs
 	root.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	auth := group("auth", "Sign in and manage local App authorization")
-	login := leaf(auth, "login", "Sign in through your browser using Device Flow", "  aimount auth login --api-url https://api.aimount.io\n  aimount auth login --application-credentials")
-	login.Flags().BoolVar(&o.ApplicationCredentials, "application-credentials", false, "Request consent to manage Application credentials")
+	leaf(auth, "login", "Sign in through your browser and approve Application credential management", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
 	for _, name := range []string{"runtime-keys", "webhook-secrets"} {
 		credentials := group(name, "Manage Application "+strings.ReplaceAll(name, "-", " "))
 		for _, action := range []string{"create", "list", "revoke"} {

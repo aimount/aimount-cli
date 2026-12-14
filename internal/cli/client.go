@@ -26,7 +26,6 @@ type Options struct {
 	Root, API, Project, Organization, Output   string
 	NonInteractive, Prune, Force, Approve, Yes bool
 	Recover, RequireEmpty                      bool
-	ApplicationCredentials                     bool
 	Application, ExpectedApplicationID         string
 	SecretFile, CredentialName                 string
 }

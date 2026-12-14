@@ -125,16 +125,21 @@ token delivery is not retried or replaced automatically.
 
 ## Application credentials
 
-`aimount auth login --application-credentials` requests additional Device Flow
-consent. Scoped login saves authorization without listing or selecting an
-Organization; use `switch` separately if needed. Plain login keeps its existing
-Organization selection. If a valid saved PAT lacks consent, scoped login only
-replaces it after the same account grants consent. If another command changes
-the saved authorization during consent, scoped login fails with `auth_changed`
-and leaves the newer state alone. `auth status --output json` reports the grant
-as `.result.identity.authentication.application_credentials: true`; absence
-means no grant. If `AIMOUNT_TOKEN` is set, supply an already opted-in PAT or
-unset it before starting Device Flow.
+Run `aimount auth login` in a terminal. Check the code and account in the browser
+before approving access. The CLI requests permission to list, create and revoke
+Application API keys and webhook signing secrets. The API also checks your current
+role for each action. After browser login, the CLI reuses an accessible Organization
+for the same account, selects the only one, or asks you to choose.
+
+A saved token with this permission needs no new login. If it lacks permission,
+interactive login requests consent again and replaces it only for the same account.
+Denial or a concurrent change leaves the current saved authorization intact.
+Replacing a local token does not revoke it on the server.
+
+For CI, supply a restricted personal token via `AIMOUNT_TOKEN`. Explicit tokens
+and non-interactive login only check existing permissions; neither opens a browser
+nor changes the saved login. `aimount auth status` shows the grant. In JSON, check
+`.result.identity.authentication.application_credentials`; absence means no grant.
 
 ```sh
 mkdir -m 700 ./local-secrets  # Keep this directory out of version control

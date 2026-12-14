@@ -739,7 +739,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 						}
 						return
 					}
-					io.WriteString(w, `{"token_type":"Bearer","expires_in":3600,"access_token":"`+token+`"}`)
+					io.WriteString(w, `{"token_type":"Bearer","scope":"application_credentials","expires_in":3600,"access_token":"`+token+`"}`)
 				case "/v0/oauth/device/cancel":
 					cancels++
 					io.WriteString(w, `{}`)
@@ -753,7 +753,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 					if r.Header.Get("Authorization") != "Bearer "+token {
 						t.Error("wrong PAT checked")
 					}
-					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","application_credentials":true}}`)
 				case "/v0/organizations":
 					io.WriteString(w, `{"items":[],"next_cursor":null}`)
 				default:
@@ -876,7 +876,7 @@ func TestExecutableAuthLoginPreservesPATOnUnconfirmedRejection(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			for _, auth := range [][]string{{"status"}, {"login"}, {"login", "--application-credentials"}} {
+			for _, auth := range [][]string{{"status"}, {"login"}} {
 				cmd := exec.CommandContext(ctx, bin, append([]string{"auth", "--api-url", s.URL, "--output=json"}, auth...)...)
 				cmd.Env = isolatedEnv(home)
 				out, err := cmd.Output()
@@ -898,9 +898,9 @@ func TestExecutableAuthLoginPreservesPATOnUnconfirmedRejection(t *testing.T) {
 	}
 }
 
-func TestExecutableScopedDeviceLogin(t *testing.T) {
+func TestExecutableDefaultDeviceConsent(t *testing.T) {
 	bin := buildBinary(t)
-	for _, scenario := range []string{"missing-grant", "same-user", "different-user", "first-login", "expired", "logout", "other-login"} {
+	for _, scenario := range []string{"denied", "missing-grant", "missing-identity-grant", "same-user", "different-user", "first-login", "expired", "logout", "other-login"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
@@ -936,6 +936,9 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 						}
 					case "Bearer " + newPAT:
 						scope = `,"application_credentials":true,"unknown":"` + newPAT + `"`
+						if scenario == "missing-identity-grant" {
+							scope = ""
+						}
 						if scenario == "different-user" {
 							user = "usr_0000000000000001"
 						}
@@ -943,6 +946,12 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 						t.Error("wrong PAT checked")
 					}
 					io.WriteString(w, `{"principal":{"type":"user","user_id":"`+user+`"},"authentication":{"method":"pat"`+scope+`}}`)
+				case "/v0/organizations":
+					if scenario == "first-login" {
+						io.WriteString(w, `{"items":[{"id":"org_0123456789ABCDEF","slug":"store","name":"Demo Store"}],"next_cursor":null}`)
+					} else {
+						io.WriteString(w, `{"items":[{"id":"org_0000000000000001","slug":"another","name":"Other"},{"id":"org_0123456789ABCDEF","slug":"store","name":"Demo Store"}],"next_cursor":null}`)
+					}
 				case "/v0/oauth/device/authorization":
 					n := authorizations.Add(1)
 					if r.FormValue("scope") != "application_credentials" || r.FormValue("client_id") != "aimount-app-cli" {
@@ -956,6 +965,11 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 				case "/v0/oauth/token":
 					if r.FormValue("scope") != "" || r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" {
 						t.Error("wrong token polling parameters")
+					}
+					if scenario == "denied" {
+						w.WriteHeader(http.StatusBadRequest)
+						io.WriteString(w, `{"error":"access_denied"}`)
+						return
 					}
 					pat := newPAT
 					if scenario == "other-login" && r.FormValue("device_code") == strings.Repeat("c", 43) {
@@ -1008,21 +1022,21 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 				plain := exec.CommandContext(ctx, bin, "auth", "login", "--api-url", s.URL, "--output=json")
 				plain.Env = env
 				if _, err := plain.CombinedOutput(); err != nil || authorizations.Load() != 0 {
-					t.Fatal("plain login started new authorization despite a saved PAT", err)
+					t.Fatal("non-interactive login started new authorization despite a saved PAT", err)
 				}
 			}
-			scopedLogin := func(ctx context.Context) *exec.Cmd {
-				cmd := ttyCommand(ctx, bin, "auth", "login", "--application-credentials", "--api-url", s.URL)
+			interactiveLogin := func(ctx context.Context) *exec.Cmd {
+				cmd := ttyCommand(ctx, bin, "auth", "login", "--api-url", s.URL)
 				cmd.Env = env
 				return cmd
 			}
-			optIn := scopedLogin(ctx)
+			attempt := interactiveLogin(ctx)
 			var output bytes.Buffer
-			optIn.Stdout, optIn.Stderr = &output, &output
-			if err := optIn.Start(); err != nil {
+			attempt.Stdout, attempt.Stderr = &output, &output
+			if err := attempt.Start(); err != nil {
 				t.Fatal(err)
 			}
-			defer optIn.Wait()
+			defer attempt.Wait()
 			wantAuthorizations := int32(1)
 			if scenario == "logout" || scenario == "other-login" {
 				select {
@@ -1039,25 +1053,28 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 					}
 				} else {
 					wantAuthorizations++
-					if out, err := scopedLogin(ctx).CombinedOutput(); err != nil || bytes.Contains(out, []byte(otherPAT)) {
+					if out, err := interactiveLogin(ctx).CombinedOutput(); err != nil || bytes.Contains(out, []byte(otherPAT)) {
 						close(release)
 						t.Fatal("concurrent login failed or disclosed PAT", err)
 					}
 				}
 				close(release)
 			}
-			err := optIn.Wait()
+			err := attempt.Wait()
 			out := output.Bytes()
 			if authorizations.Load() != wantAuthorizations || bytes.Contains(out, []byte(newPAT)) || bytes.Contains(out, []byte(oldPAT)) || bytes.Contains(out, []byte("Choose Organization")) {
 				t.Fatal("unexpected scoped authorization count/prompt or disclosed a PAT")
 			}
 			configAfter, configErr := os.ReadFile(config)
-			if scenario == "first-login" {
-				if !os.IsNotExist(configErr) {
-					t.Fatal("scoped first login created Organization context", configErr)
+			if err == nil || scenario == "other-login" {
+				if configErr != nil || !bytes.Contains(configAfter, []byte("org_0123456789ABCDEF")) || !bytes.Contains(configAfter, []byte("usr_0123456789ABCDEF")) {
+					t.Fatal("login did not select or retain the Organization", configErr)
+				}
+				if err == nil && (!bytes.Contains(out, []byte("Demo Store")) || !bytes.Contains(out, []byte("Application credentials: true"))) {
+					t.Fatal("login did not show Organization and credential permission")
 				}
 			} else if configErr != nil || !bytes.Equal(configAfter, configBefore) {
-				t.Fatal("scoped login changed Organization context", configErr)
+				t.Fatal("failed login changed Organization context", configErr)
 			}
 			after, readErr := os.ReadFile(path)
 			var auth struct{ Tokens map[string]string }
@@ -1066,7 +1083,9 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 			}
 			wantToken, wantError := newPAT, ""
 			switch scenario {
-			case "missing-grant":
+			case "denied":
+				wantToken, wantError = oldPAT, "Device consent denied"
+			case "missing-grant", "missing-identity-grant":
 				wantToken, wantError = oldPAT, "did not grant Application credential consent"
 			case "different-user":
 				wantToken, wantError = oldPAT, "different account"
@@ -1081,11 +1100,14 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 			if err != nil {
 				return
 			}
+			if _, err := interactiveLogin(ctx).CombinedOutput(); err != nil || authorizations.Load() != wantAuthorizations {
+				t.Fatal("repeat login requested consent twice", err)
+			}
 			status := exec.CommandContext(ctx, bin, "auth", "status", "--api-url", s.URL, "--output=json")
 			status.Env = env
 			out, err = status.CombinedOutput()
 			if err != nil || !bytes.Contains(out, []byte(`"application_credentials":true`)) || bytes.Contains(out, []byte(newPAT)) {
-				t.Fatal("status did not safely project opt-in", err)
+				t.Fatal("status did not safely project consent", err)
 			}
 		})
 	}

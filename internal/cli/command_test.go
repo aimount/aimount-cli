@@ -89,6 +89,7 @@ func TestCobraFlagCompatibility(t *testing.T) {
 		{"--api-url", "https://example.test", "auth", "status", "--api-url=https://example.test"},
 		{"plan", "--root="},
 		{"plan", "--api-url", ""},
+		{"auth", "login", "--application-credentials"},
 		{"auth", "status", "--prune"},
 		{"auth", "status", "--prune=false"},
 		{"--force=false", "plan"},
@@ -357,6 +358,7 @@ func TestHumanOutputFromCommands(t *testing.T) {
 		args []string
 		want []string
 	}{
+		{[]string{"auth", "login"}, []string{"Application credentials: false", "AIMOUNT_TOKEN"}},
 		{[]string{"auth", "status"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_TOKEN"}},
 		{[]string{"switch", "--organization", "org_0123456789ABCDEF"}, []string{"Organization", "Demo"}},
 		{[]string{"projects", "list"}, []string{"ID", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},

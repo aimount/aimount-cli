@@ -40,11 +40,14 @@ func printText(out io.Writer, result Result) {
 		line("API", value["api"])
 		line("Account", obj(obj(value["identity"])["principal"])["user_id"])
 		line("Credential", value["credential_source"])
-		if result.Command == "auth status" {
-			line("Application credentials", hasApplicationCredentials(obj(value["identity"])))
-		}
+		line("Application credentials", hasApplicationCredentials(obj(value["identity"])))
 		if result.Command == "auth login" {
-			fmt.Fprintln(out, "Signed in. Use 'aimount link' to select a Project.")
+			if org := obj(value["organization"]); org != nil {
+				line("Organization", str(org["name"])+" ("+str(org["id"])+")")
+				fmt.Fprintln(out, "Signed in. Use 'aimount link' to select a Project.")
+			} else {
+				fmt.Fprintln(out, "Signed in.")
+			}
 		}
 	case "auth logout":
 		fmt.Fprintln(out, "Local authorization removed. Server PATs were not revoked.")

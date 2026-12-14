@@ -332,18 +332,14 @@ func (r *runner) run(o Options) (Result, error) {
 			token = ""
 		}
 	}
-	if login && o.ApplicationCredentials && !hasApplicationCredentials(identity) && explicitToken {
-		return bad("application_credentials_required", "AIMOUNT_TOKEN lacks Application credential consent; unset it before running auth login --application-credentials")
-	}
-	if login && (token == "" || o.ApplicationCredentials && !hasApplicationCredentials(identity)) {
+	// Environment tokens and non-interactive login only verify existing authority.
+	needsConsent := !explicitToken && !o.NonInteractive && !hasApplicationCredentials(identity)
+	if login && (token == "" || needsConsent) {
 		if o.NonInteractive {
-			if o.ApplicationCredentials {
-				return bad("interactive_login_required", "Run auth login --application-credentials interactively or supply an opted-in AIMOUNT_TOKEN")
-			}
-			return bad("interactive_login_required", "Run auth login interactively or supply AIMOUNT_TOKEN")
+			return bad("interactive_login_required", "Run 'aimount auth login' in an interactive terminal or supply AIMOUNT_TOKEN")
 		}
 		previousUser := str(obj(identity["principal"])["user_id"])
-		token, e = deviceLogin(r.ctx, api, r.errOut, o.ApplicationCredentials)
+		token, e = deviceLogin(r.ctx, api, r.errOut)
 		if e != nil {
 			return result, e
 		}
@@ -359,19 +355,13 @@ func (r *runner) run(o Options) (Result, error) {
 		if r.ctx.Err() != nil {
 			return result, commandError("cancelled", "Device login cancelled; no local publication", 3)
 		}
-		if o.ApplicationCredentials {
-			if !hasApplicationCredentials(identity) {
-				return bad("application_credentials_required", "Device login did not grant Application credential consent; saved authorization was not replaced")
-			}
-			if previousUser != "" && previousUser != obj(identity["principal"])["user_id"] {
-				return bad("account_changed", "Device consent came from a different account; saved authorization was not replaced")
-			}
-			if e = updateAuthContext(r.ctx, authPath, api, token, false, &savedToken); e != nil {
-				return result, e
-			}
-			return finish("auth login", object{"api": api, "identity": identity, "authenticated": true})
+		if !hasApplicationCredentials(identity) {
+			return bad("application_credentials_required", "Device login did not grant Application credential consent; saved authorization was not replaced")
 		}
-		if e = updateAuthContext(r.ctx, authPath, api, token, false, nil); e != nil {
+		if previousUser != "" && previousUser != obj(identity["principal"])["user_id"] {
+			return bad("account_changed", "Device consent came from a different account; saved authorization was not replaced")
+		}
+		if e = updateAuthContext(r.ctx, authPath, api, token, false, &savedToken); e != nil {
 			return result, e
 		}
 		prior := obj(obj(config["contexts"])[api])
@@ -408,9 +398,9 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if chosen == nil {
-			result.Warnings = append(result.Warnings, "Create an Organization or obtain access in Console, then run switch")
+			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in App, then run aimount switch")
 		}
-		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true})
+		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "organization": chosen})
 	}
 	if token == "" || str(obj(identity["principal"])["user_id"]) == "" {
 		return bad("authentication_required", "Run auth login or supply AIMOUNT_TOKEN")
@@ -528,7 +518,10 @@ func (r *runner) run(o Options) (Result, error) {
 		if o.Command == "resolve" {
 			slug = o.Args[1]
 		} else if !hasApplicationCredentials(identity) {
-			return bad("application_credentials_required", "The selected PAT lacks Application credential consent; use auth login --application-credentials or an opted-in AIMOUNT_TOKEN")
+			if explicitToken {
+				return bad("application_credentials_required", "AIMOUNT_TOKEN cannot manage Application credentials; unset it before running 'aimount auth login' in a terminal")
+			}
+			return bad("application_credentials_required", "Run 'aimount auth login' in a terminal to approve Application credential management")
 		}
 		bindings, e := client.discoveryBindings(r.ctx, path+"/bindings")
 		if e != nil {
