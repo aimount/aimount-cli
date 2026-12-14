@@ -28,7 +28,7 @@ spec:
       name: Primary
       provider: openai
       model: test
-      credentials: {api_key: {from_env: OPENAI_TEST}}
+      credentials: {api_key: {var: OPENAI_TEST}}
 `
 
 func writeFiles(t *testing.T, root string, files map[string]string) {
@@ -78,8 +78,8 @@ func TestCompleteLoadBeforeSecretsAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(wire(g), "synthetic-secret") {
-		t.Fatal("request credential missing")
+	if strings.Contains(wire(g), "synthetic-secret") || len(g.inputs) != 1 || g.inputs[0].locator != "OPENAI_TEST" {
+		t.Fatal("planning must separate inputs from the declarative graph")
 	}
 	inv, err := inspect(root)
 	if err != nil {
@@ -210,7 +210,7 @@ spec:
       model: test
       credentials:
         api_key:
-          from_env: AIMOUNT_MODEL_5_SMART_7_PRIMARY_KEY
+          var: AIMOUNT_MODEL_5_SMART_7_PRIMARY_KEY
 `
 	if f["models/smart.yaml"] != want {
 		t.Fatalf("canonical model differs:\n%s", f["models/smart.yaml"])
@@ -773,7 +773,7 @@ func TestPreviousAgentAndAppFormatsFailClearly(t *testing.T) {
 
 func TestAppToolEndpointRoundTripsWithoutEnvURL(t *testing.T) {
 	value := appYAML + "  tool_endpoint:\n    url: https://provider.example/tools\n"
-	env := appYAML + "  tool_endpoint:\n    from_env: TOOLS_URL\n"
+	env := appYAML + "  tool_endpoint:\n    var: TOOLS_URL\n"
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"apps/product.yaml": value})
 	g, err := load(root, nil, false)
@@ -812,11 +812,11 @@ func TestAppToolEndpointRoundTripsWithoutEnvURL(t *testing.T) {
 	}
 
 	for _, endpoint := range []string{
-		"{url: https://provider.example/tools, from_env: TOOLS_URL}",
+		"{url: https://provider.example/tools, var: TOOLS_URL}",
 		"{}",
 		"{url: http://provider.example/tools}",
 		"{url: 'https://provider.example/tools?q=1'}",
-		"{from_env: 1_TOOLS}",
+		"{var: 1_TOOLS}",
 		"{url: https://provider.example/tools, url_source: value}",
 		"{value: https://provider.example/tools}",
 	} {

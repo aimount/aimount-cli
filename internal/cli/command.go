@@ -30,7 +30,7 @@ func (v *stringOption) Set(value string) error {
 }
 
 func parseOptions(args []string, env map[string]string, tty bool) (Options, error) {
-	o := Options{Output: "text"}
+	o := Options{Root: ".", Output: "text"}
 	var output bytes.Buffer
 	root := &cobra.Command{
 		Use: "aimount", Short: "Manage Aimount App resources as a declarative Stack",
@@ -61,6 +61,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		name, usage string
 		target      *string
 	}{
+
 		{"api-url", "App API HTTPS URL (or AIMOUNT_API_URL)", &o.API},
 		{"project", "Project slug, org/project or id:prj_… (or AIMOUNT_PROJECT / local binding)", &o.Project},
 	} {

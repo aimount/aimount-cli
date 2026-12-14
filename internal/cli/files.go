@@ -557,9 +557,9 @@ func appSpec(v any, path string) object {
 		fail(path, "spec.default_plan: required with two or more Plans")
 	}
 	if v, ok := s["tool_endpoint"]; ok {
-		e := at(v, "url from_env", "", "spec.tool_endpoint")
+		e := at(v, "url var", "", "spec.tool_endpoint")
 		if len(e) != 1 {
-			fail(path, "spec.tool_endpoint: expected exactly one of url or from_env")
+			fail(path, "spec.tool_endpoint: expected exactly one of url or var")
 		}
 		if u, ok := e["url"]; ok {
 			if caught(func() { endpoint(u, path) }) != nil {
@@ -567,8 +567,8 @@ func appSpec(v any, path string) object {
 			}
 			out["tool_endpoint"] = object{"url": u, "url_source": "value"}
 		} else {
-			if !envRE.MatchString(str(e["from_env"])) {
-				fail(path, "spec.tool_endpoint.from_env: invalid environment locator")
+			if !envRE.MatchString(str(e["var"])) {
+				fail(path, "spec.tool_endpoint.var: invalid environment locator")
 			}
 			// The CLI resolves the URL from the environment; without it the API keeps the saved URL.
 			out["tool_endpoint"] = object{"url_source": "env"}
@@ -737,20 +737,21 @@ func (snapshot *pullSnapshot) inspectDefinition(root string, d managedFile, data
 	switch doc["kind"] {
 	case "model":
 		for _, n := range objects(obj(doc["spec"])["connections"]) {
-			loc := str(obj(obj(n["credentials"])["api_key"])["from_env"])
+			loc := str(obj(obj(n["credentials"])["api_key"])["var"])
 			if nameRE.MatchString(str(n["slug"])) && envRE.MatchString(loc) {
 				snapshot.locators["model/"+slug+"/"+str(n["slug"])+"/key"] = loc
 			}
 		}
 	case "app":
-		if loc := str(obj(obj(doc["spec"])["tool_endpoint"])["from_env"]); envRE.MatchString(loc) {
+		if loc := str(obj(obj(doc["spec"])["tool_endpoint"])["var"]); envRE.MatchString(loc) {
 			snapshot.locators["app/"+slug+"/tool_endpoint/url"] = loc
 		}
 	}
 	return nil
 }
 
-type pendingSecret struct {
+type stackInput struct {
+	connection      object
 	parent          object
 	target, locator string
 	url             object
@@ -798,7 +799,7 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 		inv := discover(root)
 		parsed := map[string]object{}
 		var errs []error
-		pending := []pendingSecret{}
+
 		for _, d := range inv.managed {
 			if d.kind != "" {
 				collect(&errs, func() { parsed[d.path] = envelope(safeText(root, filepath.Join(root, d.path)), d.kind, d.path) })
@@ -871,9 +872,9 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 						fail(path, "one credential mode required")
 					}
 					if v, ok := cr["api_key"]; ok {
-						c := strictObject(v, []string{"from_env"}, []string{"from_env"}, path)
-						loc := envName(c["from_env"], path)
-						pending = append(pending, pendingSecret{m, name, loc, nil})
+						c := strictObject(v, []string{"var"}, []string{"var"}, path)
+						loc := envName(c["var"], path)
+						g.inputs = append(g.inputs, stackInput{parent: m, target: name, locator: loc, connection: out})
 						out["credentials"] = object{"mode": "api_key"}
 					} else {
 						strictObject(cr["none"], nil, nil, path)
@@ -1023,8 +1024,8 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				path := "apps/" + f
 				a := parent(parsed[path], "app", path)
 				a["spec"] = appSpec(a["spec"], path)
-				if loc, ok := obj(obj(parsed[path]["spec"])["tool_endpoint"])["from_env"]; ok {
-					pending = append(pending, pendingSecret{locator: str(loc), url: obj(obj(a["spec"])["tool_endpoint"])})
+				if loc, ok := obj(obj(parsed[path]["spec"])["tool_endpoint"])["var"]; ok {
+					g.inputs = append(g.inputs, stackInput{parent: a, locator: str(loc), url: obj(obj(a["spec"])["tool_endpoint"])})
 				}
 				g.Apps = append(g.Apps, a)
 			})
@@ -1039,23 +1040,16 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 		for _, group := range [][]object{g.Models, g.Tools, g.Agents, g.Apps} {
 			sort.Slice(group, func(i, j int) bool { return str(group[i]["slug"]) < str(group[j]["slug"]) })
 		}
-		for _, p := range pending {
-			v, ok := env[p.locator]
-			if !ok {
-				continue
-			}
-			if v == "" || len(v) > 16384 || strings.ContainsRune(v, 0) {
-				fail(p.locator, "invalid environment value", "secret")
-			}
-			if p.url != nil {
-				endpoint(v, p.locator)
-				p.url["url"] = v
-			} else {
-				a := list(p.parent["credential_changes"])
-				if a == nil {
-					a = []any{}
+		checkInputDestinations(g.inputs)
+		if !pull {
+			for _, p := range g.inputs {
+				if p.url == nil {
+					continue
 				}
-				p.parent["credential_changes"] = append(a, object{"target": p.target, "action": "replace", "value": v})
+				if value, ok := env[p.locator]; ok {
+					endpoint(value, p.locator)
+					p.url["url"] = value
+				}
 			}
 		}
 		for _, m := range g.Models {
@@ -1231,7 +1225,7 @@ func render(g graph, locs map[string]string) (files map[string]string, err error
 			for _, n := range objects(s["connections"]) {
 				v := fields(n, portableConnectionFields...)
 				if obj(n["credentials"])["mode"] == "api_key" {
-					v["credentials"] = object{"api_key": object{"from_env": locator("model", slug, str(n["slug"]), "key")}}
+					v["credentials"] = object{"api_key": object{"var": locator("model", slug, str(n["slug"]), "key")}}
 				} else {
 					v["credentials"] = object{"none": object{}}
 				}
@@ -1332,7 +1326,7 @@ func authoredApp(slug string, s object, locator func(string, string, string, str
 	}
 	if e := obj(s["tool_endpoint"]); e != nil {
 		if e["url_source"] == "env" {
-			out["tool_endpoint"] = object{"from_env": locator("app", slug, "tool_endpoint", "url")}
+			out["tool_endpoint"] = object{"var": locator("app", slug, "tool_endpoint", "url")}
 		} else {
 			out["tool_endpoint"] = object{"url": e["url"]}
 		}

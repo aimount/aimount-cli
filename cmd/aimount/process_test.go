@@ -215,15 +215,7 @@ func ttyCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/usr/bin/script", "-qefc", strings.Join(parts, " "), "/dev/null")
 }
 func isolatedEnv(home string, extra ...string) []string {
-	env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "PATH=" + os.Getenv("PATH")}
-	for _, v := range extra {
-		if strings.HasPrefix(v, "PATH=") {
-			env[2] = v
-		} else {
-			env = append(env, v)
-		}
-	}
-	return env
+	return append([]string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "PATH=" + os.Getenv("PATH")}, extra...)
 }
 
 func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
@@ -480,7 +472,7 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 			legacy := mode == "legacy-root-name" || mode == "legacy-spec-display-name"
 			malformed := mode == "malformed-managed-yaml"
 			if legacy || malformed {
-				original = strings.Replace(original, "agents: []}", "agents: [], tool_endpoint: {from_env: CUSTOM_TOOLS_URL}}", 1)
+				original = strings.Replace(original, "agents: []}", "agents: [], tool_endpoint: {var: CUSTOM_TOOLS_URL}}", 1)
 				if mode == "legacy-root-name" {
 					original = strings.Replace(original, "slug: old", "name: old", 1)
 				} else if malformed {
@@ -553,7 +545,7 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 			out, err := c.CombinedOutput()
 			if legacy {
 				var exit *exec.ExitError
-				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "apps/old.yaml") || !strings.Contains(string(out), "root name to slug") || !strings.Contains(string(out), "spec.display_name to spec.name") || !strings.Contains(string(out), "from_env") {
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "apps/old.yaml") || !strings.Contains(string(out), "root name to slug") || !strings.Contains(string(out), "spec.display_name to spec.name") || !strings.Contains(string(out), "var") {
 					t.Fatal("expected manual rename diagnostic", err, string(out))
 				}
 			}

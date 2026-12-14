@@ -133,7 +133,7 @@ func normalizeAPI(value string) (string, error) {
 
 func resolveOptions(o Options, explicit map[string]bool, env map[string]string, tty bool) (Options, error) {
 	if !slices.Contains([]string{"text", "json"}, o.Output) {
-		return o, errors.New("invalid output format")
+		return o, errors.New("invalid --output")
 	}
 	o.NonInteractive = o.NonInteractive || o.Output == "json" || env["CI"] == "true" || !tty
 	var err error
@@ -245,7 +245,7 @@ func stackErrorFields(body object) []validationField {
 		field := obj(v)
 		path, code := str(field["path"]), str(field["code"])
 		if validStackFieldPath(path) && slices.Contains([]string{
-			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference", "root_keyword_not_allowed",
+			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference", "root_keyword_not_allowed", "credential_revoked",
 		}, code) {
 			safe = append(safe, validationField{path, code})
 		}
@@ -518,7 +518,20 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 			}
 			out = append(out, projected)
 		}
-		return object{"version": 1, "read_set": readSet, "changes": out}, nil
+		plan := object{"version": 1, "read_set": readSet, "changes": out}
+		if raw, present := m["missing_tool_endpoints"]; present {
+			items, ok := raw.([]any)
+			if !ok || len(items) > 100000 {
+				return bad(s, "invalid_response")
+			}
+			for _, item := range items {
+				if !nameRE.MatchString(str(item)) {
+					return bad(s, "invalid_response")
+				}
+			}
+			plan["missing_tool_endpoints"] = items
+		}
+		return plan, nil
 	}
 	if method == "GET" && regexp.MustCompile(`^/v0/projects/prj_[0-9A-HJKMNP-TV-Z]{16}$`).MatchString(path) {
 		if !idValid(str(m["id"]), "prj") || str(m["id"]) != strings.TrimPrefix(path, "/v0/projects/") || str(m["status"]) == "" {
@@ -725,7 +738,10 @@ func projectReadSet(m object) (object, error) {
 				if _, ok := exactInt(r["version"], math.MaxInt64, 0); !ok {
 					return bad()
 				}
-				safe = append(safe, fields(r, "kind", "id", "slug", "target", "version"))
+				if digest, present := r["destination_digest"]; present && !storageDependencyDigestRE.MatchString(str(digest)) {
+					return bad()
+				}
+				safe = append(safe, fields(r, "kind", "id", "slug", "target", "version", "destination_digest"))
 			}
 		}
 		out[field] = safe

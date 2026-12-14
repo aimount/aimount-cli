@@ -240,6 +240,12 @@ func semantic(plan object) string {
 	for _, v := range reviews {
 		lines = append(lines, "credential "+literal(v.r["action"])+" "+literal(v.c["kind"])+" "+literal(v.c["slug"])+"/"+literal(v.r["target"])+" (expected version "+literal(v.r["expected_version"])+")")
 	}
+	for _, item := range objects(plan["required_secrets"]) {
+		lines = append(lines, fmt.Sprintf("  %s (%s) -> %s/%s [%s, %s]", item["var"], item["source"], item["model"], item["connection"], item["provider"], item["origin"]))
+	}
+	for _, app := range list(plan["missing_tool_endpoints"]) {
+		lines = append(lines, "  Optional webhook not configured for "+str(app))
+	}
 	return strings.Join(lines, "\n") + "\n"
 }
 

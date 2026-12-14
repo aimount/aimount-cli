@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"text/tabwriter"
 	"unicode"
@@ -142,9 +141,6 @@ func printText(out io.Writer, result Result) {
 	case "plan":
 		context(obj(value["target"]))
 		fmt.Fprint(out, semantic(obj(value["plan"])))
-		if len(list(obj(value["plan"])["changes"])) > 0 {
-			fmt.Fprintln(out, "Next: aimount apply to review and confirm.")
-		}
 	case "apply":
 		context(obj(value["target"]))
 		if value["changed"] == true {
@@ -167,38 +163,4 @@ func printText(out io.Writer, result Result) {
 			fmt.Fprintln(out, "  "+textValue(file))
 		}
 	}
-}
-
-// Color only known status prefixes, never the contents of user-supplied values.
-type colorOutput struct{ io.Writer }
-
-func terminalOutput(w io.Writer) io.Writer {
-	if f, ok := w.(*os.File); ok && isTerminal(f) {
-		return colorOutput{w}
-	}
-	return w
-}
-func (w colorOutput) Write(p []byte) (int, error) {
-	lines := strings.Split(string(p), "\n")
-	for i, line := range lines {
-		word, _, _ := strings.Cut(strings.TrimSpace(line), " ")
-		var color string
-		switch word {
-		case "CREATE", "+", "Signed", "Pulled":
-			color = "32"
-		case "UPDATE", "~", "Warning:", "CREDENTIAL", "RESTORE", "ARCHIVE":
-			color = "33"
-		case "DELETE", "-", "Error:":
-			color = "31"
-		case "Directory:", "Credential:", "API:", "Next:":
-			color = "2"
-		default:
-			continue
-		}
-		lines[i] = "\033[" + color + "m" + line + "\033[0m"
-	}
-	if _, err := io.WriteString(w.Writer, strings.Join(lines, "\n")); err != nil {
-		return 0, err
-	}
-	return len(p), nil
 }

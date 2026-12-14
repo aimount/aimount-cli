@@ -116,7 +116,7 @@ or `invalid_schema`), `category`, `file` and a human-readable `message`.
 API derives missing retain/remove
 credential intentions; new keyed members still need explicit environment-backed
 replacement values. Pull retains staged complete-graph validation and atomic
-reviewed replacement (use `--yes` to skip confirmation), including matching local `from_env` and unmanaged files.
+reviewed replacement (use `--yes` to skip confirmation), including matching local `var` and unmanaged files.
 
 Device login requires a real terminal and validated HTTPS, even locally. It opens
 the OS browser, prints the manual URL/code, polls serially and refuses redirects.
@@ -253,7 +253,7 @@ spec:
               - documents_read
           memory: read           # narrows the local Agent ceiling
   tool_endpoint:
-    url: https://tools.paperdesk.example/aimount   # or from_env: VARIABLE
+    url: https://tools.paperdesk.example/aimount   # or var: VARIABLE
 ```
 
 Local validation checks structure, key grammar, unique sets, bounds, that every
@@ -277,13 +277,13 @@ uses `models: []` and `agents: []`.
 Optional `tool_endpoint` receives every `server_webhook` Tool call of the
 App's local Agents; the receiver routes by `tool.id` or `tool.invocation_name`. Use
 exactly one of `url: https://...` (no credentials, query or fragment) or
-`from_env: VARIABLE`. A present variable sends its URL. A missing one keeps the
-saved URL only when the resolved App (primary slug or alias) already has
-an env-backed address; a new or literal endpoint needs the variable. If either side
+`var: VARIABLE`. An exported URL updates the endpoint. If unset, a saved
+address is retained; otherwise interactive apply asks for the optional URL before
+final review. Press Enter to skip. An explicitly empty variable is invalid. If either side
 is env-backed, Plan keeps both sources and flags an effective address change in
 text and JSON without showing either address. Generated variable names skip retained names using `_2`, `_3`, and so on.
 Pull never writes an env-backed
-URL: it keeps a matching local `from_env`, otherwise it writes `AIMOUNT_APP_<length>_<NAME>_13_TOOL_ENDPOINT_URL`
+URL: it keeps a matching local `var`, otherwise it writes `AIMOUNT_APP_<length>_<NAME>_13_TOOL_ENDPOINT_URL`
 (for `paperdesk`: `AIMOUNT_APP_9_PAPERDESK_13_TOOL_ENDPOINT_URL`).
 Signing secrets are managed in the App and never appear in files, plans or pull
 output; the CLI has no secret commands.
@@ -299,11 +299,15 @@ Model Connections with `provider: openai_compatible` and `api: chat_completions`
 Other providers/APIs reject both fields. Omission keeps the provider's thinking
 default and uses `max_completion_tokens` for compatible Chat Completions. Pull
 preserves explicit values without writing defaults; plan shows edits to either.
-Model credentials use `{api_key: {from_env: VARIABLE}}` or `{none: {}}`.
+Model credentials use `{api_key: {var: VARIABLE}}` or `{none: {}}`.
 A `server_webhook` Contract's optional `webhook` holds only `timeout_seconds`
 (1..30, default 10) and `invocation_name`; it has no URL, auth or token.
-Present credential values go only into request credential intentions. Missing values retain existing keys;
-new keyed routes require a value. Keys never enter pull output or diagnostics.
+`plan` sends no provider keys. Only when the API requests a new key does `apply`
+use the named environment variable or ask for hidden input after confirmation.
+Use one variable only for the same provider and origin. An active key is retained
+even when the environment changes. Replace a revoked key explicitly; ordinary
+`apply` cannot restore it. CI must supply all required variables. Keys never enter
+pull output or diagnostics. Do not apply an untrusted Stack with access to secrets.
 
 Unknown/duplicate fields, anchors, aliases, tags, unsupported schemas, missing
 instructions, orphan owned files and empty roots fail. Integer fields reject
@@ -332,7 +336,7 @@ not partial-management inputs for this CLI/API contract. The former address
 `name` and `spec.display_name` fields are not accepted for the managed resources:
 use matching API and CLI versions. `pull --yes` refuses to replace managed
 resource YAML with either old field. Manually rename root `name` to `slug` and
-`spec.display_name` to `spec.name` where present, keep `from_env` locators
+`spec.display_name` to `spec.name` where present, keep `var` locators
 unchanged, then retry.
 
 Tool Schema `pattern` and every `patternProperties` key use the Go standard

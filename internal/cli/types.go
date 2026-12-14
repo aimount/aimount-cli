@@ -17,6 +17,7 @@ import (
 
 type object = map[string]any
 type graph struct {
+	inputs  []stackInput
 	Version int      `json:"version"`
 	Models  []object `json:"models"`
 	Tools   []object `json:"tools"`
@@ -24,7 +25,9 @@ type graph struct {
 	Apps    []object `json:"apps"`
 }
 
-func emptyGraph() graph { return graph{1, []object{}, []object{}, []object{}, []object{}} }
+func emptyGraph() graph {
+	return graph{Version: 1, Models: []object{}, Tools: []object{}, Agents: []object{}, Apps: []object{}}
+}
 func (g graph) group(kind string) []object {
 	switch kind {
 	case "model":

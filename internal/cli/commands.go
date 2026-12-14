@@ -288,7 +288,7 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	configPath, authPath := filepath.Join(directory, "config.json"), filepath.Join(directory, "auth.json")
 	config := object{}
-	if o.API == "" || o.Project != "" && nameRE.MatchString(o.Project) || slices.Contains([]string{"auth", "org", "project", "status", "link"}, o.Command) {
+	if !(o.API != "" && !slices.Contains([]string{"auth", "org", "project", "status", "link"}, o.Command)) {
 		config, e = readState(configPath, "config")
 		if e != nil {
 			return result, e
@@ -413,7 +413,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if chosen == nil {
-			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in Aimount Cloud, then run aimount org switch")
+			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in App, then run aimount org switch")
 		}
 		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "organization": chosen})
 	}
@@ -622,7 +622,7 @@ func (r *runner) run(o Options) (Result, error) {
 		files, e := replaceRoot(r.ctx, o.Root, func(local pullSnapshot) (map[string]string, error) {
 
 			if local.legacyPath != "" {
-				return nil, &FileError{Diagnostic{"legacy_fields", "schema", local.legacyPath, "Legacy Stack YAML; manually rename root name to slug and spec.display_name to spec.name where present, keep from_env unchanged, then retry pull"}}
+				return nil, &FileError{Diagnostic{"legacy_fields", "schema", local.legacyPath, "Legacy Stack YAML; manually rename root name to slug and spec.display_name to spec.name where present, keep var unchanged, then retry pull"}}
 			}
 			if len(local.locators) > 0 {
 				var err error
@@ -681,8 +681,11 @@ func (r *runner) run(o Options) (Result, error) {
 	if e != nil {
 		return result, e
 	}
-	input := object{"graph": loaded, "prune": true}
-	plan, e := client.request(r.ctx, "POST", path+"/plan", wire(input), "")
+	plan, e := r.planStack(o, client, path, loaded, project)
+	if e != nil {
+		return result, e
+	}
+	needed, e := requiredInputs(loaded, plan, r.env)
 	if e != nil {
 		return result, e
 	}
@@ -716,10 +719,16 @@ func (r *runner) run(o Options) (Result, error) {
 	if o.Output == "text" {
 		fmt.Fprintf(r.errOut, "API: %s\nProject: %s (%s)\nWhole Project; prune=%t. Partial nonempty roots can remove remote resources.\n%s", textValue(api), textValue(str(project["id"])), textValue(str(project["name"])), o.Prune, semantic(plan))
 	}
+	if e = checkRequired(needed, r.env, o.NonInteractive); e != nil {
+		return result, e
+	}
 	if len(list(plan["changes"])) > 0 {
 		if e = r.confirm("Apply this complete Project plan?", o, o.Yes); e != nil {
 			return result, e
 		}
+	}
+	if e = r.fillSecrets(needed, o, client.token); e != nil {
+		return result, e
 	}
 	serverTime, e := client.serverTime()
 	if e != nil {
@@ -727,6 +736,9 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	key := "s1." + strconv.FormatInt(serverTime, 10) + "." + uuid()
 	body := wire(object{"graph": loaded, "prune": o.Prune, "read_set": plan["read_set"]})
+	if len(body) > 16<<20 {
+		return bad("payload_too_large", "Stack with supplied credentials exceeds 16 MiB")
+	}
 	for {
 		ack, e := client.request(r.ctx, "POST", path+"/apply", body, key)
 		if e == nil {
