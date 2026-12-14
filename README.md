@@ -33,59 +33,60 @@ aimount pull                    # Download complete configuration
 # Edit models/, tools/, agents/, apps/
 aimount plan
 aimount apply                   # Review and confirm; there is no push command
-aimount pull --force            # Replace local edits with current saved state
+aimount pull --yes            # Replace local edits with current saved state
 ```
 
-`--root` defaults to cwd without searching parents. `.aimount/` is local binding
-and recovery metadata, not the resource root. `link` downloads nothing; `pull`
-preserves that binding. Commands from outside can select the same directory with
-`--root ./aimount-stack`.
+`--dir` (`-d`) selects a Stack directory. Otherwise commands use `./aimount/`
+when present, then the current directory; they never search parents. `.aimount/`
+contains the local binding and recovery journal. `link` does not download files.
 
 ```sh
 aimount                     # Root help; no login required
 aimount auth                # Authentication subcommands
 aimount auth login --help   # Command-specific flags and examples
 aimount auth login --api-url https://api.aimount.io
-aimount auth status --output json
+aimount status --json
 aimount auth logout
-aimount switch --organization org_0000000000000001
-aimount projects list
-aimount link --project prj_0000000000000001 --root ./stack
-aimount unlink --root ./stack
-aimount status --root ./stack
-aimount status --project prj_0000000000000001 --output json
-aimount resolve app paperdesk --root ./stack
-aimount plan --root ./stack
-aimount apply --root ./stack --require-empty  # First apply to an empty Project
-aimount apply --root ./stack --prune --auto-approve
-aimount pull --root ./stack --force
-aimount pull --root ./stack --recover # Offline recovery only, not a new download
+aimount org list
+aimount org switch id:org_0000000000000001
+aimount project list
+aimount link acme/store --dir ./stack
+aimount unlink --dir ./stack
+aimount status --dir ./stack
+aimount status --project id:prj_0000000000000001 --json
+aimount app info paperdesk --dir ./stack
+aimount plan --dir ./stack
+aimount apply --dir ./stack --require-empty  # First apply to an empty Project
+aimount apply --dir ./stack --prune --yes
+aimount pull --dir ./stack --yes
+aimount pull --dir ./stack --recover # Offline recovery only, not a new download
 aimount completion zsh      # Generate an offline shell completion script
 ```
 
 Commands and flags use Cobra. `help [command]`, `-h` and `--help` work at every
 level without reading credentials/configuration or contacting the API, even when
-target environment values are invalid. Bare `auth`, `projects` and `resolve` show
+target environment values are invalid. Bare `auth`, `project`, `org` and `app` show
 their subcommands. Completion supports bash, zsh, fish and PowerShell; generated scripts
 contain no resource discovery or stored credentials. Install a generated script
 using your shell's normal completion setup.
 
-Flags may be interspersed with command arguments. Common flags are `--root`,
-`--api-url`, `--project`, `--organization`, `--output text|json`,
-`--non-interactive` and `--no-color`. `--prune` belongs to plan/apply;
-`--require-empty` and `--auto-approve` to apply, `--force`
-to pull and `--yes` to link.
+Use `--json` for one structured document without prompts. In a terminal, `--no-color`
+or `NO_COLOR` disables color; `--verbose` adds safe diagnostics. `--yes` (`-y`)
+confirms an operation, not recovery, pruning or missing inputs. `plan` always
+previews deletions; `apply` refuses the whole update unless `--prune` authorizes
+them. `--require-empty` is an optional first-provisioning guard, not a prerequisite.
 
 API precedence: `--api-url`, `AIMOUNT_API_URL`, global configuration,
 `https://api.aimount.io`. Project precedence: `--project`, `AIMOUNT_PROJECT`,
-root `.aimount/project.json`. Explicit `AIMOUNT_TOKEN` overrides the selected
+root `.aimount/project.json`. Explicit `AIMOUNT_ACCESS_TOKEN` overrides the selected
 API's saved PAT without fallback. Empty or invalid explicit values fail. Every
 authenticated command gets fresh identity and relies on current API membership.
 Selecting an Organization does not replace a Project binding or grant authority.
 
-`resolve app <slug>` matches an exact primary slug or alias in the
-selected Project's Stack bindings. Text success prints only the App ID
-and a newline; JSON success puts it in `.result.app_id`. A valid read
+Use `store`, `acme/store` or `id:prj_…` as a Project selector; only the first
+needs the current Organization. `project list --org acme` does not switch context.
+`app info <slug|id:app_…>` resolves a binding in the selected Project.
+Text shows the target and App ID; JSON includes `.result.app_id`. A valid read
 without a match returns `app_not_found`; authorization, API, transport,
 malformed and ambiguous binding errors are not treated as misses.
 
@@ -109,11 +110,13 @@ and nothing is applied. Reduce the size of the complete desired configuration or
 reviewed changes and plan again; do not omit managed resources or preconditions to
 fit the limit. Common validation errors show a structural request path and reason
 code (text stderr or JSON `error.details.fields`), never supplied values.
+Local JSON `diagnostics` include a stable `code` (for example `invalid_syntax`
+or `invalid_schema`), `category`, `file` and a human-readable `message`.
 
 API derives missing retain/remove
 credential intentions; new keyed members still need explicit environment-backed
 replacement values. Pull retains staged complete-graph validation and atomic
-`--force` replacement, including matching local `from_env` and unmanaged files.
+reviewed replacement (use `--yes` to skip confirmation), including matching local `from_env` and unmanaged files.
 
 Device login requires a real terminal and validated HTTPS, even locally. It opens
 the OS browser, prints the manual URL/code, polls serially and refuses redirects.
@@ -136,9 +139,9 @@ interactive login requests consent again and replaces it only for the same accou
 Denial or a concurrent change leaves the current saved authorization intact.
 Replacing a local token does not revoke it on the server.
 
-For CI, supply a restricted personal token via `AIMOUNT_TOKEN`. Explicit tokens
+For CI, supply a restricted personal token via `AIMOUNT_ACCESS_TOKEN`. Explicit tokens
 and non-interactive login only check existing permissions; neither opens a browser
-nor changes the saved login. `aimount auth status` shows the grant. In JSON, check
+nor changes the saved login. `aimount status` shows the grant. In JSON, check
 `.result.identity.authentication.app_credentials`; absence means no grant.
 
 ```sh
@@ -148,8 +151,8 @@ aimount runtime-keys create --app paperdesk --name backend --secret-file ./local
 
 aimount webhook-secrets create --app paperdesk --name webhook --secret-file ./local-secrets/webhook
 
-aimount runtime-keys list --app paperdesk --output json
-aimount webhook-secrets list --app paperdesk --output json
+aimount runtime-keys list --app paperdesk --json
+aimount webhook-secrets list --app paperdesk --json
 aimount runtime-keys revoke 0000000000000001 --app paperdesk
 aimount webhook-secrets revoke --name webhook --app paperdesk
 ```
@@ -278,7 +281,8 @@ exactly one of `url: https://...` (no credentials, query or fragment) or
 saved URL only when the resolved App (primary slug or alias) already has
 an env-backed address; a new or literal endpoint needs the variable. If either side
 is env-backed, Plan keeps both sources and flags an effective address change in
-text and JSON without showing either address. Pull never writes an env-backed
+text and JSON without showing either address. Generated variable names skip retained names using `_2`, `_3`, and so on.
+Pull never writes an env-backed
 URL: it keeps a matching local `from_env`, otherwise it writes `AIMOUNT_APP_<length>_<NAME>_13_TOOL_ENDPOINT_URL`
 (for `paperdesk`: `AIMOUNT_APP_9_PAPERDESK_13_TOOL_ENDPOINT_URL`).
 Signing secrets are managed in the App and never appear in files, plans or pull
@@ -326,7 +330,7 @@ versions so Apply can send the full reviewed read-set.
 Older incomplete Stack graphs are
 not partial-management inputs for this CLI/API contract. The former address
 `name` and `spec.display_name` fields are not accepted for the managed resources:
-use matching API and CLI versions. `pull --force` refuses to replace managed
+use matching API and CLI versions. `pull --yes` refuses to replace managed
 resource YAML with either old field. Manually rename root `name` to `slug` and
 `spec.display_name` to `spec.name` where present, keep `from_env` locators
 unchanged, then retry.
@@ -354,7 +358,9 @@ selected API's local authorization, not server PATs. Login/logout read fresh
 auth state under a short nonblocking native descriptor flock after network waits.
 The mode-0600 `auth.json.lock` inode persists; never unlink it during use. Lock
 contention exits 2 and requires explicit retry. Link only writes the binding and
-its `.gitignore` entry; unlink only removes the binding.
+its `.gitignore` entry; unlink only removes a valid binding. Both commands
+refuse symlinks in `.aimount/project.json`. An unsafe `.gitignore` is left
+untouched with a warning. Repeating unlink returns `unlinked: false`.
 
 Pull keeps the Stack root directory in place, including when invoked inside it.
 The persistent mode-0600 `.aimount/pull.lock` serializes pull and plan/apply across
@@ -376,7 +382,7 @@ rename or weaken recovery conflict checks. Resource identity still comes from th
 authored slug, not its filename.
 
 An interrupted publication leaves `.aimount/pull` with before-state backups and a
-journal. Ordinary pull/plan/apply refuse that state. Run `aimount pull --recover`
+journal. Interactive pull/plan/apply ask separately before recovery, even with `--yes`. Non-interactive commands refuse that state. Run `aimount pull --recover`
 in the same root to restore pre-pull files, or finalize already committed cleanup;
 it runs offline without credentials and never starts a new download. Recovery
 refuses unknown content or permission changes after interruption rather than overwriting them: keep backups
@@ -391,9 +397,9 @@ confirmation/cancellation `3`. `CI=true`, a nonterminal stdin, JSON mode or
 
 Text mode shows context summaries, a Project table, managed file names and apply
 results. Errors/warnings are plain text on stderr, not JSON string literals;
-unsafe terminal control characters in data are escaped. Explicit `--output json`
+unsafe terminal control characters in data are escaped. Explicit `--json`
 keeps the machine contract, including help/completion as success-envelope strings.
-The shell-internal `__complete` protocol stays raw regardless of `--output`; this
+The shell-internal `__complete` protocol stays raw regardless of `--json`; this
 exception is for generated completion scripts, not ordinary command automation.
 
 Use `apply --require-empty` for first provisioning. It refuses plans with any

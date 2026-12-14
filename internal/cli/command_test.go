@@ -36,18 +36,18 @@ func TestOfflineCommandHelp(t *testing.T) {
 		{[]string{"auth"}, "login"},
 		{[]string{"auth", "-h"}, "logout"},
 		{[]string{"auth", "login", "--help"}, "aimount auth login"},
-		{[]string{"projects"}, "list"},
+		{[]string{"project"}, "list"},
 		{[]string{"help", "auth"}, "login"},
-		{[]string{"apply", "--help"}, "--auto-approve"},
+		{[]string{"apply", "--help"}, "--yes"},
 		{[]string{"completion", "--help"}, "zsh"},
-		{[]string{"resolve"}, "app"},
-		{[]string{"resolve", "app", "--help"}, "app <slug>"},
+		{[]string{"app"}, "info"},
+		{[]string{"app", "info", "--help"}, "info <slug|id:app_…>"},
 		{[]string{"status", "--help"}, "aimount status"},
 		{[]string{"apply", "--help"}, "--require-empty"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			var out, stderr bytes.Buffer
-			exit := Main(context.Background(), tc.args, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_TOKEN": ""}, os.Stdin, &out, &stderr)
+			exit := Main(context.Background(), tc.args, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_ACCESS_TOKEN": ""}, os.Stdin, &out, &stderr)
 			if exit != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("exit=%d stdout=%s stderr=%s", exit, &out, &stderr)
 			}
@@ -60,12 +60,12 @@ func TestHelpAndParseErrorsUseOneJSONEnvelope(t *testing.T) {
 		args []string
 		ok   bool
 	}{
-		{[]string{"auth", "--help", "--output", "json"}, true},
-		{[]string{"help", "apply", "--output=json"}, true},
-		{[]string{"plan", "--unsupported", "--output", "json"}, false},
-		{[]string{"--https://synthetic-private@example.test", "--output=json"}, false},
-		{[]string{"auth", "synthetic-private", "--output", "json"}, false},
-		{[]string{"resolve", "app", "synthetic-private", "--output", "json"}, false},
+		{[]string{"auth", "--help", "--json"}, true},
+		{[]string{"help", "apply", "--json"}, true},
+		{[]string{"plan", "--unsupported", "--json"}, false},
+		{[]string{"--https://synthetic-private@example.test", "--json"}, false},
+		{[]string{"auth", "synthetic-private", "--json"}, false},
+		{[]string{"app", "info", "synthetic-private", "--json"}, false},
 	} {
 		var out, stderr bytes.Buffer
 		exit := Main(context.Background(), tc.args, nil, os.Stdin, &out, &stderr)
@@ -80,29 +80,29 @@ func TestHelpAndParseErrorsUseOneJSONEnvelope(t *testing.T) {
 }
 
 func TestCobraFlagCompatibility(t *testing.T) {
-	o, err := parseOptions([]string{"--root", ".", "--api-url=https://API.example:443", "auth", "--output", "json", "status"}, nil, true)
-	if err != nil || o.Command != "auth" || len(o.Args) != 1 || o.Args[0] != "status" || o.API != "https://api.example" || !o.NonInteractive {
+	o, err := parseOptions([]string{"--dir", ".", "--api-url=https://API.example:443", "--json", "status"}, nil, true)
+	if err != nil || o.Command != "status" || o.API != "https://api.example" || !o.NonInteractive {
 		t.Fatal(o, err)
 	}
 	for _, args := range [][]string{
-		{"plan", "--root", "a", "--root", "b"},
-		{"--api-url", "https://example.test", "auth", "status", "--api-url=https://example.test"},
-		{"plan", "--root="},
+		{"plan", "--dir", "a", "--dir", "b"},
+		{"--api-url", "https://example.test", "status", "--api-url=https://example.test"},
+		{"plan", "--dir="},
 		{"plan", "--api-url", ""},
 		{"auth", "login", "--application-credentials"},
-		{"auth", "status", "--prune"},
-		{"auth", "status", "--prune=false"},
+		{"status", "--prune"},
+		{"status", "--prune=false"},
 		{"--force=false", "plan"},
-		{"plan", "--auto-approve"},
+		{"plan", "--prune"},
 		{"apply", "--force"},
-		{"auth", "status", "extra"},
-		{"plan", "--root", "--project"},
+		{"status", "extra"},
+		{"plan", "--dir", "--project"},
 		{"plan", "--require-empty"},
 		{"apply", "--require-empty", "--prune"},
 		{"apply", "--stack"},
 		{"status", "--stack"},
-		{"resolve", "app"},
-		{"resolve", "app", "first", "second"},
+		{"app", "info"},
+		{"app", "info", "first", "second"},
 	} {
 		if _, err := parseOptions(args, nil, false); err == nil {
 			t.Errorf("accepted %v", args)
@@ -132,12 +132,12 @@ func TestCredentialNameArguments(t *testing.T) {
 
 func TestScopedFlagsKeepInterspersedPlacement(t *testing.T) {
 	for _, args := range [][]string{
-		{"--prune", "plan"},
-		{"--auto-approve", "apply", "--prune"},
-		{"--force", "pull"},
+		{"apply", "--prune"},
+		{"--yes", "apply", "--prune"},
+		{"--yes", "pull"},
 		{"--yes", "link"},
 	} {
-		if o, err := parseOptions(args, nil, false); err != nil || !(o.Prune || o.Approve || o.Force || o.Yes) {
+		if o, err := parseOptions(args, nil, false); err != nil || !(o.Prune || o.Yes) {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
@@ -153,7 +153,7 @@ func TestSafeCommandSuggestions(t *testing.T) {
 
 func TestUnknownRootCommandKeepsValidationCode(t *testing.T) {
 	var out, stderr bytes.Buffer
-	code := Main(context.Background(), []string{"unknown", "--output", "json"}, nil, os.Stdin, &out, &stderr)
+	code := Main(context.Background(), []string{"unknown", "--json"}, nil, os.Stdin, &out, &stderr)
 	var envelope object
 	if json.Unmarshal(out.Bytes(), &envelope) != nil || code != 1 || obj(envelope["error"])["code"] != "validation_failed" || stderr.Len() != 0 {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &out, &stderr)
@@ -170,7 +170,7 @@ func TestAllHumanSummaries(t *testing.T) {
 		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test"}}, "Server PATs were not revoked"},
 		{Result{Command: "link", Value: target}, "Project linked"},
 		{Result{Command: "status", Value: object{"api": "https://api.example.test"}}, "No Project selected"},
-		{Result{Command: "projects list", Value: object{"items": []any{}}}, "No active Projects"},
+		{Result{Command: "project list", Value: object{"items": []any{}}}, "No active Projects"},
 		{Result{Command: "pull", Value: object{"files": []string{"tools/pets/tool.yaml"}}}, "Pulled 1 managed files"},
 		{Result{Command: "apply", Value: object{"target": target, "changed": true, "resources": []any{object{"operation": "CREATE", "kind": "tool", "id": "tol_0123456789ABCDEF"}}}}, "CREATE tool tol_0123456789ABCDEF"},
 		{Result{Command: "apply", Value: object{"target": target, "changed": false}}, "No changes applied"},
@@ -189,7 +189,7 @@ func TestAllHumanSummaries(t *testing.T) {
 
 func TestTextErrorsAreReadableAndSafe(t *testing.T) {
 	var out, stderr bytes.Buffer
-	exit := Main(context.Background(), []string{"auth", "status", "--unsupported"}, nil, os.Stdin, &out, &stderr)
+	exit := Main(context.Background(), []string{"status", "--unsupported"}, nil, os.Stdin, &out, &stderr)
 	if exit != 1 || out.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") || strings.HasPrefix(stderr.String(), `"`) {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", exit, &out, &stderr)
 	}
@@ -259,26 +259,26 @@ func TestResolveAppOutput(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			args := []string{"resolve", "app", "--root", root, tc.slug, "--api-url", server.URL}
+			args := []string{"app", "info", "--dir", root, tc.slug, "--api-url", server.URL}
 			if !tc.linked {
-				args = append(args, "--project", projectID)
+				args = append(args, "--project", "id:"+projectID)
 			}
 			if !tc.text {
-				args = append(args, "--output", "json")
+				args = append(args, "--json")
 			}
 			var out, stderr bytes.Buffer
-			exit := Main(context.Background(), args, map[string]string{"AIMOUNT_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
+			exit := Main(context.Background(), args, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
 			if stderr.Len() != 0 {
 				t.Fatalf("unexpected stderr %q", &stderr)
 			}
 			if tc.text {
-				if exit != 0 || out.String() != tc.wantID+"\n" {
+				if exit != 0 || !strings.Contains(out.String(), tc.wantID) {
 					t.Fatalf("exit=%d stdout=%q", exit, &out)
 				}
 				return
 			}
 			var envelope object
-			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || envelope["version"] != float64(1) || envelope["command"] != "resolve app" {
+			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || envelope["version"] != float64(1) || envelope["command"] != "app info" {
 				t.Fatalf("unexpected envelope %q: %v", &out, err)
 			}
 			if tc.wantError == "" {
@@ -317,9 +317,9 @@ func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
 	if err := atomicJSON(filepath.Join(dir, "config.json"), object{"api_url": server.URL, "contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selectedOrg}}}); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"status", "--project", projectID, "--root", t.TempDir(), "--output=json"}
+	args := []string{"status", "--project", "id:" + projectID, "--dir", t.TempDir(), "--json"}
 	var out, stderr bytes.Buffer
-	exit := Main(context.Background(), args, map[string]string{"AIMOUNT_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
+	exit := Main(context.Background(), args, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
 	var envelope object
 	if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || exit != 0 || stderr.Len() != 0 || envelope["ok"] != true {
 		t.Fatalf("exit=%d stdout=%q stderr=%q: %v", exit, &out, &stderr, err)
@@ -353,17 +353,17 @@ func TestHumanOutputFromCommands(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	env := map[string]string{"AIMOUNT_TOKEN": "synthetic-private-token", "AIMOUNT_API_URL": server.URL}
+	env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic-private-token", "AIMOUNT_API_URL": server.URL}
 	for _, tc := range []struct {
 		args []string
 		want []string
 	}{
-		{[]string{"auth", "login"}, []string{"App credentials: false", "AIMOUNT_TOKEN"}},
-		{[]string{"auth", "status"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_TOKEN"}},
-		{[]string{"switch", "--organization", "org_0123456789ABCDEF"}, []string{"Organization", "Demo"}},
-		{[]string{"projects", "list"}, []string{"ID", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},
-		{[]string{"status", "--project", "prj_0123456789ABCDEF"}, []string{"API", "Project", "Pet Care"}},
-		{[]string{"unlink", "--root", t.TempDir()}, []string{"Project binding removed"}},
+		{[]string{"auth", "login"}, []string{"App credentials: false", "AIMOUNT_ACCESS_TOKEN"}},
+		{[]string{"status"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_ACCESS_TOKEN"}},
+		{[]string{"org", "switch", "id:org_0123456789ABCDEF"}, []string{"Organization", "Demo"}},
+		{[]string{"project", "list"}, []string{"ID", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},
+		{[]string{"status", "--project", "id:prj_0123456789ABCDEF"}, []string{"API", "Project", "Pet Care"}},
+		{[]string{"unlink", "--dir", t.TempDir()}, []string{"already unlinked"}},
 	} {
 		var out, stderr bytes.Buffer
 		if code := Main(context.Background(), tc.args, env, os.Stdin, &out, &stderr); code != 0 {

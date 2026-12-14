@@ -296,16 +296,16 @@ func TestRecoveryOfflineAndPendingCommandsRefuseBeforeNetwork(t *testing.T) {
 	writeFiles(t, root, map[string]string{pullJournal + "/manifest.json": "{}"})
 	for _, command := range []string{"plan", "apply"} {
 		r := runner{ctx: context.Background()}
-		_, err := r.run(Options{Command: command, Root: root, API: "https://unreachable.invalid"})
+		_, err := r.run(Options{Command: command, Root: root, NonInteractive: true, API: "https://unreachable.invalid"})
 		if err == nil || !strings.Contains(err.Error(), "--recover") {
 			t.Fatal("pending state used or auth/network entered", err)
 		}
 	}
-	o, err := parseOptions([]string{"pull", "--recover", "--root", root}, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_PROJECT": "invalid"}, false)
+	o, err := parseOptions([]string{"pull", "--recover", "--dir", root}, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_PROJECT": "invalid"}, false)
 	if err != nil || !o.Recover {
 		t.Fatal("offline recovery validates unrelated target", err)
 	}
-	if _, err := parseOptions([]string{"pull", "--recover", "--force"}, nil, false); err == nil {
+	if _, err := parseOptions([]string{"pull", "--recover", "--yes"}, nil, false); err == nil {
 		t.Fatal("recovery mixed with download force")
 	}
 }

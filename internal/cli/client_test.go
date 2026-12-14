@@ -196,7 +196,7 @@ func TestRevokeCredentialByNameFailsClosed(t *testing.T) {
 }
 
 func TestOptionsAndNormalization(t *testing.T) {
-	o, err := parseOptions([]string{"--root", ".", "plan", "--api-url", "https://API.example:443/base/", "--project", "prj_0000000000000001", "--output", "json"}, map[string]string{"AIMOUNT_API_URL": ""}, true)
+	o, err := parseOptions([]string{"--dir", ".", "plan", "--api-url", "https://API.example:443/base/", "--project", "id:prj_0000000000000001", "--json"}, map[string]string{"AIMOUNT_API_URL": ""}, true)
 	if err != nil || o.API != "https://api.example/base" || !o.NonInteractive {
 		t.Fatal(o, err)
 	}

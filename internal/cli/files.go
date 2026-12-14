@@ -713,10 +713,10 @@ func discover(root string) inventory {
 }
 func (snapshot *pullSnapshot) inspectDefinition(root string, d managedFile, data []byte) error {
 	if len(data) > 256<<10 {
-		return &FileError{Diagnostic{"discovery", filepath.Join(root, d.path), "invalid resource file"}}
+		return &FileError{Diagnostic{"invalid_resource_file", "discovery", filepath.Join(root, d.path), "invalid resource file"}}
 	}
 	if !utf8.Valid(data) {
-		return &FileError{Diagnostic{"discovery", filepath.Join(root, d.path), "unreadable UTF-8 file"}}
+		return &FileError{Diagnostic{"invalid_utf8", "discovery", filepath.Join(root, d.path), "unreadable UTF-8 file"}}
 	}
 	doc, err := parseYAML(string(data), d.path)
 	if err != nil {
@@ -1184,11 +1184,25 @@ func yamlString(v any) string {
 	e.Close()
 	return strings.TrimRight(strings.ReplaceAll(strings.ReplaceAll(b.String(), "\r\n", "\n"), "\r", "\n"), "\n") + "\n"
 }
-func locator(kind, parent, target, purpose string, locs map[string]string) string {
-	if v, ok := locs[kind+"/"+parent+"/"+target+"/"+purpose]; ok {
-		return v
+
+// Reserve even custom names before generating defaults for other targets.
+func pullLocator(locs map[string]string) func(kind, parent, target, purpose string) string {
+	used := make(map[string]bool, len(locs))
+	for _, name := range locs {
+		used[name] = true
 	}
-	return "AIMOUNT_" + strings.ToUpper(kind) + "_" + strconv.Itoa(len(parent)) + "_" + strings.ToUpper(parent) + "_" + strconv.Itoa(len(target)) + "_" + strings.ToUpper(target) + "_" + strings.ToUpper(purpose)
+	return func(kind, parent, target, purpose string) string {
+		if v, ok := locs[kind+"/"+parent+"/"+target+"/"+purpose]; ok {
+			return v
+		}
+		base := "AIMOUNT_" + strings.ToUpper(kind) + "_" + strconv.Itoa(len(parent)) + "_" + strings.ToUpper(parent) + "_" + strconv.Itoa(len(target)) + "_" + strings.ToUpper(target) + "_" + strings.ToUpper(purpose)
+		name := base
+		// Generated bases are length-delimited; only a preserved name can collide.
+		for i := 2; used[name]; i++ {
+			name = base + "_" + strconv.Itoa(i)
+		}
+		return name
+	}
 }
 func authored(kind, address string, archived any, s object) object {
 	m := object{"version": 1, "kind": kind, addressField(kind): address, "spec": s}
@@ -1199,11 +1213,12 @@ func authored(kind, address string, archived any, s object) object {
 }
 func render(g graph, locs map[string]string) (files map[string]string, err error) {
 	files = map[string]string{}
+	locator := pullLocator(locs)
 	err = caught(func() {
 		for _, a := range g.Apps {
 			slug := str(a["slug"])
 			technical(slug, "export", false)
-			files["apps/"+slug+".yaml"] = yamlString(authored("app", slug, a["archived"], authoredApp(slug, obj(a["spec"]), locs)))
+			files["apps/"+slug+".yaml"] = yamlString(authored("app", slug, a["archived"], authoredApp(slug, obj(a["spec"]), locator)))
 		}
 		for _, m := range g.Models {
 			slug := str(m["slug"])
@@ -1216,7 +1231,7 @@ func render(g graph, locs map[string]string) (files map[string]string, err error
 			for _, n := range objects(s["connections"]) {
 				v := fields(n, portableConnectionFields...)
 				if obj(n["credentials"])["mode"] == "api_key" {
-					v["credentials"] = object{"api_key": object{"from_env": locator("model", slug, str(n["slug"]), "key", locs)}}
+					v["credentials"] = object{"api_key": object{"from_env": locator("model", slug, str(n["slug"]), "key")}}
 				} else {
 					v["credentials"] = object{"none": object{}}
 				}
@@ -1267,7 +1282,7 @@ func render(g graph, locs map[string]string) (files map[string]string, err error
 
 // authoredApp renders references as scalar slugs; omitted optional fields stay omitted.
 // An env tool endpoint has no exported URL and renders its local or derived locator.
-func authoredApp(slug string, s object, locs map[string]string) object {
+func authoredApp(slug string, s object, locator func(string, string, string, string) string) object {
 	slugs := func(v any) []any {
 		out := []any{}
 		for _, r := range objects(v) {
@@ -1317,7 +1332,7 @@ func authoredApp(slug string, s object, locs map[string]string) object {
 	}
 	if e := obj(s["tool_endpoint"]); e != nil {
 		if e["url_source"] == "env" {
-			out["tool_endpoint"] = object{"from_env": locator("app", slug, "tool_endpoint", "url", locs)}
+			out["tool_endpoint"] = object{"from_env": locator("app", slug, "tool_endpoint", "url")}
 		} else {
 			out["tool_endpoint"] = object{"url": e["url"]}
 		}

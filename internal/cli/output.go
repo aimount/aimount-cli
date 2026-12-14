@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"unicode"
@@ -36,7 +37,7 @@ func printText(out io.Writer, result Result) {
 		}
 	}
 	switch result.Command {
-	case "auth login", "auth status":
+	case "auth login":
 		line("API", value["api"])
 		line("Account", obj(obj(value["identity"])["principal"])["user_id"])
 		line("Credential", value["credential_source"])
@@ -52,38 +53,63 @@ func printText(out io.Writer, result Result) {
 	case "auth logout":
 		fmt.Fprintln(out, "Local authorization removed. Server PATs were not revoked.")
 		line("API", value["api"])
-	case "switch":
+	case "org switch":
 		line("API", value["api"])
 		organization := obj(value["organization"])
 		line("Organization", str(organization["name"])+" ("+str(organization["id"])+")")
-	case "projects list":
-		line("API", value["api"])
-		line("Organization", value["organization_id"])
+	case "org list", "project list":
+		orgs := result.Command == "org list"
+		selected := value["saved_project"]
+		label := "STATUS"
+		if orgs {
+			selected = value["organization_id"]
+			label = "ROLE"
+		} else {
+			line("Organization", value["organization_id"])
+		}
 		items := objects(value["items"])
 		if len(items) == 0 {
-			fmt.Fprintln(out, "No active Projects found.")
+			if orgs {
+				fmt.Fprintln(out, "No accessible Organizations.")
+			} else {
+				fmt.Fprintln(out, "No active Projects found.")
+			}
 			return
 		}
 		table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(table, "ID\tNAME\tSTATUS")
+		fmt.Fprintln(table, " \tSLUG\tNAME\tID\t"+label)
 		for _, item := range items {
-			fmt.Fprintf(table, "%s\t%s\t%s\n", textValue(str(item["id"])), textValue(str(item["name"])), textValue(str(item["status"])))
+			mark := " "
+			if item["id"] == selected {
+				mark = "*"
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", mark, textValue(str(item["slug"])), textValue(str(item["name"])), textValue(str(item["id"])), textValue(str(item[strings.ToLower(label)])))
 		}
 		table.Flush()
 	case "unlink":
-		fmt.Fprintln(out, "Project binding removed. Remote resources were not changed.")
+		if value["unlinked"] == true {
+			fmt.Fprintln(out, "Project binding removed. Remote resources were not changed.")
+		} else {
+			fmt.Fprintln(out, "Directory already unlinked.")
+		}
 	case "link", "status":
 		context(value)
 		line("Account", obj(obj(value["identity"])["principal"])["user_id"])
 		line("Organization", value["organization_id"])
+		line("Directory", value["dir"])
+		if result.Command == "status" {
+			line("App credentials", hasAppCredentials(obj(value["identity"])))
+		}
 		line("Credential", value["credential_source"])
 		if result.Command == "link" {
-			fmt.Fprintln(out, "Project linked. Use 'aimount pull' to export its Stack.")
+			fmt.Fprintln(out, "Project linked. Next: aimount plan to review local configuration, or aimount pull to download it.")
 		} else if value["project"] == nil {
-			fmt.Fprintln(out, "No Project selected. Run 'aimount link --project <id>'.")
+			fmt.Fprintln(out, "No Project selected. Run 'aimount link'.")
 		}
-	case "resolve app":
-		fmt.Fprintln(out, value["app_id"])
+	case "app info":
+		context(value)
+		line("App", value["selector"])
+		line("App ID", value["app_id"])
 	case "runtime-keys create", "webhook-secrets create", "runtime-keys revoke", "webhook-secrets revoke":
 		line("App", value["app_id"])
 		line("Credential ID", value["id"])
@@ -116,6 +142,9 @@ func printText(out io.Writer, result Result) {
 	case "plan":
 		context(obj(value["target"]))
 		fmt.Fprint(out, semantic(obj(value["plan"])))
+		if len(list(obj(value["plan"])["changes"])) > 0 {
+			fmt.Fprintln(out, "Next: aimount apply to review and confirm.")
+		}
 	case "apply":
 		context(obj(value["target"]))
 		if value["changed"] == true {
@@ -138,4 +167,38 @@ func printText(out io.Writer, result Result) {
 			fmt.Fprintln(out, "  "+textValue(file))
 		}
 	}
+}
+
+// Color only known status prefixes, never the contents of user-supplied values.
+type colorOutput struct{ io.Writer }
+
+func terminalOutput(w io.Writer) io.Writer {
+	if f, ok := w.(*os.File); ok && isTerminal(f) {
+		return colorOutput{w}
+	}
+	return w
+}
+func (w colorOutput) Write(p []byte) (int, error) {
+	lines := strings.Split(string(p), "\n")
+	for i, line := range lines {
+		word, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		var color string
+		switch word {
+		case "CREATE", "+", "Signed", "Pulled":
+			color = "32"
+		case "UPDATE", "~", "Warning:", "CREDENTIAL", "RESTORE", "ARCHIVE":
+			color = "33"
+		case "DELETE", "-", "Error:":
+			color = "31"
+		case "Directory:", "Credential:", "API:", "Next:":
+			color = "2"
+		default:
+			continue
+		}
+		lines[i] = "\033[" + color + "m" + line + "\033[0m"
+	}
+	if _, err := io.WriteString(w.Writer, strings.Join(lines, "\n")); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }

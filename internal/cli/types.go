@@ -39,6 +39,7 @@ func (g graph) group(kind string) []object {
 }
 
 type Diagnostic struct {
+	Code     string `json:"code"`
 	Category string `json:"category"`
 	File     string `json:"file"`
 	Message  string `json:"message"`
@@ -72,7 +73,7 @@ func fail(path, reason string, category ...string) {
 	if len(category) > 0 {
 		c = category[0]
 	}
-	panic(&FileError{Diagnostic{c, path, reason}})
+	panic(&FileError{Diagnostic{"invalid_" + c, c, path, reason}})
 }
 func collect(errs *[]error, f func()) {
 	if err := caught(f); err != nil {

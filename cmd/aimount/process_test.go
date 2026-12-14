@@ -27,7 +27,7 @@ func TestExecutableEnvelopesAndNoRuntime(t *testing.T) {
 		args []string
 		code int
 		ok   bool
-	}{{[]string{"help", "--output", "json"}, 0, true}, {[]string{"auth", "status", "--output", "json"}, 1, false}, {[]string{"plan", "--unsupported", "--output", "json"}, 1, false}, {[]string{"unlink", "--output", "json", "--root", t.TempDir()}, 0, true}} {
+	}{{[]string{"help", "--json"}, 0, true}, {[]string{"status", "--json"}, 1, false}, {[]string{"plan", "--unsupported", "--json"}, 1, false}, {[]string{"unlink", "--json", "--dir", t.TempDir()}, 0, true}} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c := exec.CommandContext(ctx, bin, tc.args...)
 		c.Env = []string{"HOME=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir(), "PATH=/nonexistent"}
@@ -123,8 +123,8 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 				defer server.Close()
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				cmd := exec.CommandContext(ctx, bin, command, "--root", root, "--api-url", server.URL, "--project", "prj_0123456789ABCDEF", "--output=json")
-				cmd.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic")
+				cmd := exec.CommandContext(ctx, bin, command, "--dir", root, "--api-url", server.URL, "--project", "id:prj_0123456789ABCDEF", "--json")
+				cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 				out, err := cmd.Output()
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != tc.exit {
@@ -164,16 +164,16 @@ func TestExecutableCompletionDoesNotExposeArguments(t *testing.T) {
 	bin := buildBinary(t)
 	for _, args := range [][]string{
 		{"__complete", "--api-url=https://synthetic-private.example.test", "auth", ""},
-		{"__complete", "auth", "--root", "synthetic-private", ""},
-		{"__complete", "--output=json", "auth", ""},
-		{"--output=json", "__complete", "auth", ""},
+		{"__complete", "auth", "--dir", "synthetic-private", ""},
+		{"__complete", "--json", "auth", ""},
+		{"--json", "__complete", "auth", ""},
 		{"__completeNoDesc", "auth", ""},
 		{"__complete", "--unsupported=synthetic-private\x1b[31m", "auth", ""},
 		{"__complete", "auth", "--output=synthetic-private", ""},
 		{"__complete", "auth", "--api-url", ""},
-		{"__complete", "auth", "--root=a", "--root=b", ""},
-		{"__complete", "auth", "--output=json", "--unsupported=synthetic-private", ""},
-		{"__complete", "auth", "--output=json", "--root=a", "--root=b", ""},
+		{"__complete", "auth", "--dir=a", "--dir=b", ""},
+		{"__complete", "auth", "--json", "--unsupported=synthetic-private", ""},
+		{"__complete", "auth", "--json", "--dir=a", "--dir=b", ""},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		home := t.TempDir()
@@ -195,7 +195,7 @@ func TestExecutableCompletionDoesNotExposeArguments(t *testing.T) {
 		if args[1] == "--api-url=https://synthetic-private.example.test" && !strings.Contains(text, "login\t") {
 			t.Fatalf("completed flag blocks subcommand completion: %q", out)
 		}
-		if len(args) > 3 && args[2] == "--output=json" && text != ":1\n" {
+		if len(args) > 3 && args[2] == "--json" && text != ":1\n" {
 			t.Fatalf("invalid hidden completion must remain a raw error directive: %q", out)
 		}
 		if data, err := os.ReadFile(debug); err == nil && (bytes.Contains(data, []byte("synthetic-private")) || bytes.ContainsRune(data, '\x1b')) {
@@ -215,7 +215,15 @@ func ttyCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/usr/bin/script", "-qefc", strings.Join(parts, " "), "/dev/null")
 }
 func isolatedEnv(home string, extra ...string) []string {
-	return append([]string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "PATH=" + os.Getenv("PATH")}, extra...)
+	env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "PATH=" + os.Getenv("PATH")}
+	for _, v := range extra {
+		if strings.HasPrefix(v, "PATH=") {
+			env[2] = v
+		} else {
+			env = append(env, v)
+		}
+	}
+	return env
 }
 
 func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
@@ -265,9 +273,9 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	args := []string{"apply", "--require-empty", "--root", root, "--api-url", server.URL, "--project", "prj_0123456789ABCDEF"}
-	cmd := ttyCommand(ctx, bin, append(args, "--output=json")...)
-	cmd.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic")
+	args := []string{"apply", "--require-empty", "--dir", root, "--api-url", server.URL, "--project", "id:prj_0123456789ABCDEF"}
+	cmd := ttyCommand(ctx, bin, append(args, "--json")...)
+	cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 3 || !bytes.Contains(out, []byte(`"code":"confirmation_required"`)) || bytes.Contains(out, []byte("[y/N] ")) || writes.Load() != 0 {
@@ -281,7 +289,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd = ttyCommand(ctx, wrapper, append([]string{bin}, args...)...)
-	cmd.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic", "AIMOUNT_TEST_RECEIPT="+receipt)
+	cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_TEST_RECEIPT="+receipt)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -376,8 +384,8 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := ttyCommand(ctx, bin, "apply", "--auto-approve", "--root", root, "--api-url", s.URL, "--project", "prj_0123456789ABCDEF")
-	c.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic")
+	c := ttyCommand(ctx, bin, "apply", "--yes", "--dir", root, "--api-url", s.URL, "--project", "id:prj_0123456789ABCDEF")
+	c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 	stdin, e := c.StdinPipe()
 	if e != nil {
 		t.Fatal(e)
@@ -441,9 +449,9 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, "/bin/sh", "-ec", `"$1" link --project prj_0123456789ABCDEF; "$1" pull; test -f apps/product.yaml; "$1" plan; "$1" apply; "$1" pull --force; "$1" plan; test -f apps/product.yaml; test "$(cat notes.txt)" = untouched`, "--", bin)
+	c := exec.CommandContext(ctx, "/bin/sh", "-ec", `"$1" link --project id:prj_0123456789ABCDEF; "$1" pull; test -f apps/product.yaml; "$1" plan; "$1" apply; "$1" pull --yes; "$1" plan; test -f apps/product.yaml; test "$(cat notes.txt)" = untouched`, "--", bin)
 	c.Dir = root
-	c.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic", "AIMOUNT_API_URL="+s.URL)
+	c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+s.URL)
 	out, e := c.CombinedOutput()
 	if e != nil {
 		t.Fatal(e, string(out))
@@ -540,8 +548,8 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 			defer s.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			c := exec.CommandContext(ctx, bin, "pull", "--force", "--root", root, "--api-url", s.URL, "--project", "prj_0123456789ABCDEF", "--output", "json")
-			c.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic")
+			c := exec.CommandContext(ctx, bin, "pull", "--yes", "--dir", root, "--api-url", s.URL, "--project", "id:prj_0123456789ABCDEF", "--json")
+			c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 			out, err := c.CombinedOutput()
 			if legacy {
 				var exit *exec.ExitError
@@ -638,7 +646,7 @@ func TestExecutableLogoutCanonicalHostPreservesForeignPAT(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				args := []string{"auth", "logout", "--output", "json"}
+				args := []string{"auth", "logout", "--json"}
 				env := isolatedEnv(home)
 				switch selection {
 				case "flag":
@@ -823,7 +831,11 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 					t.Fatal("new PAT did not replace any old PAT", e)
 				}
 				for _, action := range []string{"status", "logout"} {
-					p := exec.CommandContext(ctx, bin, "auth", action, "--api-url", s.URL, "--output", "json")
+					args := []string{action, "--api-url", s.URL, "--json"}
+					if action == "logout" {
+						args = append([]string{"auth"}, args...)
+					}
+					p := exec.CommandContext(ctx, bin, args...)
 					p.Env = c.Env
 					raw, e := p.Output()
 					if e != nil {
@@ -876,8 +888,8 @@ func TestExecutableAuthLoginPreservesPATOnUnconfirmedRejection(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			for _, auth := range [][]string{{"status"}, {"login"}} {
-				cmd := exec.CommandContext(ctx, bin, append([]string{"auth", "--api-url", s.URL, "--output=json"}, auth...)...)
+			for _, auth := range [][]string{{"status"}, {"auth", "login"}} {
+				cmd := exec.CommandContext(ctx, bin, append([]string{"--api-url", s.URL, "--json"}, auth...)...)
 				cmd.Env = isolatedEnv(home)
 				out, err := cmd.Output()
 				var envelope struct {
@@ -1019,7 +1031,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 			defer cancel()
 			env := isolatedEnv(home, "PATH="+fake+":"+os.Getenv("PATH"), "SSL_CERT_FILE="+ca)
 			if scenario == "same-user" {
-				plain := exec.CommandContext(ctx, bin, "auth", "login", "--api-url", s.URL, "--output=json")
+				plain := exec.CommandContext(ctx, bin, "auth", "login", "--api-url", s.URL, "--json")
 				plain.Env = env
 				if _, err := plain.CombinedOutput(); err != nil || authorizations.Load() != 0 {
 					t.Fatal("non-interactive login started new authorization despite a saved PAT", err)
@@ -1103,7 +1115,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 			if _, err := interactiveLogin(ctx).CombinedOutput(); err != nil || authorizations.Load() != wantAuthorizations {
 				t.Fatal("repeat login requested consent twice", err)
 			}
-			status := exec.CommandContext(ctx, bin, "auth", "status", "--api-url", s.URL, "--output=json")
+			status := exec.CommandContext(ctx, bin, "status", "--api-url", s.URL, "--json")
 			status.Env = env
 			out, err = status.CombinedOutput()
 			if err != nil || !bytes.Contains(out, []byte(`"app_credentials":true`)) || bytes.Contains(out, []byte(newPAT)) {
@@ -1309,9 +1321,9 @@ func TestExecutableAppCredentials(t *testing.T) {
 				expected = "app_0000000000000001"
 			}
 			command := func(action string, extra ...string) *exec.Cmd {
-				args := append([]string{tc.group, action, "--output=json", "--api-url", s.URL, "--project", project, "--app", "paperdesk", "--expect-app-id", expected}, extra...)
+				args := append([]string{tc.group, action, "--json", "--api-url", s.URL, "--project", "id:" + project, "--app", "paperdesk", "--expect-app-id", expected}, extra...)
 				cmd := exec.CommandContext(ctx, bin, args...)
-				cmd.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic-PAT")
+				cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic-PAT")
 				return cmd
 			}
 			parse := func(raw []byte, err error, action, expectedCode string) map[string]any {
@@ -1406,7 +1418,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 			}
 			if tc.expectedCode == "credential_name_conflict" {
 				text := command("create", args...)
-				text.Args = append(text.Args[:3], text.Args[4:]...) // Drop --output=json.
+				text.Args = append(text.Args[:3], text.Args[4:]...) // Drop --json.
 				raw, err := text.CombinedOutput()
 				if err == nil || !bytes.Contains(raw, []byte("credential_name_conflict")) || bytes.Contains(raw, []byte(id)) != (tc.scenario == "conflict") || bytes.Contains(raw, []byte(value)) {
 					t.Fatal("text did not report only safe conflict data", err)

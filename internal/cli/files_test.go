@@ -146,6 +146,37 @@ func TestDiscoveryAggregatesAndPreservesOrphans(t *testing.T) {
 	}
 }
 
+func TestPullReservesExistingVariables(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{}
+	for _, slug := range []string{"a", "b", "c"} {
+		files["models/"+slug+".yaml"] = strings.Replace(modelYAML, "slug: smart", "slug: "+slug, 1)
+	}
+	writeFiles(t, root, files)
+	g, err := load(root, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "AIMOUNT_MODEL_1_B_7_PRIMARY_KEY"
+	locs := map[string]string{"model/a/primary/key": base, "model/c/primary/key": base + "_2"}
+	rendered, err := render(g, locs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, rendered)
+	snap, err := inspect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.locators["model/b/primary/key"] != base+"_3" || snap.locators["model/a/primary/key"] != base || snap.locators["model/c/primary/key"] != base+"_2" {
+		t.Fatal("unexpected locator reuse", snap.locators)
+	}
+	again, err := render(g, snap.locators)
+	if err != nil || !maps.Equal(again, rendered) {
+		t.Fatal("unstable pull", err)
+	}
+}
+
 func TestCanonicalPullModel(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"models/smart.yaml": modelYAML})

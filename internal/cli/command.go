@@ -30,12 +30,12 @@ func (v *stringOption) Set(value string) error {
 }
 
 func parseOptions(args []string, env map[string]string, tty bool) (Options, error) {
-	o := Options{Root: ".", Output: "text"}
+	o := Options{Output: "text"}
 	var output bytes.Buffer
 	root := &cobra.Command{
 		Use: "aimount", Short: "Manage Aimount App resources as a declarative Stack",
 		Long:          "Manage Models, Tools, Agents and Apps in an existing Project.\nUse pull to export configuration, plan to review changes, and apply to save them.",
-		Example:       "  aimount auth login\n  aimount link --project prj_0000000000000001 --root ./stack\n  aimount pull --root ./stack\n  aimount plan --root ./stack",
+		Example:       "  aimount auth login\n  aimount link --project id:prj_0000000000000001 --dir ./stack\n  aimount pull --dir ./stack\n  aimount plan --dir ./stack",
 		SilenceErrors: true, SilenceUsage: true,
 		SuggestionsMinimumDistance: 2,
 		CompletionOptions:          cobra.CompletionOptions{DisableDefaultCmd: true},
@@ -61,26 +61,21 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		name, usage string
 		target      *string
 	}{
-		{"root", "Stack directory (no parent-directory search)", &o.Root},
 		{"api-url", "App API HTTPS URL (or AIMOUNT_API_URL)", &o.API},
-		{"project", "Project ID (or AIMOUNT_PROJECT / local binding)", &o.Project},
-		{"organization", "Organization ID for switch", &o.Organization},
-		{"output", "Output format: text or json", &o.Output},
+		{"project", "Project slug, org/project or id:prj_… (or AIMOUNT_PROJECT / local binding)", &o.Project},
 	} {
 		input := &stringOption{target: f.target}
 		inputs[f.name] = input
 		flags.Var(input, f.name, f.usage)
 	}
 	flags.BoolVar(&o.NonInteractive, "non-interactive", false, "Never prompt; fail when confirmation is required")
-	flags.Bool("no-color", false, "Disable terminal colors (output is currently plain)")
-	// Preserve flags placed before the command; only the owning leaf advertises them.
-	for _, flag := range []struct {
-		name   string
-		target *bool
-	}{{"prune", &o.Prune}, {"force", &o.Force}, {"auto-approve", &o.Approve}, {"yes", &o.Yes}} {
-		flags.BoolVar(flag.target, flag.name, false, "")
-		flags.MarkHidden(flag.name)
-	}
+	inputs["dir"] = &stringOption{target: &o.Root}
+	flags.VarP(inputs["dir"], "dir", "d", "Stack directory (default: ./aimount if present, otherwise .)")
+	flags.BoolVar(&o.NoColor, "no-color", false, "Disable terminal colors")
+	flags.BoolVar(&o.Verbose, "verbose", false, "Show additional diagnostics without secrets")
+	var jsonOutput bool
+	flags.BoolVar(&jsonOutput, "json", false, "Write one JSON document and never prompt")
+	flags.BoolVarP(&o.Yes, "yes", "y", false, "Confirm the requested operation; never implies --prune")
 	noArgs := func(cmd *cobra.Command, args []string) error {
 		if len(args) > 0 {
 			message := "Unexpected arguments. Run '" + cmd.CommandPath() + " --help' for usage."
@@ -99,7 +94,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	leaf := func(parent *cobra.Command, name, short, example string) *cobra.Command {
 		cmd := &cobra.Command{Use: name, Short: short, Example: example, Args: noArgs}
 		cmd.RunE = func(_ *cobra.Command, args []string) error {
-			o.Command = name
+			o.Command, o.Args = name, args
 			if parent != root {
 				o.Command, o.Args = parent.Name(), append([]string{name}, args...)
 			}
@@ -168,31 +163,34 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		}
 	}
 	leaf(auth, "logout", "Remove local authorization for the selected API", "")
-	leaf(auth, "status", "Show current account and credential source", "")
-	projects := group("projects", "Discover Projects in the selected Organization")
-	leaf(projects, "list", "List active Projects", "  aimount projects list")
-	leaf(root, "switch", "Select an Organization", "  aimount switch --organization org_0000000000000001")
-	link := leaf(root, "link", "Bind a Stack directory to an existing Project", "  aimount link --project prj_0000000000000001 --root ./stack")
-	link.Flags().BoolVar(&o.Yes, "yes", false, "Approve replacing the local Project binding")
+	org := group("org", "List or select an Organization")
+	leaf(org, "list", "List Organizations and roles", "")
+	selectOrg := leaf(org, "switch", "Select an Organization", "  aimount org switch acme")
+	selectOrg.Use = "switch [slug|id:org_…]"
+	selectOrg.Args = cobra.MaximumNArgs(1)
+	project := group("project", "Manage Projects in an Organization")
+	projects := leaf(project, "list", "List active Projects", "  aimount project list --org acme")
+	inputs["org"] = &stringOption{target: &o.Organization}
+	projects.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
+	link := leaf(root, "link", "Bind a directory to a Project", "  aimount link acme/store -d ./stack")
+	link.Use = "link [project]"
+	link.Args = cobra.MaximumNArgs(1)
 	leaf(root, "unlink", "Remove the local Project binding", "")
-	leaf(root, "status", "Show API, account and Project context", "")
-	resolve := group("resolve", "Resolve a saved Stack slug to its resource ID")
-	app := leaf(resolve, "app", "Resolve an App's primary slug or alias", "  aimount resolve app paperdesk")
-	app.Use = "app <slug>"
-	app.Args = func(_ *cobra.Command, args []string) error {
-		if len(args) != 1 || !nameRE.MatchString(args[0]) {
-			return commandError("command_invalid", "Provide one valid App slug. Run 'aimount resolve app --help' for usage.", 1)
+	leaf(root, "status", "Show sign-in, permissions, directory and Project context", "")
+	app := group("app", "Inspect an App and manage its integration")
+	info := leaf(app, "info", "Show an App summary", "  aimount app info storefront")
+	info.Use = "info <slug|id:app_…>"
+	info.Args = func(_ *cobra.Command, args []string) error {
+		if len(args) != 1 || !validSelector(args[0], "app") {
+			return commandError("command_invalid", "Provide an App slug or id:app_…", 1)
 		}
 		return nil
 	}
-	plan := leaf(root, "plan", "Review changes for the complete Project Stack", "  aimount plan --root ./stack")
-	plan.Flags().BoolVar(&o.Prune, "prune", false, "Allow planning deletion of omitted resources")
-	apply := leaf(root, "apply", "Review and apply the complete Project Stack", "  aimount apply --root ./stack\n  aimount apply --root ./stack --auto-approve")
+	leaf(root, "plan", "Preview the complete Stack including deletions", "  aimount plan")
+	apply := leaf(root, "apply", "Review and apply the complete Stack", "  aimount apply")
 	apply.Flags().BoolVar(&o.Prune, "prune", false, "Allow irreversible deletion of omitted resources and owned data")
-	apply.Flags().BoolVar(&o.Approve, "auto-approve", false, "Apply without a confirmation prompt (does not enable prune)")
-	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Apply only to a Project with no Stack resources or bindings")
-	pull := leaf(root, "pull", "Export the Project Stack into local YAML files", "  aimount pull --root ./stack")
-	pull.Flags().BoolVar(&o.Force, "force", false, "Replace existing managed files; preserve unmanaged files")
+	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Require an empty Project")
+	pull := leaf(root, "pull", "Review and export the Project Stack into local YAML files", "  aimount pull")
 	pull.Flags().BoolVar(&o.Recover, "recover", false, "Recover an interrupted local pull without contacting the API")
 	root.SetHelpCommand(&cobra.Command{
 		Use: "help [command]", Short: "Help about any command",
@@ -232,7 +230,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	if completing {
 		o.Command, o.Output = "completion", "text"
 		valid := validCompletion(root, requestArgs)
-		o.Output = "text" // Preflight may have consumed the user's --output flag.
+		o.Output = "text"
 		if !valid {
 			o.Help = fmt.Sprintf(":%d\n", cobra.ShellCompDirectiveError)
 			return o, nil
@@ -241,7 +239,10 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 			input.replay = true
 		}
 	}
-	cmd, err := root.ExecuteC()
+	_, err := root.ExecuteC()
+	if jsonOutput && !completing {
+		o.Output = "json"
+	}
 	if err != nil {
 		return o, err
 	}
@@ -252,23 +253,26 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		} else if o.Command != "completion" {
 			o.Command = "help"
 		}
-		if o.Output != "text" && o.Output != "json" {
-			return o, errors.New("invalid --output")
-		}
 		return o, nil
 	}
-	for name, commands := range map[string][]string{
-		"prune": {"plan", "apply"}, "force": {"pull"}, "auto-approve": {"apply"}, "yes": {"link"},
-	} {
-		if flags.Changed(name) || cmd.Flags().Changed(name) {
-			allowed := false
-			for _, command := range commands {
-				allowed = allowed || o.Command == command
-			}
-			if !allowed {
-				return o, fmt.Errorf("--%s is not supported by this command", name)
-			}
+	if o.Command == "link" && len(o.Args) > 0 {
+		if inputs["project"].set {
+			return o, errors.New("Specify the Project once")
 		}
+		o.Project = o.Args[0]
+		inputs["project"].set = true
+		if o.Project == "" {
+			return o, errors.New("Project cannot be empty")
+		}
+	}
+	if o.Command == "org" && len(o.Args) == 2 {
+		o.Organization = o.Args[1]
+		if o.Organization == "" {
+			return o, errors.New("Organization cannot be empty")
+		}
+	}
+	if o.Recover && o.Yes {
+		return o, errors.New("--recover does not use --yes")
 	}
 	if o.RequireEmpty && o.Prune {
 		return o, errors.New("--require-empty cannot be combined with --prune")

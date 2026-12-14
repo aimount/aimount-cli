@@ -34,8 +34,8 @@ func TestPlanAndApplyUseServerPlannerWithoutPrefetch(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_TOKEN": "synthetic"}, errOut: io.Discard}
-			_, err := r.run(Options{Command: command, Root: root, API: s.URL, Project: "prj_0123456789ABCDEF", NonInteractive: true})
+			r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, errOut: io.Discard}
+			_, err := r.run(Options{Command: command, Root: root, API: s.URL, Project: "id:prj_0123456789ABCDEF", NonInteractive: true})
 			if api, ok := err.(*APIError); !ok || api.Code != "validation_failed" || plans != 1 || prefetches != 0 {
 				t.Fatalf("wrong planning boundary: err=%v plans=%d other requests=%d", err, plans, prefetches)
 			}
@@ -73,11 +73,11 @@ func TestApplyRequireEmptyGuardsPlanReadSet(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			args := []string{"apply", "--require-empty", "--api-url", s.URL, "--project", "prj_0123456789ABCDEF", "--root", root, "--output=json"}
+			args := []string{"apply", "--require-empty", "--api-url", s.URL, "--project", "id:prj_0123456789ABCDEF", "--dir", root, "--json"}
 			if tc.code != "confirmation_required" {
-				args = append(args, "--auto-approve")
+				args = append(args, "--yes")
 			}
-			env := map[string]string{"AIMOUNT_TOKEN": "synthetic"}
+			env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}
 			o, err := parseOptions(args, env, false)
 			if err != nil {
 				t.Fatal(err)
@@ -115,8 +115,8 @@ func TestApplyRejectsRetiredYAMLFieldsBeforePlanning(t *testing.T) {
 		{"name: Product assistant", "display_name: Product assistant"},
 	} {
 		writeFiles(t, root, map[string]string{"apps/product.yaml": strings.Replace(appYAML, change.from, change.to, 1)})
-		r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_TOKEN": "synthetic"}, errOut: io.Discard}
-		_, err := r.run(Options{Command: "apply", Root: root, API: s.URL, Project: "prj_0123456789ABCDEF", NonInteractive: true, Approve: true})
+		r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, errOut: io.Discard}
+		_, err := r.run(Options{Command: "apply", Root: root, API: s.URL, Project: "id:prj_0123456789ABCDEF", NonInteractive: true, Yes: true})
 		if _, ok := err.(*fileErrors); !ok {
 			t.Fatalf("expected a local validation error for %q, got %v", change.to, err)
 		}

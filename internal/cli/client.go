@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,14 +21,14 @@ import (
 )
 
 type Options struct {
-	Command                                    string
-	Help                                       string
-	Args                                       []string
-	Root, API, Project, Organization, Output   string
-	NonInteractive, Prune, Force, Approve, Yes bool
-	Recover, RequireEmpty                      bool
-	App, ExpectedAppID                         string
-	SecretFile, CredentialName                 string
+	Command                                      string
+	Help                                         string
+	Args                                         []string
+	Root, API, Project, Organization, Output     string
+	NonInteractive, Prune, Yes, NoColor, Verbose bool
+	Recover, RequireEmpty                        bool
+	App, ExpectedAppID                           string
+	SecretFile, CredentialName                   string
 }
 
 func normalizeAPI(value string) (string, error) {
@@ -132,7 +133,7 @@ func normalizeAPI(value string) (string, error) {
 
 func resolveOptions(o Options, explicit map[string]bool, env map[string]string, tty bool) (Options, error) {
 	if !slices.Contains([]string{"text", "json"}, o.Output) {
-		return o, errors.New("invalid --output")
+		return o, errors.New("invalid output format")
 	}
 	o.NonInteractive = o.NonInteractive || o.Output == "json" || env["CI"] == "true" || !tty
 	var err error
@@ -140,10 +141,20 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if err != nil {
 		return o, errors.New("invalid root")
 	}
-	if o.Recover {
-		if o.Force {
-			return o, errors.New("--recover cannot be combined with --force")
+	if !explicit["dir"] && o.Command != "auth" && o.Command != "org" {
+		candidate := filepath.Join(o.Root, "aimount")
+		if st, e := os.Lstat(candidate); e == nil {
+			if st.Mode()&os.ModeSymlink != 0 {
+				return o, errors.New("Refusing symlinked aimount directory; choose --dir explicitly")
+			}
+			if st.IsDir() {
+				o.Root = candidate
+			}
+		} else if !os.IsNotExist(e) {
+			return o, errors.New("Cannot inspect aimount directory")
 		}
+	}
+	if o.Recover || o.Command == "unlink" {
 		return o, nil // Offline recovery needs common local options, not a remote target.
 	}
 	if explicit["api-url"] {
@@ -163,11 +174,11 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 		}
 		o.Project = v
 	}
-	if o.Project != "" && !idValid(o.Project, "prj") {
-		return o, errors.New("invalid Project ID")
+	if o.Project != "" && !validProjectSelector(o.Project) {
+		return o, errors.New("expected a Project slug, org/project or id:prj_…")
 	}
-	if o.Organization != "" && !idValid(o.Organization, "org") {
-		return o, errors.New("invalid Organization ID")
+	if o.Organization != "" && !validSelector(o.Organization, "org") {
+		return o, errors.New("expected an Organization slug or id:org_…")
 	}
 	return o, nil
 }

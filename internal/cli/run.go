@@ -14,6 +14,13 @@ import (
 func Main(ctx context.Context, args []string, env map[string]string, in *os.File, out, errOut io.Writer) int {
 	o, e := parseOptions(args, env, isTerminal(in))
 	selected := e == nil
+	if o.Output != "json" && o.Help == "" && !o.NoColor && env["NO_COLOR"] == "" && env["TERM"] != "dumb" {
+		out = terminalOutput(out)
+		errOut = terminalOutput(errOut)
+	}
+	if o.Verbose && o.Output != "json" && selected && o.Help == "" {
+		fmt.Fprintf(errOut, "Command: %s; interactive: %t; directory: %s\n", textValue(o.Command), !o.NonInteractive, textValue(o.Root))
+	}
 	var result Result
 	if e == nil {
 		if o.Help != "" {
@@ -81,8 +88,8 @@ func printFailure(o Options, selected bool, args []string, e error, out, errOut 
 	}
 	jsonMode := o.Output == "json"
 	if !selected {
-		for i, arg := range args {
-			if arg == "--output=json" || arg == "--output" && i+1 < len(args) && args[i+1] == "json" {
+		for _, arg := range args {
+			if arg == "--json" || arg == "--json=true" {
 				jsonMode = true
 			}
 		}
@@ -91,13 +98,22 @@ func printFailure(o Options, selected bool, args []string, e error, out, errOut 
 		command := ""
 		if selected {
 			command = o.Command
-			if slices.Contains([]string{"auth", "projects", "resolve", "runtime-keys", "webhook-secrets"}, o.Command) {
+			if slices.Contains([]string{"auth", "project", "org", "app", "runtime-keys", "webhook-secrets"}, o.Command) {
 				command += " " + o.Args[0]
 			}
 		}
 		fmt.Fprintln(out, wire(object{"version": 1, "command": command, "ok": false, "error": object{"code": code, "message": e.Error(), "details": details}, "diagnostics": diagnostics}))
 	} else {
 		fmt.Fprintln(errOut, "Error: "+textValue(e.Error()))
+		if o.Verbose {
+			fmt.Fprintln(errOut, "Code:", textValue(code), "Exit:", exit)
+		}
+		if code == "invalid_credential" {
+			fmt.Fprintln(errOut, "Check AIMOUNT_ACCESS_TOKEN or run 'aimount auth login'.")
+		}
+		if code == "transport_unavailable" {
+			fmt.Fprintln(errOut, "Check the API address, network and TLS configuration.")
+		}
 		if ae != nil {
 			for _, field := range ae.Fields {
 				fmt.Fprintf(errOut, "  %s: %s\n", field.Path, field.Code)

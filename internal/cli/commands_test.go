@@ -47,10 +47,10 @@ func TestCommandsPlanApplyNoAutoRetryAndState(t *testing.T) {
 		}
 	}))
 	defer s.Close()
-	base := []string{"--root", root, "--project", "prj_0123456789ABCDEF", "--api-url", s.URL, "--output", "json"}
-	env := map[string]string{"AIMOUNT_TOKEN": "synthetic-token", "OPENAI_TEST": "synthetic-key"}
+	base := []string{"--dir", root, "--project", "id:prj_0123456789ABCDEF", "--api-url", s.URL, "--json"}
+	env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic-token", "OPENAI_TEST": "synthetic-key"}
 	r := runner{ctx: context.Background(), in: strings.NewReader(""), errOut: &bytes.Buffer{}, env: env}
-	pullOptions, e := parseOptions([]string{"pull", "--root", t.TempDir(), "--project", "prj_0123456789ABCDEF", "--api-url", s.URL}, env, false)
+	pullOptions, e := parseOptions([]string{"pull", "--dir", t.TempDir(), "--project", "id:prj_0123456789ABCDEF", "--api-url", s.URL}, env, false)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -66,7 +66,7 @@ func TestCommandsPlanApplyNoAutoRetryAndState(t *testing.T) {
 	if e != nil || v.Command != "plan" {
 		t.Fatal(v, e)
 	}
-	o, e = parseOptions(append([]string{"apply", "--auto-approve"}, base...), env, false)
+	o, e = parseOptions(append([]string{"apply", "--yes"}, base...), env, false)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -85,6 +85,133 @@ func TestCommandsPlanApplyNoAutoRetryAndState(t *testing.T) {
 	b, e := os.ReadFile(filepath.Join(root, ".aimount/project.json"))
 	if e != nil || !strings.Contains(string(b), "prj_0123456789ABCDEF") {
 		t.Fatal(e)
+	}
+}
+
+func TestBindingStaysInSelectedDirectory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const id = "prj_0123456789ABCDEF"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+		case "/v0/projects/" + id:
+			io.WriteString(w, `{"id":"`+id+`","name":"Demo","slug":"demo","status":"active"}`)
+		default:
+			t.Error("unexpected request", req.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	r := runner{ctx: t.Context(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "fixture"}, errOut: io.Discard}
+	const binding = `{"project_id":"prj_0000000000000001"}`
+	for _, command := range []string{"link", "unlink", "status"} {
+		t.Run(command, func(t *testing.T) {
+			root := t.TempDir()
+			writeFiles(t, root, map[string]string{"other/project.json": binding})
+			if err := os.Symlink("other", filepath.Join(root, ".aimount")); err != nil {
+				t.Fatal(err)
+			}
+			o := Options{Command: command, Root: root, API: server.URL, Yes: true}
+			if command == "link" {
+				o.Project = "id:" + id
+			}
+			_, err := r.run(o)
+			data, readErr := os.ReadFile(filepath.Join(root, "other/project.json"))
+			if err == nil || readErr != nil || string(data) != binding {
+				t.Fatal("followed symlinked state directory", err, readErr)
+			}
+		})
+	}
+	t.Run("read-only ignore already covers binding", func(t *testing.T) {
+		root := t.TempDir()
+		ignore := filepath.Join(root, ".gitignore")
+		if err := os.WriteFile(ignore, []byte(".aimount/\n"), 0400); err != nil {
+			t.Fatal(err)
+		}
+		result, err := r.run(Options{Command: "link", Root: root, API: server.URL, Project: "id:" + id})
+		if err != nil || len(result.Warnings) > 0 {
+			t.Fatal("unnecessary write to .gitignore", result.Warnings, err)
+		}
+	})
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"notes": "keep"})
+	if err := os.Symlink("notes", filepath.Join(root, ".gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	result, err := r.run(Options{Command: "link", Root: root, API: server.URL, Project: "id:" + id})
+	data, readErr := os.ReadFile(filepath.Join(root, "notes"))
+	if err != nil || readErr != nil || len(result.Warnings) != 1 || string(data) != "keep" {
+		t.Fatal("unsafe ignore maintenance", err, readErr)
+	}
+	for _, want := range []bool{true, false} {
+		result, err = r.run(Options{Command: "unlink", Root: root})
+		if err != nil || obj(result.Value)["unlinked"] != want {
+			t.Fatal("wrong unlink outcome", result, err)
+		}
+	}
+	if err := os.Symlink("../notes", filepath.Join(root, ".aimount/project.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.run(Options{Command: "unlink", Root: root}); err == nil {
+		t.Fatal("accepted symlinked binding file")
+	}
+	if err := os.Remove(filepath.Join(root, ".aimount/project.json")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, map[string]string{".aimount/project.json": "not a binding"})
+	if _, err = r.run(Options{Command: "unlink", Root: root}); err == nil {
+		t.Fatal("removed an invalid binding")
+	}
+}
+
+func TestLinkKeepsReviewedDirectory(t *testing.T) {
+	root := t.TempDir()
+	const old = `{"project_id":"prj_0000000000000001"}`
+	writeFiles(t, root, map[string]string{".aimount/project.json": old})
+	dir, err := openStackDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if _, err := updateBinding(dir, "", "prj_0123456789ABCDEF"); err == nil {
+		t.Fatal("overwrote a newly linked project without review")
+	}
+	if err := os.Rename(filepath.Join(root, ".aimount"), filepath.Join(root, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("moved", filepath.Join(root, ".aimount")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updateBinding(dir, "prj_0000000000000001", "prj_0123456789ABCDEF"); err == nil {
+		t.Fatal("followed state symlink after approval")
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "moved/project.json")); err != nil || string(data) != old {
+		t.Fatal("changed previous binding", err)
+	}
+}
+
+func TestJSONDiagnosticCodes(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"models/a.yaml": "[", "models/b.yaml": "version: 1\nkind: model\n"})
+	_, err := load(root, nil, false)
+	var out bytes.Buffer
+	if err == nil {
+		t.Fatal("invalid inputs accepted")
+	}
+	printFailure(Options{Output: "json", Command: "plan"}, true, nil, err, &out, io.Discard)
+	var result object
+	if json.Unmarshal(out.Bytes(), &result) != nil || len(list(result["diagnostics"])) != 2 {
+		t.Fatal(out.String())
+	}
+	want := map[string]string{"models/a.yaml": "invalid_syntax", "models/b.yaml": "invalid_schema"}
+	for _, diag := range objects(result["diagnostics"]) {
+		file := str(diag["file"])
+		if want[file] == "" || diag["code"] != want[file] || diag["code"] != "invalid_"+str(diag["category"]) {
+			t.Fatal("wrong diagnostic", diag)
+		}
+		delete(want, file)
 	}
 }
 
@@ -157,7 +284,8 @@ func TestPullLocatorAliasIdentityAndAmbiguity(t *testing.T) {
 	if _, e = pullLocators(g, locs, append(bindings, object{"kind": "model", "slug": "other", "id": "mdl_0000000000000001"})); e == nil {
 		t.Fatal("multiple exported parents accepted")
 	}
-	if locator("model", "a_b", "c", "key", nil) == locator("model", "a", "b_c", "key", nil) {
+	locator := pullLocator(nil)
+	if locator("model", "a_b", "c", "key") == locator("model", "a", "b_c", "key") {
 		t.Fatal("generated locator collision")
 	}
 }
@@ -214,18 +342,21 @@ func TestActualPullPreservesLocatorsThroughAliasAndDetectsChangedBindings(t *tes
 				w.WriteHeader(404)
 			}
 		}))
-		o, e := parseOptions([]string{"pull", "--force", "--root", root, "--project", "prj_0123456789ABCDEF", "--api-url", s.URL}, map[string]string{"AIMOUNT_TOKEN": "synthetic"}, false)
+		o, e := parseOptions([]string{"pull", "--yes", "--dir", root, "--project", "id:prj_0123456789ABCDEF", "--api-url", s.URL}, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, false)
 		if e != nil {
 			t.Fatal(e)
 		}
-		r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_TOKEN": "synthetic"}, errOut: io.Discard}
+		r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, errOut: io.Discard}
+		var preview bytes.Buffer
+		r.errOut = &preview
 		withoutForce := o
-		withoutForce.Force = false
+		withoutForce.Yes = false
 		_, err := r.run(withoutForce)
 		var refused *CommandError
-		if !errors.As(err, &refused) || refused.Code != "force_required" || reads != 0 {
-			t.Fatalf("existing snapshot should require force before requesting Stack bindings: %v", err)
+		if !errors.As(err, &refused) || refused.Code != "confirmation_required" || reads != 1 || !strings.Contains(preview.String(), "API: "+s.URL) {
+			t.Fatalf("existing snapshot should require approval after preview: %v", err)
 		}
+		reads = 0
 		_, e = r.run(o)
 		s.Close()
 		if changed {
@@ -295,8 +426,8 @@ func TestPullUnsupportedGoRegexpPreservesOriginalRoot(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			env := map[string]string{"AIMOUNT_TOKEN": "synthetic"}
-			o, err := parseOptions([]string{"pull", "--force", "--root", root, "--project", "prj_0123456789ABCDEF", "--api-url", s.URL}, env, false)
+			env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}
+			o, err := parseOptions([]string{"pull", "--yes", "--dir", root, "--project", "id:prj_0123456789ABCDEF", "--api-url", s.URL}, env, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -339,8 +470,8 @@ func TestActualPullPreservesSchemaScalarMeaning(t *testing.T) {
 		}
 	}))
 	defer s.Close()
-	env := map[string]string{"AIMOUNT_TOKEN": "synthetic"}
-	o, e := parseOptions([]string{"pull", "--root", root, "--project", "prj_0123456789ABCDEF", "--api-url", s.URL}, env, false)
+	env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}
+	o, e := parseOptions([]string{"pull", "--dir", root, "--project", "id:prj_0123456789ABCDEF", "--api-url", s.URL}, env, false)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -514,8 +645,8 @@ func TestAppWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			env := map[string]string{"AIMOUNT_TOKEN": "synthetic", "OPENAI_TEST": "synthetic-key"}
-			o := Options{Command: "apply", Root: root, API: s.URL, Project: "prj_0123456789ABCDEF", Approve: true, NonInteractive: true, Prune: tc.prune}
+			env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic", "OPENAI_TEST": "synthetic-key"}
+			o := Options{Command: "apply", Root: root, API: s.URL, Project: "id:prj_0123456789ABCDEF", Yes: true, NonInteractive: true, Prune: tc.prune}
 			r := runner{ctx: context.Background(), env: env, errOut: io.Discard}
 			_, err := r.run(o)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || plans != tc.plans || writes != tc.writes {
