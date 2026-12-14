@@ -30,7 +30,7 @@ mkdir aimount-stack
 cd aimount-stack
 aimount link                    # Remember Project ID for this directory only
 aimount pull                    # Download complete configuration
-# Edit models/, tools/, agents/, applications/
+# Edit models/, tools/, agents/, apps/
 aimount plan
 aimount apply                   # Review and confirm; there is no push command
 aimount pull --force            # Replace local edits with current saved state
@@ -54,7 +54,7 @@ aimount link --project prj_0000000000000001 --root ./stack
 aimount unlink --root ./stack
 aimount status --root ./stack
 aimount status --project prj_0000000000000001 --output json
-aimount resolve application paperdesk --root ./stack
+aimount resolve app paperdesk --root ./stack
 aimount plan --root ./stack
 aimount apply --root ./stack --require-empty  # First apply to an empty Project
 aimount apply --root ./stack --prune --auto-approve
@@ -83,10 +83,10 @@ API's saved PAT without fallback. Empty or invalid explicit values fail. Every
 authenticated command gets fresh identity and relies on current API membership.
 Selecting an Organization does not replace a Project binding or grant authority.
 
-`resolve application <slug>` matches an exact primary slug or alias in the
-selected Project's Stack bindings. Text success prints only the Application ID
-and a newline; JSON success puts it in `.result.application_id`. A valid read
-without a match returns `application_not_found`; authorization, API, transport,
+`resolve app <slug>` matches an exact primary slug or alias in the
+selected Project's Stack bindings. Text success prints only the App ID
+and a newline; JSON success puts it in `.result.app_id`. A valid read
+without a match returns `app_not_found`; authorization, API, transport,
 malformed and ambiguous binding errors are not treated as misses.
 
 Use `status` to inspect the effective Project. For first-time provisioning,
@@ -123,11 +123,11 @@ publication and attempts the cancellation endpoint once, for at most three
 seconds. Cancellation does not revoke a PAT already issued by the server. Lost
 token delivery is not retried or replaced automatically.
 
-## Application credentials
+## App credentials
 
 Run `aimount auth login` in a terminal. Check the code and account in the browser
 before approving access. The CLI requests permission to list, create and revoke
-Application API keys and webhook signing secrets. The API also checks your current
+App API keys and webhook signing secrets. The API also checks your current
 role for each action. After browser login, the CLI reuses an accessible Organization
 for the same account, selects the only one, or asks you to choose.
 
@@ -139,40 +139,40 @@ Replacing a local token does not revoke it on the server.
 For CI, supply a restricted personal token via `AIMOUNT_TOKEN`. Explicit tokens
 and non-interactive login only check existing permissions; neither opens a browser
 nor changes the saved login. `aimount auth status` shows the grant. In JSON, check
-`.result.identity.authentication.application_credentials`; absence means no grant.
+`.result.identity.authentication.app_credentials`; absence means no grant.
 
 ```sh
 mkdir -m 700 ./local-secrets  # Keep this directory out of version control
 # Use the linked Project or pass --project explicitly.
-aimount runtime-keys create --application paperdesk --name backend --secret-file ./local-secrets/runtime
+aimount runtime-keys create --app paperdesk --name backend --secret-file ./local-secrets/runtime
 
-aimount webhook-secrets create --application paperdesk --name webhook --secret-file ./local-secrets/webhook
+aimount webhook-secrets create --app paperdesk --name webhook --secret-file ./local-secrets/webhook
 
-aimount runtime-keys list --application paperdesk --output json
-aimount webhook-secrets list --application paperdesk --output json
-aimount runtime-keys revoke 0000000000000001 --application paperdesk
-aimount webhook-secrets revoke --name webhook --application paperdesk
+aimount runtime-keys list --app paperdesk --output json
+aimount webhook-secrets list --app paperdesk --output json
+aimount runtime-keys revoke 0000000000000001 --app paperdesk
+aimount webhook-secrets revoke --name webhook --app paperdesk
 ```
 
 Each command resolves the explicit slug or alias in the selected Project.
-Automation can pass `--expect-application-id` to reject a changed binding. Both
-create commands require `--name`. A name is unique within its Application and
+Automation can pass `--expect-app-id` to reject a changed binding. Both
+create commands require `--name`. A name is unique within its App and
 credential kind until explicitly revoked; an expired runtime key still holds its
 name. Create writes the exact one-time value, with no newline, to a new `0600`
 file in an existing user-owned directory that is not group/other writable. It
 never overwrites a file or prints the value. JSON create/revoke results expose
-`.result.id` and `.result.application_id`; list exposes `.result.items` and
-`.result.application_id`. Revoke accepts either an exact ID or `--name`, never
-both. Revoke by name requires exactly one unrevoked match in the Application.
+`.result.id` and `.result.app_id`; list exposes `.result.items` and
+`.result.app_id`. Revoke accepts either an exact ID or `--name`, never
+both. Revoke by name requires exactly one unrevoked match in the App.
 
 `credential_create_unknown` means issuance could not be confirmed. You can list
-metadata or explicitly retry with the **same name** in the **same Application**;
+metadata or explicitly retry with the **same name** in the **same App**;
 a live name reservation returns `credential_name_conflict` (HTTP 409) with the
 existing ID in `.error.details.credential_id`. That conflict does not prove which
 attempt created the credential, and it does not recover the one-time value.
 `credential_file_unconfirmed` means issuance was confirmed but file delivery was
-not; the credential ID and Application ID appear in text and in JSON
-`.error.details.id` and `.error.details.application_id`. Do not trust an
+not; the credential ID and App ID appear in text and in JSON
+`.error.details.id` and `.error.details.app_id`. Do not trust an
 unconfirmed destination without reconciliation. A killed process may leave a
 private `.aimount-credential-*` temporary file; it does not block retries. Treat
 it as secret material and remove it after reconciliation. Explicitly revoke an
@@ -187,29 +187,29 @@ tools/*/tool.yaml
 tools/*/contracts/*.yaml
 agents/*/agent.yaml
 agents/*/instruction.md
-applications/*.yaml
+apps/*.yaml
 ```
 
-Model, Tool, Agent and Application YAML envelopes contain `version: 1`, lowercase
+Model, Tool, Agent and App YAML envelopes contain `version: 1`, lowercase
 `kind`, `slug`, optional `archived`, and `spec`. The slug identifies the resource
 in URL or YAML references; `spec.name` is its human-readable name. Agents have an
 optional `description`, and refer to Tools by slug or `{slug, contract}`.
 Nested `tool_contract` envelopes still use `name`, which Tool `current_contract`
-selects. Model Node `name` and `display_name` are unchanged. Models and Plans
-belong to Applications. Agent `spec.models`, `agents/*/policies/` directories and
-Application `agents` reference arrays from the previous format fail with a
-diagnostic; nothing is converted, so move them into `applications/*.yaml` by hand.
+selects. Model Connections use `slug` and `name`. Models and Plans
+belong to Apps. Agent `spec.models`, `agents/*/policies/` directories and
+App `agents` reference arrays from the previous format fail with a
+diagnostic; nothing is converted, so move them into `apps/*.yaml` by hand.
 
-Applications use `kind: application`, a `slug`, and a `spec` with `name`,
+Apps use `kind: app`, a `slug`, and a `spec` with `name`,
 `models` and `agents` dictionaries, optional `default_model`,
-and optional `plans` with `default_plan`. Dictionary keys are Application-local
+and optional `plans` with `default_plan`. Dictionary keys are App-local
 (`^[a-z][a-z0-9_]{0,62}$`, at most 100 each, no rename or aliases); values refer
 to Project Models, Agents, Storages and Tools by slug. One Project Agent
 may appear under several local keys with different settings.
 
 ```yaml
 version: 1
-kind: application
+kind: app
 slug: paperdesk
 spec:
   name: Paperdesk Assistant
@@ -227,7 +227,7 @@ spec:
       storages:
         - document_templates
     main:
-      agent: main_assistant      # omitted models inherit every Application Model
+      agent: main_assistant      # omitted models inherit every App Model
       storages:
         - product_documentation
       memory: read_write         # none (default), read or read_write
@@ -259,7 +259,7 @@ spec:
 ```
 
 Local validation checks structure, key grammar, unique sets, bounds, that every
-local key reference names a key of the same Application, and effective defaults.
+local key reference names a key of the same App, and effective defaults.
 A local Agent default is its explicit `default_model` (inside its `models`), else
 `spec.default_model` when in its set, else its sole Model. A Plan `models.allowed`
 narrows that set; a Plan `default_model` must be in the local Agent's Models and,
@@ -272,20 +272,20 @@ references, lifecycle and Plan
 Tool membership in the complete resulting graph. Plans have no `archived` field and
 the file carries no Users, assignments, Memory records or runtime data. Pull sorts
 dictionaries and sets, and keeps omitted local Agent `models`/`default_model`
-omitted, since only omission inherits later Application Models. Only fixed-depth `.yaml` files
-participate; `.yml` and deeper examples remain unmanaged. An empty Application
+omitted, since only omission inherits later App Models. Only fixed-depth `.yaml` files
+participate; `.yml` and deeper examples remain unmanaged. An empty App
 uses `models: {}` and `agents: {}`.
 
 Optional `tool_endpoint` receives every `server_webhook` Tool call of the
-Application's local Agents; the receiver routes by `tool.id` or `tool.name`. Use
+App's local Agents; the receiver routes by `tool.id` or `tool.invocation_name`. Use
 exactly one of `url: https://...` (no credentials, query or fragment) or
 `from_env: VARIABLE`. A present variable sends its URL. A missing one keeps the
-saved URL only when the resolved Application (primary slug or alias) already has
+saved URL only when the resolved App (primary slug or alias) already has
 an env-backed address; a new or literal endpoint needs the variable. If either side
 is env-backed, Plan keeps both sources and flags an effective address change in
 text and JSON without showing either address. Pull never writes an env-backed
-URL: it keeps a matching local `from_env`, otherwise it writes `AIMOUNT_APPLICATION_<length>_<NAME>_13_TOOL_ENDPOINT_URL`
-(for `paperdesk`: `AIMOUNT_APPLICATION_9_PAPERDESK_13_TOOL_ENDPOINT_URL`).
+URL: it keeps a matching local `from_env`, otherwise it writes `AIMOUNT_APP_<length>_<NAME>_13_TOOL_ENDPOINT_URL`
+(for `paperdesk`: `AIMOUNT_APP_9_PAPERDESK_13_TOOL_ENDPOINT_URL`).
 Signing secrets are managed in the App and never appear in files, plans or pull
 output; the CLI has no secret commands.
 
@@ -295,7 +295,7 @@ positions, plus the effective Model set of local Agents that inherit
 removing a key or Plan keeps Sessions, history and accounting, while tokens and
 queued inputs bound to a removed Plan are refused.
 
-Model Nodes with `provider: openai_compatible` and `api: chat_completions` may set
+Model Connections with `provider: openai_compatible` and `api: chat_completions` may set
 `thinking: disabled` or `output_token_parameter: max_tokens`, independently.
 Other providers/APIs reject both fields. Omission keeps the provider's thinking
 default and uses `max_completion_tokens` for compatible Chat Completions. Pull
@@ -314,18 +314,18 @@ resources are authoritative: omitted saved parents need explicit irreversible
 `--prune`, independent of approval. Renames remain Console/API operations;
 existing aliases are resolved through fresh server bindings. Editing a `slug` in
 YAML does not rename a resource. Pull writes current primary slugs.
-Application omission requires `--prune` and authorizes erasure of its Users,
+App omission requires `--prune` and authorizes erasure of its Users,
 conversations, files and configuration. Agent prune erases only its configuration,
-preserving ordinary Application history. Removing a local Agent key needs no
+preserving ordinary App history. Removing a local Agent key needs no
 prune; it does not erase conversations. Physical cleanup remains asynchronous.
 
-Stack requests and export require an explicit `applications` array, even when
-empty, alongside `models`, `tools` and `agents`. Applications also participate in
+Stack requests and export require an explicit `apps` array, even when
+empty, alongside `models`, `tools` and `agents`. Apps also participate in
 the complete identity bindings and resource ETag read-set; runtime keys, Users
 and Sessions never enter Stack configuration. Storages are referenced by slug,
 not managed or pruned by Stack. Reviewed bindings preserve the stable `sto_` ID,
 even for unused Storages; replacing a Storage under its slug requires a new plan.
-Active Applications can only reference active Storages. Changing a referenced
+Active Apps can only reference active Storages. Changing a referenced
 Storage's lifecycle after review requires a new plan. Use matching API and CLI
 versions so Apply can send the full reviewed read-set.
 Older incomplete Stack graphs are
@@ -406,7 +406,7 @@ existing resource or binding (`stack_not_empty`, exit 2), and an empty plan is
 not a successful provisioning. It cannot be combined with `--prune`. Apply
 still sends the reviewed read set, so a concurrent Stack change can invalidate
 it. In interactive text mode the plan and prompt go to stderr. A successful
-Application creation appears on stdout as `  CREATE application <id>`; stdout
+App creation appears on stdout as `  CREATE app <id>`; stdout
 can be captured without hiding the review.
 
 Apply retains one route/body/read-set/server-Date-derived `s1` key in process

@@ -17,11 +17,11 @@ import (
 
 type object = map[string]any
 type graph struct {
-	Version      int      `json:"version"`
-	Models       []object `json:"models"`
-	Tools        []object `json:"tools"`
-	Agents       []object `json:"agents"`
-	Applications []object `json:"applications"`
+	Version int      `json:"version"`
+	Models  []object `json:"models"`
+	Tools   []object `json:"tools"`
+	Agents  []object `json:"agents"`
+	Apps    []object `json:"apps"`
 }
 
 func emptyGraph() graph { return graph{1, []object{}, []object{}, []object{}, []object{}} }
@@ -31,8 +31,8 @@ func (g graph) group(kind string) []object {
 		return g.Models
 	case "tool":
 		return g.Tools
-	case "application":
-		return g.Applications
+	case "app":
+		return g.Apps
 	default:
 		return g.Agents
 	}

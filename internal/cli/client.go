@@ -26,7 +26,7 @@ type Options struct {
 	Root, API, Project, Organization, Output   string
 	NonInteractive, Prune, Force, Approve, Yes bool
 	Recover, RequireEmpty                      bool
-	Application, ExpectedApplicationID         string
+	App, ExpectedAppID                         string
 	SecretFile, CredentialName                 string
 }
 
@@ -205,7 +205,7 @@ func validStackFieldPath(path string) bool {
 		name, index, indexed := strings.Cut(part, "[")
 		if indexed {
 			switch name {
-			case "models", "tools", "agents", "applications", "nodes", "contracts", "credential_changes", "input_modalities", "output_modalities", "resources", "bindings", "credentials":
+			case "models", "tools", "agents", "apps", "connections", "contracts", "credential_changes", "input_modalities", "output_modalities", "resources", "bindings", "credentials":
 				if !fieldIndex.MatchString(index) {
 					return false
 				}
@@ -214,9 +214,9 @@ func validStackFieldPath(path string) bool {
 			}
 		}
 		switch name {
-		case "graph", "read_set", "version", "models", "tools", "agents", "applications", "slug", "archived", "spec",
+		case "graph", "read_set", "version", "models", "tools", "agents", "apps", "slug", "archived", "spec",
 			"name", "description", "instruction", "enabled", "current_contract", "contracts", "type", "input_schema", "output_schema", "webhook", "invocation_name", "timeout_seconds", "contract",
-			"nodes", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities",
+			"connections", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities",
 			"default_model", "default_plan", "plans", "tool_endpoint", "url", "url_source",
 			"credential_changes", "credentials", "mode", "target", "action", "value",
 			"resources", "bindings", "kind", "id", "etag", "membership_incarnation", "membership_version", "membership_access_epoch", "project_lifecycle_epoch", "storage_dependency_digest":
@@ -390,7 +390,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		out := []any{}
 		for _, v := range rs {
 			r := obj(v)
-			if r == nil || !slices.Contains([]string{"model", "tool", "agent", "application"}, str(r["kind"])) {
+			if r == nil || !slices.Contains([]string{"model", "tool", "agent", "app"}, str(r["kind"])) {
 				return bad(s, "invalid_response")
 			}
 			for _, k := range []string{"id", "etag", "operation"} {
@@ -429,10 +429,10 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				}
 			}
 		}
-		if v, present := a[applicationCredentialsScope]; present && v != true {
+		if v, present := a[appCredentialsScope]; present && v != true {
 			return bad(s, "invalid_response")
 		}
-		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", applicationCredentialsScope)}, nil
+		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", appCredentialsScope)}, nil
 	}
 	if method == "GET" && strings.HasSuffix(path, "/stack/bindings") {
 		bindings := projectBindings(m["bindings"], false)
@@ -453,13 +453,13 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		out := []any{}
 		for _, v := range changes {
 			r := obj(v)
-			if r == nil || !slices.Contains([]string{"model", "tool", "agent", "application"}, str(r["kind"])) || !nameRE.MatchString(str(r["slug"])) || str(r["operation"]) == "" {
+			if r == nil || !slices.Contains([]string{"model", "tool", "agent", "app"}, str(r["kind"])) || !nameRE.MatchString(str(r["slug"])) || str(r["operation"]) == "" {
 				return bad(s, "invalid_response")
 			}
 			projected := fields(r, "kind", "slug", "id", "operation", "archived", "runtime_cascade")
 			if v, present := r["env_endpoint_changed"]; present {
 				changed, ok := v.(bool)
-				if !ok || (changed && (r["kind"] != "application" || (r["operation"] != "UPDATE" && r["operation"] != "CREATE"))) {
+				if !ok || (changed && (r["kind"] != "app" || (r["operation"] != "UPDATE" && r["operation"] != "CREATE"))) {
 					return bad(s, "invalid_response")
 				}
 				projected["env_endpoint_changed"] = changed
@@ -560,7 +560,7 @@ func (c *Client) stack(ctx context.Context, projectID string) (graph, error) {
 	if !numberIs(m["version"], 1) {
 		return g, &APIError{Status: 200, Code: "invalid_response"}
 	}
-	for _, kind := range []string{"model", "tool", "agent", "application"} {
+	for _, kind := range []string{"model", "tool", "agent", "app"} {
 		a, ok := m[kind+"s"].([]any)
 		if !ok {
 			return g, &APIError{Status: 200, Code: "invalid_response"}
@@ -572,7 +572,7 @@ func (c *Client) stack(ctx context.Context, projectID string) (graph, error) {
 			if r == nil || !nameRE.MatchString(str(r["slug"])) || obj(r["spec"]) == nil {
 				return g, &APIError{Status: 200, Code: "invalid_response"}
 			}
-			if kind == "application" && seen[str(r["slug"])] {
+			if kind == "app" && seen[str(r["slug"])] {
 				return g, &APIError{Status: 200, Code: "invalid_response"}
 			}
 			seen[str(r["slug"])] = true
@@ -596,14 +596,14 @@ func (c *Client) stack(ctx context.Context, projectID string) (graph, error) {
 			g.Tools = out
 		case "agent":
 			g.Agents = out
-		case "application":
-			g.Applications = out
+		case "app":
+			g.Apps = out
 		}
 	}
 	return g, nil
 }
 
-// Validate Application identities and uniqueness for discovery without tightening pull's legacy locator reads.
+// Validate App identities and uniqueness for discovery without tightening pull's legacy locator reads.
 func (c *Client) discoveryBindings(ctx context.Context, path string) ([]object, error) {
 	m, err := c.request(ctx, "GET", path, "", "")
 	if err != nil {
@@ -614,7 +614,7 @@ func (c *Client) discoveryBindings(ctx context.Context, path string) ([]object, 
 	for _, b := range bindings {
 		kind, slug := str(b["kind"]), str(b["slug"])
 		key := [2]string{kind, slug}
-		if seen[key] || kind == "application" && !idValid(str(b["id"]), "app") {
+		if seen[key] || kind == "app" && !idValid(str(b["id"]), "app") {
 			return nil, &APIError{Status: 200, Code: "invalid_response"}
 		}
 		seen[key] = true
@@ -622,7 +622,7 @@ func (c *Client) discoveryBindings(ctx context.Context, path string) ([]object, 
 	return bindings, nil
 }
 
-var stackResourcePrefixes = map[string]string{"model": "mdl", "tool": "tol", "agent": "agt", "application": "app"}
+var stackResourcePrefixes = map[string]string{"model": "mdl", "tool": "tol", "agent": "agt", "app": "app"}
 
 func projectBindings(value any, readSet bool) []any {
 	bindings, ok := value.([]any)

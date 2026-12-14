@@ -94,7 +94,7 @@ func differences(before, after any, path string) []string {
 }
 func semantic(plan object) string {
 	ordered := objects(plan["changes"])
-	rank := map[string]int{"model": 0, "tool": 1, "agent": 2, "application": 3}
+	rank := map[string]int{"model": 0, "tool": 1, "agent": 2, "app": 3}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		a, b := ordered[i], ordered[j]
 		if rank[str(a["kind"])] != rank[str(b["kind"])] {
@@ -106,7 +106,7 @@ func semantic(plan object) string {
 		return str(a["operation"]) < str(b["operation"])
 	})
 	lines := []string{}
-	for _, group := range []struct{ kind, field, label string }{{"model", "nodes", "Node"}, {"tool", "contracts", "Tool Contract"}, {"agent", "", ""}, {"application", "", ""}} {
+	for _, group := range []struct{ kind, field, label string }{{"model", "connections", "Connection"}, {"tool", "contracts", "Tool Contract"}, {"agent", "", ""}, {"app", "", ""}} {
 		changes := []object{}
 		for _, c := range ordered {
 			if c["kind"] == group.kind && c["operation"] != "ROTATE" {
@@ -117,8 +117,8 @@ func semantic(plan object) string {
 			line := literal(c["operation"]) + " " + literal(c["kind"]) + " " + literal(c["slug"])
 			if c["operation"] == "DELETE" {
 				switch c["kind"] {
-				case "application":
-					line += " — IRREVERSIBLE Application-owned Users/conversations/Files/configuration erasure intent (physical cleanup asynchronous; shared Agents/Models/Tools preserved)"
+				case "app":
+					line += " — IRREVERSIBLE App-owned Users/conversations/Files/configuration erasure intent (physical cleanup asynchronous; shared Agents/Models/Tools preserved)"
 				case "agent":
 					line += " — IRREVERSIBLE Agent-owned configuration erasure intent (physical cleanup asynchronous; ordinary conversation history preserved)"
 				}
@@ -150,7 +150,7 @@ func semantic(plan object) string {
 				for _, line := range changed {
 					lines = append(lines, "  "+line)
 				}
-				if len(changed) == 0 || c["kind"] != "application" || c["operation"] != "UPDATE" {
+				if len(changed) == 0 || c["kind"] != "app" || c["operation"] != "UPDATE" {
 					continue
 				}
 				switch k {
@@ -165,9 +165,13 @@ func semantic(plan object) string {
 					}
 				}
 			}
-			if c["kind"] == "application" && c["operation"] == "UPDATE" {
+			if c["kind"] == "app" && c["operation"] == "UPDATE" {
 				lines = append(lines, inheritedModels(before, after)...)
 			}
+		}
+		field := "name"
+		if group.kind == "model" {
+			field = "slug"
 		}
 		type member struct {
 			c    object
@@ -177,7 +181,7 @@ func semantic(plan object) string {
 		for _, c := range changes {
 			seen := map[string]bool{}
 			for _, v := range append(objects(obj(c["before"])[group.field]), objects(obj(c["after"])[group.field])...) {
-				seen[str(v["name"])] = true
+				seen[str(v[field])] = true
 			}
 			for n := range seen {
 				members = append(members, member{c, n})
@@ -196,12 +200,12 @@ func semantic(plan object) string {
 		for _, m := range members {
 			var left, right any
 			for _, v := range objects(obj(m.c["before"])[group.field]) {
-				if v["name"] == m.name {
+				if v[field] == m.name {
 					left = v
 				}
 			}
 			for _, v := range objects(obj(m.c["after"])[group.field]) {
-				if v["name"] == m.name {
+				if v[field] == m.name {
 					right = v
 				}
 			}

@@ -123,7 +123,7 @@ func TestPullDetectsManagedContentModeAndDiscoveryChanges(t *testing.T) {
 				case "mode":
 					os.Chmod(filepath.Join(root, "models/old.yaml"), 0640)
 				case "added":
-					writeFiles(t, root, map[string]string{"applications/added.yaml": "user file"})
+					writeFiles(t, root, map[string]string{"apps/added.yaml": "user file"})
 				case "removed":
 					os.Remove(filepath.Join(root, "models/old.yaml"))
 				}

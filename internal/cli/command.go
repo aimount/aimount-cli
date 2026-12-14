@@ -34,7 +34,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	var output bytes.Buffer
 	root := &cobra.Command{
 		Use: "aimount", Short: "Manage Aimount App resources as a declarative Stack",
-		Long:          "Manage Models, Tools, Agents and Applications in an existing Project.\nUse pull to export configuration, plan to review changes, and apply to save them.",
+		Long:          "Manage Models, Tools, Agents and Apps in an existing Project.\nUse pull to export configuration, plan to review changes, and apply to save them.",
 		Example:       "  aimount auth login\n  aimount link --project prj_0000000000000001 --root ./stack\n  aimount pull --root ./stack\n  aimount plan --root ./stack",
 		SilenceErrors: true, SilenceUsage: true,
 		SuggestionsMinimumDistance: 2,
@@ -117,17 +117,17 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	root.Args = noArgs
 	root.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	auth := group("auth", "Sign in and manage local App authorization")
-	leaf(auth, "login", "Sign in through your browser and approve Application credential management", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
+	leaf(auth, "login", "Sign in through your browser and approve App credential management", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
 	for _, name := range []string{"runtime-keys", "webhook-secrets"} {
-		credentials := group(name, "Manage Application "+strings.ReplaceAll(name, "-", " "))
+		credentials := group(name, "Manage App "+strings.ReplaceAll(name, "-", " "))
 		for _, action := range []string{"create", "list", "revoke"} {
-			cmd := leaf(credentials, action, action+" Application "+strings.ReplaceAll(name, "-", " "), "")
+			cmd := leaf(credentials, action, action+" App "+strings.ReplaceAll(name, "-", " "), "")
 			for _, f := range []struct {
 				name, usage string
 				target      *string
 			}{
-				{"application", "Application slug or alias in the target Project (required)", &o.Application},
-				{"expect-application-id", "Refuse if the slug resolves to a different Application ID", &o.ExpectedApplicationID},
+				{"app", "App slug or alias in the target Project (required)", &o.App},
+				{"expect-app-id", "Refuse if the slug resolves to a different App ID", &o.ExpectedAppID},
 				{"secret-file", "New file to receive the one-time secret (required)", &o.SecretFile},
 				{"name", "Credential name (required for create; alternative to the ID for revoke)", &o.CredentialName},
 			} {
@@ -151,11 +151,11 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 				} else if err := noArgs(cmd, args); err != nil {
 					return err
 				}
-				if !nameRE.MatchString(o.Application) {
-					return commandError("command_invalid", "Provide a valid --application slug", 1)
+				if !nameRE.MatchString(o.App) {
+					return commandError("command_invalid", "Provide a valid --app slug", 1)
 				}
-				if o.ExpectedApplicationID != "" && !idValid(o.ExpectedApplicationID, "app") {
-					return commandError("command_invalid", "Provide a valid --expect-application-id", 1)
+				if o.ExpectedAppID != "" && !idValid(o.ExpectedAppID, "app") {
+					return commandError("command_invalid", "Provide a valid --expect-app-id", 1)
 				}
 				if action == "create" && o.SecretFile == "" {
 					return commandError("command_invalid", "Provide --secret-file", 1)
@@ -177,11 +177,11 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	leaf(root, "unlink", "Remove the local Project binding", "")
 	leaf(root, "status", "Show API, account and Project context", "")
 	resolve := group("resolve", "Resolve a saved Stack slug to its resource ID")
-	application := leaf(resolve, "application", "Resolve an Application's primary slug or alias", "  aimount resolve application paperdesk")
-	application.Use = "application <slug>"
-	application.Args = func(_ *cobra.Command, args []string) error {
+	app := leaf(resolve, "app", "Resolve an App's primary slug or alias", "  aimount resolve app paperdesk")
+	app.Use = "app <slug>"
+	app.Args = func(_ *cobra.Command, args []string) error {
 		if len(args) != 1 || !nameRE.MatchString(args[0]) {
-			return commandError("command_invalid", "Provide one valid Application slug. Run 'aimount resolve application --help' for usage.", 1)
+			return commandError("command_invalid", "Provide one valid App slug. Run 'aimount resolve app --help' for usage.", 1)
 		}
 		return nil
 	}

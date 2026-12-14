@@ -40,8 +40,8 @@ func TestOfflineCommandHelp(t *testing.T) {
 		{[]string{"help", "auth"}, "login"},
 		{[]string{"apply", "--help"}, "--auto-approve"},
 		{[]string{"completion", "--help"}, "zsh"},
-		{[]string{"resolve"}, "application"},
-		{[]string{"resolve", "application", "--help"}, "application <slug>"},
+		{[]string{"resolve"}, "app"},
+		{[]string{"resolve", "app", "--help"}, "app <slug>"},
 		{[]string{"status", "--help"}, "aimount status"},
 		{[]string{"apply", "--help"}, "--require-empty"},
 	} {
@@ -65,7 +65,7 @@ func TestHelpAndParseErrorsUseOneJSONEnvelope(t *testing.T) {
 		{[]string{"plan", "--unsupported", "--output", "json"}, false},
 		{[]string{"--https://synthetic-private@example.test", "--output=json"}, false},
 		{[]string{"auth", "synthetic-private", "--output", "json"}, false},
-		{[]string{"resolve", "application", "synthetic-private", "--output", "json"}, false},
+		{[]string{"resolve", "app", "synthetic-private", "--output", "json"}, false},
 	} {
 		var out, stderr bytes.Buffer
 		exit := Main(context.Background(), tc.args, nil, os.Stdin, &out, &stderr)
@@ -101,8 +101,8 @@ func TestCobraFlagCompatibility(t *testing.T) {
 		{"apply", "--require-empty", "--prune"},
 		{"apply", "--stack"},
 		{"status", "--stack"},
-		{"resolve", "application"},
-		{"resolve", "application", "first", "second"},
+		{"resolve", "app"},
+		{"resolve", "app", "first", "second"},
 	} {
 		if _, err := parseOptions(args, nil, false); err == nil {
 			t.Errorf("accepted %v", args)
@@ -123,7 +123,7 @@ func TestCredentialNameArguments(t *testing.T) {
 			{"revoke", "0000000000000001", "--name", "one"},
 			{"revoke", "0000000000000001", "--name="},
 		} {
-			if _, err := parseOptions(append(append([]string{group}, args...), "--application", "paperdesk"), nil, false); err == nil {
+			if _, err := parseOptions(append(append([]string{group}, args...), "--app", "paperdesk"), nil, false); err == nil {
 				t.Errorf("%s accepted %v", group, args)
 			}
 		}
@@ -211,13 +211,13 @@ func TestCompletionProtocolKeepsDirectiveLast(t *testing.T) {
 	}
 }
 
-func TestResolveApplicationOutput(t *testing.T) {
+func TestResolveAppOutput(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	const projectID = "prj_0123456789ABCDEF"
 	const appID = "app_0123456789ABCDEF"
 	const otherID = "app_0000000000000001"
-	const goodBindings = `{"version":1,"bindings":[{"kind":"model","slug":"product","id":"mdl_0123456789ABCDEF"},{"kind":"application","slug":"other","id":"` + otherID + `"},{"kind":"application","slug":"product","id":"` + appID + `"},{"kind":"application","slug":"old_product","id":"` + appID + `","future":true}]}`
+	const goodBindings = `{"version":1,"bindings":[{"kind":"model","slug":"product","id":"mdl_0123456789ABCDEF"},{"kind":"app","slug":"other","id":"` + otherID + `"},{"kind":"app","slug":"product","id":"` + appID + `"},{"kind":"app","slug":"old_product","id":"` + appID + `","future":true}]}`
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{".aimount/project.json": `{"project_id":"` + projectID + `"}`})
 	for _, tc := range []struct {
@@ -227,12 +227,12 @@ func TestResolveApplicationOutput(t *testing.T) {
 	}{
 		{name: "primary text via linked project", slug: "product", body: goodBindings, wantID: appID, text: true, linked: true},
 		{name: "alias JSON via explicit project", slug: "old_product", body: goodBindings, wantID: appID},
-		{name: "second Application resolves independently", slug: "other", body: goodBindings, wantID: otherID},
-		{name: "no prefix match", slug: "prod", body: goodBindings, wantError: "application_not_found"},
-		{name: "empty bindings", slug: "product", body: `{"version":1,"bindings":[]}`, wantError: "application_not_found"},
-		{name: "duplicate binding even with same ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"application","slug":"product","id":"` + appID + `"},{"kind":"application","slug":"product","id":"` + appID + `"}]}`, wantError: "invalid_response"},
-		{name: "opaque Application ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"application","slug":"product","id":"opaque"}]}`, wantError: "invalid_response"},
-		{name: "wrong Application ID prefix", slug: "product", body: strings.ReplaceAll(goodBindings, appID, "prj_0123456789ABCDEF"), wantError: "invalid_response"},
+		{name: "second App resolves independently", slug: "other", body: goodBindings, wantID: otherID},
+		{name: "no prefix match", slug: "prod", body: goodBindings, wantError: "app_not_found"},
+		{name: "empty bindings", slug: "product", body: `{"version":1,"bindings":[]}`, wantError: "app_not_found"},
+		{name: "duplicate binding even with same ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"` + appID + `"},{"kind":"app","slug":"product","id":"` + appID + `"}]}`, wantError: "invalid_response"},
+		{name: "opaque App ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"opaque"}]}`, wantError: "invalid_response"},
+		{name: "wrong App ID prefix", slug: "product", body: strings.ReplaceAll(goodBindings, appID, "prj_0123456789ABCDEF"), wantError: "invalid_response"},
 		{name: "malformed bindings", slug: "product", body: `{"version":1,"bindings":null}`, wantError: "invalid_response"},
 		{name: "API not found", slug: "product", body: `{"error":{"code":"not_found"}}`, status: 404, wantError: "not_found"},
 		{name: "API permission failure", slug: "product", body: `{"error":{"code":"permission_denied"}}`, status: 403, wantError: "permission_denied"},
@@ -259,7 +259,7 @@ func TestResolveApplicationOutput(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			args := []string{"resolve", "application", "--root", root, tc.slug, "--api-url", server.URL}
+			args := []string{"resolve", "app", "--root", root, tc.slug, "--api-url", server.URL}
 			if !tc.linked {
 				args = append(args, "--project", projectID)
 			}
@@ -278,11 +278,11 @@ func TestResolveApplicationOutput(t *testing.T) {
 				return
 			}
 			var envelope object
-			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || envelope["version"] != float64(1) || envelope["command"] != "resolve application" {
+			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || envelope["version"] != float64(1) || envelope["command"] != "resolve app" {
 				t.Fatalf("unexpected envelope %q: %v", &out, err)
 			}
 			if tc.wantError == "" {
-				if exit != 0 || envelope["ok"] != true || obj(envelope["result"])["application_id"] != tc.wantID {
+				if exit != 0 || envelope["ok"] != true || obj(envelope["result"])["app_id"] != tc.wantID {
 					t.Fatalf("exit=%d stdout=%q", exit, &out)
 				}
 			} else if exit != 1 || envelope["ok"] != false || obj(envelope["error"])["code"] != tc.wantError {
@@ -358,7 +358,7 @@ func TestHumanOutputFromCommands(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{[]string{"auth", "login"}, []string{"Application credentials: false", "AIMOUNT_TOKEN"}},
+		{[]string{"auth", "login"}, []string{"App credentials: false", "AIMOUNT_TOKEN"}},
 		{[]string{"auth", "status"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_TOKEN"}},
 		{[]string{"switch", "--organization", "org_0123456789ABCDEF"}, []string{"Organization", "Demo"}},
 		{[]string{"projects", "list"}, []string{"ID", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},

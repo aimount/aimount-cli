@@ -96,7 +96,7 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (string, err
 	h := boundedHTTP()
 	defer h.CloseIdleConnections()
 	request := deviceForm(h, api)
-	form := map[string]string{"client_id": "aimount-app-cli", "scope": applicationCredentialsScope}
+	form := map[string]string{"client_id": "aimount-app-cli", "scope": appCredentialsScope}
 	status, device, e := request(ctx, "/v0/oauth/device/authorization", form, 15*time.Second)
 	if ctx.Err() != nil {
 		return "", commandError("cancelled", "Device login cancelled before authorization; no local publication", 3)
@@ -113,7 +113,7 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (string, err
 	if e != nil {
 		return "", e
 	}
-	fmt.Fprintln(errOut, "Review access in your browser, including creating and revoking Application API keys and webhook signing secrets.")
+	fmt.Fprintln(errOut, "Review access in your browser, including creating and revoking App API keys and webhook signing secrets.")
 	fmt.Fprintf(errOut, "Open %s\nEnter %s\nOr open %s\n", ordinary, str(device["user_code"]), complete)
 	opener := "xdg-open"
 	if runtime.GOOS == "darwin" {
@@ -200,8 +200,8 @@ func exchange(ctx context.Context, device object, clock deviceClock) (string, er
 			if v["token_type"] != "Bearer" || !expiresOK || !regexp.MustCompile(`^aim_pat_[0-9A-HJKMNP-TV-Z]{16}_[A-Za-z0-9_-]{43}$`).MatchString(str(v["access_token"])) {
 				return "", errors.New("Device token response invalid; no replacement login was started")
 			}
-			if v["scope"] != applicationCredentialsScope {
-				return "", errors.New("Device response did not grant Application credential consent; no local publication")
+			if v["scope"] != appCredentialsScope {
+				return "", errors.New("Device response did not grant App credential consent; no local publication")
 			}
 			return str(v["access_token"]), nil
 		}

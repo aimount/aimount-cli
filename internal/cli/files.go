@@ -306,11 +306,11 @@ func resolve(explicit, inherited string, set []string) (string, bool) {
 	return "", false
 }
 
-// applicationSpec strictly parses authored Application configuration into the
+// appSpec strictly parses authored App configuration into the
 // Stack shape with name-only references. Local key membership and effective
 // defaults are checked as in the API domain; Project resource existence,
 // lifecycle and Plan Tool membership stay with the API planner.
-func applicationSpec(v any, path string) object {
+func appSpec(v any, path string) object {
 	at := func(v any, allowed, required, field string) object {
 		if caught(func() { strictObject(v, strings.Fields(allowed), strings.Fields(required), path) }) != nil {
 			fail(path, field+": invalid or unknown fields")
@@ -383,7 +383,7 @@ func applicationSpec(v any, path string) object {
 		return n
 	}
 	if _, ok := obj(v)["agents"].([]any); ok {
-		fail(path, "spec.agents: Application Agent reference arrays are unsupported; declare a mapping of local Agent keys")
+		fail(path, "spec.agents: App Agent reference arrays are unsupported; declare a mapping of local Agent keys")
 	}
 	s := at(v, "name models default_model agents default_plan plans tool_endpoint", "name models agents", "spec")
 	display(s, "name", path)
@@ -401,7 +401,7 @@ func applicationSpec(v any, path string) object {
 		explicit = member(v, "spec.default_model", modelKeys)
 		out["default_model"] = explicit
 	}
-	applicationDefault, valid := resolve(explicit, "", modelKeys)
+	appDefault, valid := resolve(explicit, "", modelKeys)
 	if !valid && len(modelKeys) >= 2 {
 		fail(path, "spec.default_model: required with two or more Models")
 	}
@@ -421,14 +421,14 @@ func applicationSpec(v any, path string) object {
 			local["models"] = wired(ceilings[k])
 		}
 		if len(ceilings[k]) == 0 {
-			fail(path, f+": requires at least one Application Model")
+			fail(path, f+": requires at least one App Model")
 		}
 		explicit := ""
 		if v, ok := a["default_model"]; ok {
 			explicit = member(v, f+".default_model", ceilings[k])
 			local["default_model"] = explicit
 		}
-		d, valid := resolve(explicit, applicationDefault, ceilings[k])
+		d, valid := resolve(explicit, appDefault, ceilings[k])
 		if !valid {
 			fail(path, f+".default_model: required because spec.default_model is not in this local Agent's models")
 		}
@@ -625,17 +625,17 @@ type packageFiles struct {
 type inventory struct {
 	managed       []managedFile
 	models        []string
-	applications  []string
+	apps          []string
 	tools, agents []packageFiles
 }
 
 func discover(root string) inventory {
 	var i inventory
 	var instructions []managedFile
-	for _, f := range entries(filepath.Join(root, "applications")) {
+	for _, f := range entries(filepath.Join(root, "apps")) {
 		if strings.HasSuffix(f, ".yaml") {
-			i.applications = append(i.applications, f)
-			i.managed = append(i.managed, managedFile{"applications/" + f, "application"})
+			i.apps = append(i.apps, f)
+			i.managed = append(i.managed, managedFile{"apps/" + f, "app"})
 		}
 	}
 	for _, f := range entries(filepath.Join(root, "models")) {
@@ -663,7 +663,7 @@ func discover(root string) inventory {
 			}
 			if dir == "agents" {
 				if slices.Contains(children, "policies") {
-					fail("agents/"+folder+"/policies", "Agent Policies are unsupported; remove this directory and declare Plans in applications/*.yaml", "discovery")
+					fail("agents/"+folder+"/policies", "Agent Policies are unsupported; remove this directory and declare Plans in apps/*.yaml", "discovery")
 				}
 				if slices.Contains(children, "instruction.md") {
 					instructions = append(instructions, managedFile{path: dir + "/" + folder + "/instruction.md"})
@@ -713,15 +713,15 @@ func (snapshot *pullSnapshot) inspectDefinition(root string, d managedFile, data
 	}
 	switch doc["kind"] {
 	case "model":
-		for _, n := range objects(obj(doc["spec"])["nodes"]) {
+		for _, n := range objects(obj(doc["spec"])["connections"]) {
 			loc := str(obj(obj(n["credentials"])["api_key"])["from_env"])
-			if nameRE.MatchString(str(n["name"])) && envRE.MatchString(loc) {
-				snapshot.locators["model/"+slug+"/"+str(n["name"])+"/key"] = loc
+			if nameRE.MatchString(str(n["slug"])) && envRE.MatchString(loc) {
+				snapshot.locators["model/"+slug+"/"+str(n["slug"])+"/key"] = loc
 			}
 		}
-	case "application":
+	case "app":
 		if loc := str(obj(obj(doc["spec"])["tool_endpoint"])["from_env"]); envRE.MatchString(loc) {
-			snapshot.locators["application/"+slug+"/tool_endpoint/url"] = loc
+			snapshot.locators["app/"+slug+"/tool_endpoint/url"] = loc
 		}
 	}
 	return nil
@@ -733,7 +733,7 @@ type pendingSecret struct {
 	url             object
 }
 
-var portableNodeFields = strings.Fields("name display_name enabled route_weight provider model api base_url thinking output_token_parameter credentials")
+var portableConnectionFields = strings.Fields("slug name enabled route_weight provider model api base_url thinking output_token_parameter credentials")
 var modalityFields = []string{"input_modalities", "output_modalities"}
 
 func validModalities(inputs []any, output any) bool {
@@ -750,7 +750,7 @@ func validModalities(inputs []any, output any) bool {
 }
 
 // These optional settings are only defined for compatible Chat Completions.
-func invalidNodeOption(n object) string {
+func invalidConnectionOption(n object) string {
 	compatibleChat := n["provider"] == "openai_compatible" && n["api"] == "chat_completions"
 	if v, ok := n["thinking"]; ok && (!compatibleChat || v != "disabled") {
 		return "thinking"
@@ -805,7 +805,7 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 			collect(&errs, func() {
 				path := "models/" + f
 				m := parent(parsed[path], "model", path)
-				s := strictObject(m["spec"], strings.Fields("name description limits capabilities nodes"), strings.Fields("name limits capabilities nodes"), path)
+				s := strictObject(m["spec"], strings.Fields("name description limits capabilities connections"), strings.Fields("name limits capabilities connections"), path)
 				display(s, "name", path)
 				limits := strictObject(s["limits"], strings.Fields("context_window_tokens max_output_tokens"), strings.Fields("context_window_tokens max_output_tokens"), path)
 				contextN := positive(limits["context_window_tokens"], path, maxSafe)
@@ -821,16 +821,16 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 					fail(path, "invalid capabilities")
 				}
 				names := map[string]bool{}
-				nodes := []any{}
+				connections := []any{}
 				enabled := false
-				for _, v := range collection(s["nodes"], path, 1) {
-					n := strictObject(v, portableNodeFields, strings.Fields("name display_name provider model credentials"), path)
-					technical(n["name"], path, false)
-					display(n, "display_name", path)
+				for _, v := range collection(s["connections"], path, 1) {
+					n := strictObject(v, portableConnectionFields, strings.Fields("slug name provider model credentials"), path)
+					technical(n["slug"], path, false)
+					display(n, "name", path)
 					text(n["model"], 256, path, true)
-					name := str(n["name"])
+					name := str(n["slug"])
 					if names[name] {
-						fail(path, "duplicate Node")
+						fail(path, "duplicate Connection")
 					}
 					names[name] = true
 					out := maps.Clone(n)
@@ -869,16 +869,16 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 					default:
 						fail(path, "unsupported provider")
 					}
-					if field := invalidNodeOption(n); field != "" {
-						fail(path, "invalid Node "+field)
+					if field := invalidConnectionOption(n); field != "" {
+						fail(path, "invalid Connection "+field)
 					}
-					nodes = append(nodes, out)
+					connections = append(connections, out)
 				}
 				if !enabled {
-					fail(path, "enabled Node required")
+					fail(path, "enabled Connection required")
 				}
-				sortNamed(nodes)
-				s["nodes"] = nodes
+				sortConnections(connections)
+				s["connections"] = connections
 				g.Models = append(g.Models, m)
 			})
 		}
@@ -926,7 +926,7 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 							fail(cp, "client webhook unsupported")
 						}
 					case "server_webhook":
-						// The Application tool_endpoint is the destination; a Contract has none.
+						// The App tool_endpoint is the destination; a Contract has none.
 						w := object{}
 						if v, ok := c["webhook"]; ok {
 							w = strictObject(v, strings.Fields("timeout_seconds invocation_name"), nil, cp)
@@ -969,7 +969,7 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				path := "agents/" + p.folder + "/agent.yaml"
 				a := parent(parsed[path], "agent", path)
 				if _, ok := obj(a["spec"])["models"]; ok {
-					fail(path, "spec.models is unsupported; select Models in Application local Agents")
+					fail(path, "spec.models is unsupported; select Models in App local Agents")
 				}
 				s := strictObject(a["spec"], strings.Fields("name description tools"), strings.Fields("name tools"), path)
 				display(s, "name", path)
@@ -995,25 +995,25 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				g.Agents = append(g.Agents, a)
 			})
 		}
-		for _, f := range inv.applications {
+		for _, f := range inv.apps {
 			collect(&errs, func() {
-				path := "applications/" + f
-				a := parent(parsed[path], "application", path)
-				a["spec"] = applicationSpec(a["spec"], path)
+				path := "apps/" + f
+				a := parent(parsed[path], "app", path)
+				a["spec"] = appSpec(a["spec"], path)
 				if loc, ok := obj(obj(parsed[path]["spec"])["tool_endpoint"])["from_env"]; ok {
 					pending = append(pending, pendingSecret{locator: str(loc), url: obj(obj(a["spec"])["tool_endpoint"])})
 				}
-				g.Applications = append(g.Applications, a)
+				g.Apps = append(g.Apps, a)
 			})
 		}
 		if len(errs) > 0 {
 			err = &fileErrors{errs}
 			return
 		}
-		if !pull && len(g.Models)+len(g.Tools)+len(g.Agents)+len(g.Applications) == 0 {
+		if !pull && len(g.Models)+len(g.Tools)+len(g.Agents)+len(g.Apps) == 0 {
 			fail(root, "no resource definitions", "discovery")
 		}
-		for _, group := range [][]object{g.Models, g.Tools, g.Agents, g.Applications} {
+		for _, group := range [][]object{g.Models, g.Tools, g.Agents, g.Apps} {
 			sort.Slice(group, func(i, j int) bool { return str(group[i]["slug"]) < str(group[j]["slug"]) })
 		}
 		for _, p := range pending {
@@ -1049,14 +1049,14 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 	}
 	return
 }
-func sortNamed(a []any) {
-	sort.Slice(a, func(i, j int) bool { return str(obj(a[i])["name"]) < str(obj(a[j])["name"]) })
+func sortConnections(a []any) {
+	sort.Slice(a, func(i, j int) bool { return str(obj(a[i])["slug"]) < str(obj(a[j])["slug"]) })
 }
 
 // keyed is a rendered local-key dictionary: always sorted, never field-ordered.
 type keyed map[string]any
 
-// YAML nodes retain exact schema tokens and canonical domain field order.
+// YAML values retain exact schema tokens and canonical domain field order.
 func yamlNode(v any) *yaml.Node {
 	switch x := v.(type) {
 	case keyed:
@@ -1107,9 +1107,9 @@ func orderedKeys(m object) []string {
 	case m["kind"] != nil && m["spec"] != nil:
 		order = strings.Fields("version kind slug name archived spec")
 	case m["capabilities"] != nil:
-		order = strings.Fields("name description limits capabilities nodes")
+		order = strings.Fields("name description limits capabilities connections")
 	case m["provider"] != nil:
-		order = portableNodeFields
+		order = portableConnectionFields
 	case m["context_window_tokens"] != nil:
 		order = strings.Fields("context_window_tokens max_output_tokens")
 	case m["input_modalities"] != nil:
@@ -1175,10 +1175,10 @@ func authored(kind, address string, archived any, s object) object {
 func render(g graph, locs map[string]string) (files map[string]string, err error) {
 	files = map[string]string{}
 	err = caught(func() {
-		for _, a := range g.Applications {
+		for _, a := range g.Apps {
 			slug := str(a["slug"])
 			technical(slug, "export", false)
-			files["applications/"+slug+".yaml"] = yamlString(authored("application", slug, a["archived"], authoredApplication(slug, obj(a["spec"]), locs)))
+			files["apps/"+slug+".yaml"] = yamlString(authored("app", slug, a["archived"], authoredApp(slug, obj(a["spec"]), locs)))
 		}
 		for _, m := range g.Models {
 			slug := str(m["slug"])
@@ -1187,17 +1187,17 @@ func render(g graph, locs map[string]string) (files map[string]string, err error
 			out := fields(s, "name", "description")
 			out["limits"] = fields(obj(s["limits"]), "context_window_tokens", "max_output_tokens")
 			out["capabilities"] = fields(obj(s["capabilities"]), modalityFields...)
-			nodes := []any{}
-			for _, n := range objects(s["nodes"]) {
-				v := fields(n, portableNodeFields...)
+			connections := []any{}
+			for _, n := range objects(s["connections"]) {
+				v := fields(n, portableConnectionFields...)
 				if obj(n["credentials"])["mode"] == "api_key" {
-					v["credentials"] = object{"api_key": object{"from_env": locator("model", slug, str(n["name"]), "key", locs)}}
+					v["credentials"] = object{"api_key": object{"from_env": locator("model", slug, str(n["slug"]), "key", locs)}}
 				} else {
 					v["credentials"] = object{"none": object{}}
 				}
-				nodes = append(nodes, v)
+				connections = append(connections, v)
 			}
-			out["nodes"] = nodes
+			out["connections"] = connections
 			files["models/"+slug+".yaml"] = yamlString(authored("model", slug, m["archived"], out))
 		}
 		for _, t := range g.Tools {
@@ -1240,9 +1240,9 @@ func render(g graph, locs map[string]string) (files map[string]string, err error
 	return
 }
 
-// authoredApplication renders references as scalar slugs; omitted optional fields stay omitted.
+// authoredApp renders references as scalar slugs; omitted optional fields stay omitted.
 // An env tool endpoint has no exported URL and renders its local or derived locator.
-func authoredApplication(slug string, s object, locs map[string]string) object {
+func authoredApp(slug string, s object, locs map[string]string) object {
 	slugs := func(v any) []any {
 		out := []any{}
 		for _, r := range objects(v) {
@@ -1290,7 +1290,7 @@ func authoredApplication(slug string, s object, locs map[string]string) object {
 	}
 	if e := obj(s["tool_endpoint"]); e != nil {
 		if e["url_source"] == "env" {
-			out["tool_endpoint"] = object{"from_env": locator("application", slug, "tool_endpoint", "url", locs)}
+			out["tool_endpoint"] = object{"from_env": locator("app", slug, "tool_endpoint", "url", locs)}
 		} else {
 			out["tool_endpoint"] = object{"url": e["url"]}
 		}
@@ -1298,9 +1298,9 @@ func authoredApplication(slug string, s object, locs map[string]string) object {
 	return out
 }
 
-// remoteApplication projects consumed Application fields, dropping IDs and additions.
-func remoteApplication(s object, partial, redactLiteralEndpoint bool) object {
-	bad := func() { fail("export", "invalid exported Application", "remote") }
+// remoteApp projects consumed App fields, dropping IDs and additions.
+func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
+	bad := func() { fail("export", "invalid exported App", "remote") }
 	present := func(m object, k string, required bool) bool {
 		_, ok := m[k]
 		if !ok && required {
@@ -1460,9 +1460,9 @@ func readRemoteSpec(kind string, s object, partial, redactLiteralEndpoint bool) 
 	if s == nil {
 		return nil
 	}
-	if kind == "application" {
+	if kind == "app" {
 		var out object
-		if caught(func() { out = remoteApplication(s, partial, redactLiteralEndpoint) }) != nil {
+		if caught(func() { out = remoteApp(s, partial, redactLiteralEndpoint) }) != nil {
 			return nil
 		}
 		return out
@@ -1529,8 +1529,8 @@ func readRemoteSpec(kind string, s object, partial, redactLiteralEndpoint bool) 
 			}
 			out["capabilities"] = fields(m, modalityFields...)
 		}
-		if !readArray("nodes", !partial, func(m object) object {
-			if !nameRE.MatchString(str(m["name"])) || !slices.Contains([]string{"api_key", "none"}, str(obj(m["credentials"])["mode"])) {
+		if !readArray("connections", !partial, func(m object) object {
+			if !nameRE.MatchString(str(m["slug"])) || !slices.Contains([]string{"api_key", "none"}, str(obj(m["credentials"])["mode"])) {
 				return nil
 			}
 			if v, ok := m["enabled"]; ok {
@@ -1543,17 +1543,17 @@ func readRemoteSpec(kind string, s object, partial, redactLiteralEndpoint bool) 
 					return nil
 				}
 			}
-			for _, k := range []string{"display_name", "provider", "model", "api", "base_url"} {
+			for _, k := range []string{"name", "provider", "model", "api", "base_url"} {
 				if v, ok := m[k]; ok {
 					if _, ok := v.(string); !ok {
 						return nil
 					}
 				}
 			}
-			if invalidNodeOption(m) != "" {
+			if invalidConnectionOption(m) != "" {
 				return nil
 			}
-			p := fields(m, portableNodeFields...)
+			p := fields(m, portableConnectionFields...)
 			p["credentials"] = fields(obj(m["credentials"]), "mode")
 			return p
 		}) {

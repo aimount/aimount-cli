@@ -122,7 +122,7 @@ func validateExportGraph(desired graph) error {
 		}
 		return nil
 	}
-	for _, kind := range []string{"model", "tool", "agent", "application"} {
+	for _, kind := range []string{"model", "tool", "agent", "app"} {
 		seen := map[string]bool{}
 		for _, r := range desired.group(kind) {
 			slug := str(r["slug"])
@@ -132,16 +132,16 @@ func validateExportGraph(desired graph) error {
 			seen[slug] = true
 		}
 	}
-	for _, a := range desired.Applications {
+	for _, a := range desired.Apps {
 		s := obj(a["spec"])
 		usable := func(kind, slug string) (object, error) {
 			r := included(kind, slug)
 			label := strings.ToUpper(kind[:1]) + kind[1:] + " " + slug
 			if r == nil {
-				return nil, commandError("incomplete_graph", "Application "+str(a["slug"])+": "+label+" missing locally", 1)
+				return nil, commandError("incomplete_graph", "App "+str(a["slug"])+": "+label+" missing locally", 1)
 			}
 			if a["archived"] != true && r["archived"] == true {
-				return nil, commandError("invalid_lifecycle", "Application "+str(a["slug"])+": active Application requires active "+label, 1)
+				return nil, commandError("invalid_lifecycle", "App "+str(a["slug"])+": active App requires active "+label, 1)
 			}
 			return r, nil
 		}
@@ -163,7 +163,7 @@ func validateExportGraph(desired graph) error {
 			for _, k := range slices.Sorted(maps.Keys(rules)) {
 				for _, t := range objects(obj(obj(rules[k])["tools"])["allowed"]) {
 					if !slices.ContainsFunc(objects(obj(agents[k]["spec"])["tools"]), func(r object) bool { return r["slug"] == t["slug"] }) {
-						return commandError("incomplete_graph", "Application "+str(a["slug"])+": Plan "+p+" Tool "+str(t["slug"])+" is not a Tool of local Agent "+k, 1)
+						return commandError("incomplete_graph", "App "+str(a["slug"])+": Plan "+p+" Tool "+str(t["slug"])+" is not a Tool of local Agent "+k, 1)
 					}
 				}
 			}
@@ -333,7 +333,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	// Environment tokens and non-interactive login only verify existing authority.
-	needsConsent := !explicitToken && !o.NonInteractive && !hasApplicationCredentials(identity)
+	needsConsent := !explicitToken && !o.NonInteractive && !hasAppCredentials(identity)
 	if login && (token == "" || needsConsent) {
 		if o.NonInteractive {
 			return bad("interactive_login_required", "Run 'aimount auth login' in an interactive terminal or supply AIMOUNT_TOKEN")
@@ -355,8 +355,8 @@ func (r *runner) run(o Options) (Result, error) {
 		if r.ctx.Err() != nil {
 			return result, commandError("cancelled", "Device login cancelled; no local publication", 3)
 		}
-		if !hasApplicationCredentials(identity) {
-			return bad("application_credentials_required", "Device login did not grant Application credential consent; saved authorization was not replaced")
+		if !hasAppCredentials(identity) {
+			return bad("app_credentials_required", "Device login did not grant App credential consent; saved authorization was not replaced")
 		}
 		if previousUser != "" && previousUser != obj(identity["principal"])["user_id"] {
 			return bad("account_changed", "Device consent came from a different account; saved authorization was not replaced")
@@ -514,36 +514,36 @@ func (r *runner) run(o Options) (Result, error) {
 		return finish("status", v)
 	}
 	if o.Command == "resolve" || o.Command == "runtime-keys" || o.Command == "webhook-secrets" {
-		slug := o.Application
+		slug := o.App
 		if o.Command == "resolve" {
 			slug = o.Args[1]
-		} else if !hasApplicationCredentials(identity) {
+		} else if !hasAppCredentials(identity) {
 			if explicitToken {
-				return bad("application_credentials_required", "AIMOUNT_TOKEN cannot manage Application credentials; unset it before running 'aimount auth login' in a terminal")
+				return bad("app_credentials_required", "AIMOUNT_TOKEN cannot manage App credentials; unset it before running 'aimount auth login' in a terminal")
 			}
-			return bad("application_credentials_required", "Run 'aimount auth login' in a terminal to approve Application credential management")
+			return bad("app_credentials_required", "Run 'aimount auth login' in a terminal to approve App credential management")
 		}
 		bindings, e := client.discoveryBindings(r.ctx, path+"/bindings")
 		if e != nil {
 			return result, e
 		}
-		var application string
+		var app string
 		for _, binding := range bindings {
-			if binding["kind"] == "application" && binding["slug"] == slug {
-				application = str(binding["id"])
+			if binding["kind"] == "app" && binding["slug"] == slug {
+				app = str(binding["id"])
 				break
 			}
 		}
-		if application == "" {
-			return bad("application_not_found", "No Application has that slug or alias in the target Project")
+		if app == "" {
+			return bad("app_not_found", "No App has that slug or alias in the target Project")
 		}
 		if o.Command == "resolve" {
-			return finish("resolve application", object{"application_id": application})
+			return finish("resolve app", object{"app_id": app})
 		}
-		if o.ExpectedApplicationID != "" && o.ExpectedApplicationID != application {
-			return result, commandError("application_changed", "The Application slug no longer resolves to the expected ID", 2)
+		if o.ExpectedAppID != "" && o.ExpectedAppID != app {
+			return result, commandError("app_changed", "The App slug no longer resolves to the expected ID", 2)
 		}
-		v, e := manageApplicationCredentials(r.ctx, client, o, projectID, application)
+		v, e := manageAppCredentials(r.ctx, client, o, projectID, app)
 		if e != nil {
 			return result, e
 		}

@@ -46,7 +46,7 @@ func TestStackFailuresKeepStatusAndSafeDiagnostics(t *testing.T) {
 			good := object{"path": fieldPath, "code": fieldCode, "message": "synthetic_field_message_marker"}
 			fields := []any{good}
 			for _, bad := range []object{
-				{"path": "graph.applications[0].spec.models.synthetic_key_marker", "code": "invalid_type"},
+				{"path": "graph.apps[0].spec.models.synthetic_key_marker", "code": "invalid_type"},
 				{"path": "graph.agents[0].spec.tools[0].slug\n\x1b[31m", "code": "unknown_reference"},
 				{"path": "graph.models[999999999].slug", "code": "invalid"},
 				{"path": "graph.tools[0].spec." + strings.Repeat("name.", 30) + "name", "code": "invalid"},
@@ -148,14 +148,14 @@ func TestApplyTransportCannotReplayOnReusedConnection(t *testing.T) {
 }
 
 func TestRevokeCredentialByNameFailsClosed(t *testing.T) {
-	const runtimePath = "/v0/projects/prj_0000000000000001/applications/app_0000000000000001/runtime-credentials"
+	const runtimePath = "/v0/projects/prj_0000000000000001/apps/app_0000000000000001/runtime-credentials"
 	const app = "app_0000000000000001"
-	const item = `{"id":"0000000000000001","name":"backend","application_id":"` + app + `","created_at":"2026-11-01T00:00:00Z"}`
+	const item = `{"id":"0000000000000001","name":"backend","app_id":"` + app + `","created_at":"2026-11-01T00:00:00Z"}`
 	runtimePage := func(row string) string { return `{"items":[` + row + `],"next_cursor":null}` }
 	for _, tc := range []struct{ label, group, first, next, code string }{
 		{"revoked-only", "runtime-keys", runtimePage(strings.TrimSuffix(item, "}") + `,"revoked_at":"2026-11-02T00:00:00Z"}`), "", "credential_not_found"},
 		{"multiple-pages", "runtime-keys", strings.Replace(runtimePage(item), "null", `"next"`, 1), runtimePage(strings.Replace(item, "0000000000000001", "0000000000000002", 1)), "credential_name_ambiguous"},
-		{"wrong-application", "runtime-keys", runtimePage(strings.Replace(item, app, "app_0000000000000002", 1)), "", "invalid_response"},
+		{"wrong-app", "runtime-keys", runtimePage(strings.Replace(item, app, "app_0000000000000002", 1)), "", "invalid_response"},
 		{"bad-later-page", "runtime-keys", strings.Replace(runtimePage(item), "null", `"next"`, 1), `{}`, "invalid_response"},
 		{"duplicate-field", "runtime-keys", runtimePage(strings.TrimSuffix(item, "}") + `,"name":"different"}`), "", "invalid_response"},
 		{"webhook-no-match", "webhook-secrets", `{"items":[]}`, "", "credential_not_found"},
@@ -180,7 +180,7 @@ func TestRevokeCredentialByNameFailsClosed(t *testing.T) {
 			}))
 			defer s.Close()
 			o := Options{Command: tc.group, Args: []string{"revoke"}, CredentialName: "backend"}
-			_, err := manageApplicationCredentials(t.Context(), newClient(s.URL, "synthetic"), o, "prj_0000000000000001", app)
+			_, err := manageAppCredentials(t.Context(), newClient(s.URL, "synthetic"), o, "prj_0000000000000001", app)
 			var code string
 			switch e := err.(type) {
 			case *APIError:
@@ -332,7 +332,7 @@ func TestPlanReadSetValidatesAndProjectsConsumedShape(t *testing.T) {
 		func(m object) { obj(list(m["resources"])[0])["id"] = "tol_0123456789ABCDEF" }, func(m object) { obj(list(m["resources"])[0])["etag"] = "" },
 		func(m object) { obj(list(m["bindings"])[0])["slug"] = "INVALID" }, func(m object) { obj(list(m["credentials"])[0])["version"] = json.Number("-1") },
 		func(m object) { obj(list(m["credentials"])[0])["target"] = "INVALID" },
-		// Tool webhooks carry no credentials; only Model Node credentials are reviewed.
+		// Tool webhooks carry no credentials; only Model Connection credentials are reviewed.
 		func(m object) {
 			obj(list(m["credentials"])[0])["kind"] = "tool"
 			obj(list(m["credentials"])[0])["id"] = "tol_0123456789ABCDEF"
@@ -378,7 +378,7 @@ func TestPlanProjectsEndpointReviewAndRedactsEnvAddresses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				io.WriteString(w, `{"version":1,"read_set":`+validReadSetJSON+`,"changes":[{"kind":"application","slug":"portal","operation":"UPDATE","before":{"tool_endpoint":`+tc.before+`},"after":{"tool_endpoint":`+tc.after+`}`+tc.marker+`}]}`)
+				io.WriteString(w, `{"version":1,"read_set":`+validReadSetJSON+`,"changes":[{"kind":"app","slug":"portal","operation":"UPDATE","before":{"tool_endpoint":`+tc.before+`},"after":{"tool_endpoint":`+tc.after+`}`+tc.marker+`}]}`)
 			}))
 			defer s.Close()
 			plan, err := newClient(s.URL, "synthetic").request(context.Background(), "POST", "/v0/projects/prj_0123456789ABCDEF/stack/plan", "{}", "")
@@ -484,12 +484,12 @@ func TestConsumedResponseShapesAreTolerantAndPrivate(t *testing.T) {
 func TestExportAndPlanDropUnknownOperationalFields(t *testing.T) {
 	for _, path := range []string{"/v0/projects/prj_0123456789ABCDEF/stack", "/v0/projects/prj_0123456789ABCDEF/stack/plan"} {
 		spec := `{"name":"Safe","enabled":true,"current_contract":"v1","future_secret":"never-output","contracts":[{"name":"v1","description":"Safe","type":"server_webhook","input_schema":{"type":"object","additionalProperties":false},"output_schema":{},"webhook":{"url_source":"env","url":"https://private.invalid/never-output","auth":"bearer_token","timeout_seconds":10,"token":"never-output"}}]}`
-		application := `{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"env","url":"https://private.invalid/never-output","secret":"never-output"}}`
-		body := `{"version":1,"models":[],"agents":[],"applications":[{"slug":"product","spec":` + application + `}],"tools":[{"slug":"lookup","spec":` + spec + `}]}`
+		app := `{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"env","url":"https://private.invalid/never-output","secret":"never-output"}}`
+		body := `{"version":1,"models":[],"agents":[],"apps":[{"slug":"product","spec":` + app + `}],"tools":[{"slug":"lookup","spec":` + spec + `}]}`
 		method := "GET"
 		if strings.HasSuffix(path, "/plan") {
 			method = "POST"
-			body = `{"version":1,"read_set":` + validReadSetJSON + `,"changes":[{"kind":"tool","slug":"lookup","operation":"CREATE","after":` + spec + `},{"kind":"application","slug":"product","operation":"CREATE","after":` + application + `}]}`
+			body = `{"version":1,"read_set":` + validReadSetJSON + `,"changes":[{"kind":"tool","slug":"lookup","operation":"CREATE","after":` + spec + `},{"kind":"app","slug":"product","operation":"CREATE","after":` + app + `}]}`
 		}
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
 		c := newClient(s.URL, "synthetic")
@@ -513,7 +513,7 @@ func remoteSpecResponse(t *testing.T, kind, spec, field string) (object, error) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := object{"version": 1, "models": []any{}, "tools": []any{}, "agents": []any{}, "applications": []any{}}
+	body := object{"version": 1, "models": []any{}, "tools": []any{}, "agents": []any{}, "apps": []any{}}
 	body[kind+"s"] = []any{object{"slug": "safe", "spec": v}}
 	if field != "" {
 		readSet, _ := decodeJSON([]byte(validReadSetJSON), false)
@@ -543,32 +543,32 @@ func TestRemoteSpecProjectionPreservesConsumedValues(t *testing.T) {
 		complete               bool
 	}{
 		{"model", "model",
-			`{"name":" Safe ","description":"line\r\nnext","limits":{"context_window_tokens":9007199254740991,"max_output_tokens":1e3,"future_secret":"never-output"},"capabilities":{"input_modalities":["file","text","image"],"output_modalities":["text"],"future_secret":"never-output"},"nodes":[{"name":"z","credentials":{"mode":"api_key","key":"never-output"},"enabled":false,"route_weight":2e0,"provider":" provider ","base_url":"https://example.test/"},{"name":"a","credentials":{"mode":"none"}}],"enabled":true,"instruction":"ignored","future_secret":"never-output"}`,
-			`{"name":" Safe ","description":"line\r\nnext","limits":{"context_window_tokens":9007199254740991,"max_output_tokens":1e3},"capabilities":{"input_modalities":["file","text","image"],"output_modalities":["text"]},"nodes":[{"name":"z","credentials":{"mode":"api_key"},"enabled":false,"route_weight":2e0,"provider":" provider ","base_url":"https://example.test/"},{"name":"a","credentials":{"mode":"none"}}]}`, true},
+			`{"name":" Safe ","description":"line\r\nnext","limits":{"context_window_tokens":9007199254740991,"max_output_tokens":1e3,"future_secret":"never-output"},"capabilities":{"input_modalities":["file","text","image"],"output_modalities":["text"],"future_secret":"never-output"},"connections":[{"slug":"z","credentials":{"mode":"api_key","key":"never-output"},"enabled":false,"route_weight":2e0,"provider":" provider ","base_url":"https://example.test/"},{"slug":"a","credentials":{"mode":"none"}}],"enabled":true,"instruction":"ignored","future_secret":"never-output"}`,
+			`{"name":" Safe ","description":"line\r\nnext","limits":{"context_window_tokens":9007199254740991,"max_output_tokens":1e3},"capabilities":{"input_modalities":["file","text","image"],"output_modalities":["text"]},"connections":[{"slug":"z","credentials":{"mode":"api_key"},"enabled":false,"route_weight":2e0,"provider":" provider ","base_url":"https://example.test/"},{"slug":"a","credentials":{"mode":"none"}}]}`, true},
 		{"tool schemas and webhook settings drop destinations", "tool",
 			`{"name":"Lookup","contracts":[{"name":"2","type":"client","input_schema":{"future_keyword":{"const":9007199254740993}},"output_schema":{"const":1e400,"examples":["1e400"]},"future_secret":"never-output"},{"name":"1","type":"server_webhook","input_schema":{},"output_schema":{},"webhook":{"url_source":"env","url":{"private":"never-output"},"auth":"bearer_token","timeout_seconds":3e1,"invocation_name":" raw ","token":"never-output"}},{"name":"value","type":"server_webhook","input_schema":{},"output_schema":{},"webhook":{"timeout_seconds":1}}]}`,
 			`{"name":"Lookup","contracts":[{"name":"2","type":"client","input_schema":{"future_keyword":{"const":9007199254740993}},"output_schema":{"const":1e400,"examples":["1e400"]}},{"name":"1","type":"server_webhook","input_schema":{},"output_schema":{},"webhook":{"timeout_seconds":3e1,"invocation_name":" raw "}},{"name":"value","type":"server_webhook","input_schema":{},"output_schema":{},"webhook":{"timeout_seconds":1}}]}`, true},
-		{"application value tool endpoint", "application",
+		{"app value tool endpoint", "app",
 			`{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"value","url":"https://example.test/tools","future_secret":"never-output"}}`,
 			`{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"value","url":"https://example.test/tools"}}`, true},
-		{"application env tool endpoint omits URL", "application",
+		{"app env tool endpoint omits URL", "app",
 			`{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"env","url":"https://private.invalid/never-output"}}`,
 			`{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"env"}}`, true},
 		{"agent tool refs drop removed fields", "agent",
 			`{"name":"Support","instruction":" raw\r\ntext\n\n","models":[{"name":"z","id":"never-output"}],"tools":[{"slug":"z","contract":"1"},{"slug":"a"}],"policies":[{"name":"p","future_secret":"never-output"}],"future_secret":"never-output"}`,
 			`{"name":"Support","instruction":" raw\r\ntext\n\n","tools":[{"slug":"z","contract":"1"},{"slug":"a"}]}`, true},
-		{"application local keys sort sets and limits and drop IDs", "application",
+		{"app local keys sort sets and limits and drop IDs", "app",
 			`{"name":" Safe ","models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF","slug":"economy","future_secret":"never-output"},"future_secret":"never-output"}},"default_model":"fast","agents":{"main":{"agent":{"id":"agt_0123456789ABCDEF","slug":"main_assistant"},"storages":[{"id":"sto_0123456789ABCDEF","slug":"zeta"},{"slug":"alpha"}],"memory":"read_write","future_secret":"never-output"},"form":{"agent":{"slug":"main_assistant"},"models":["fast"],"default_model":"fast","storages":[]}},"default_plan":"free","plans":{"free":{"display_name":"Free","archived":false,"agents":{"main":{"input":false,"models":{"allowed":["fast"],"future_secret":"never-output"},"default_model":"fast","tools":{"allowed":[{"id":"tol_0123456789ABCDEF","slug":"z"},{"slug":"a"}]},"memory":"read"}},"limits":[{"agents":["form"],"requests":1,"period":"1s"},{"agents":["main","form"],"requests":9007199254740991,"period":"30d","future_secret":"never-output"}]},"pro":{}},"description":{"private":"never-output"},"type":"never-output"}`,
 			`{"name":" Safe ","models":{"fast":{"model":{"slug":"economy"}}},"default_model":"fast","agents":{"main":{"agent":{"slug":"main_assistant"},"storages":[{"slug":"alpha"},{"slug":"zeta"}],"memory":"read_write"},"form":{"agent":{"slug":"main_assistant"},"models":["fast"],"default_model":"fast","storages":[]}},"default_plan":"free","plans":{"free":{"display_name":"Free","agents":{"main":{"input":false,"models":{"allowed":["fast"]},"default_model":"fast","tools":{"allowed":[{"slug":"a"},{"slug":"z"}]},"memory":"read"}},"limits":[{"agents":["form","main"],"requests":9007199254740991,"period":"30d"},{"agents":["form"],"requests":1,"period":"1s"}]},"pro":{}}}`, true},
 		{"empty model", "model", `{}`, `{}`, false},
 		{"empty tool", "tool", `{}`, `{}`, false},
 		{"empty agent", "agent", `{}`, `{}`, false},
 		{"retired agent name is not an alias", "agent", `{"display_name":"Legacy","tools":[]}`, `{"tools":[]}`, false},
-		{"empty application", "application", `{}`, `{}`, false},
+		{"empty app", "app", `{}`, `{}`, false},
 		{"missing agent tools", "agent", `{"models":[]}`, `{}`, false},
-		{"missing application display", "application", `{"models":{},"agents":{}}`, `{"models":{},"agents":{}}`, false},
-		{"missing application models", "application", `{"name":"Safe","agents":{}}`, `{"name":"Safe","agents":{}}`, false},
-		{"missing application agents", "application", `{"name":"Safe","models":{}}`, `{"name":"Safe","models":{}}`, false},
+		{"missing app display", "app", `{"models":{},"agents":{}}`, `{"models":{},"agents":{}}`, false},
+		{"missing app models", "app", `{"name":"Safe","agents":{}}`, `{"name":"Safe","agents":{}}`, false},
+		{"missing app agents", "app", `{"name":"Safe","models":{}}`, `{"name":"Safe","models":{}}`, false},
 	} {
 		for _, field := range []string{"", "before", "after"} {
 			t.Run(tc.name+"/"+field, func(t *testing.T) {
@@ -591,29 +591,29 @@ func TestRemoteSpecProjectionPreservesConsumedValues(t *testing.T) {
 func TestRemoteSpecRejectsMalformedConsumedFieldsInExportAndPlan(t *testing.T) {
 	for _, tc := range []struct{ kind, spec string }{
 		{"model", `null`},
-		{"model", `{"nodes":[],"name":null}`},
-		{"model", `{"nodes":[],"description":42}`},
-		{"model", `{"nodes":[],"instruction":false}`},
-		{"model", `{"nodes":[],"current_contract":{}}`},
-		{"model", `{"nodes":[],"enabled":null}`},
-		{"model", `{"nodes":[],"limits":null}`},
-		{"model", `{"nodes":[],"limits":{"context_window_tokens":1}}`},
-		{"model", `{"nodes":[],"limits":{"context_window_tokens":1,"max_output_tokens":2}}`},
-		{"model", `{"nodes":[],"limits":{"context_window_tokens":9007199254740992,"max_output_tokens":1}}`},
-		{"model", `{"nodes":[],"capabilities":null}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":[],"output_modalities":["text"]}}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":["image"],"output_modalities":["text"]}}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text","text"],"output_modalities":["text"]}}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text"],"output_modalities":[]}}`},
-		{"model", `{"nodes":[],"capabilities":{"input_modalities":["text"],"output_modalities":["image"]}}`},
-		{"model", `{"nodes":{}}`},
-		{"model", `{"nodes":[null]}`},
-		{"model", `{"nodes":[{"name":"INVALID","credentials":{"mode":"none"}}]}`},
-		{"model", `{"nodes":[{"name":"safe","credentials":{"mode":"unknown"}}]}`},
-		{"model", `{"nodes":[{"name":"safe","credentials":{"mode":"none"},"enabled":0}]}`},
-		{"model", `{"nodes":[{"name":"safe","credentials":{"mode":"none"},"route_weight":1.0000000000000001}]}`},
-		{"model", `{"nodes":[{"name":"safe","credentials":{"mode":"none"},"route_weight":0}]}`},
-		{"model", `{"nodes":[{"name":"safe","credentials":{"mode":"none"},"provider":{}}]}`},
+		{"model", `{"connections":[],"name":null}`},
+		{"model", `{"connections":[],"description":42}`},
+		{"model", `{"connections":[],"instruction":false}`},
+		{"model", `{"connections":[],"current_contract":{}}`},
+		{"model", `{"connections":[],"enabled":null}`},
+		{"model", `{"connections":[],"limits":null}`},
+		{"model", `{"connections":[],"limits":{"context_window_tokens":1}}`},
+		{"model", `{"connections":[],"limits":{"context_window_tokens":1,"max_output_tokens":2}}`},
+		{"model", `{"connections":[],"limits":{"context_window_tokens":9007199254740992,"max_output_tokens":1}}`},
+		{"model", `{"connections":[],"capabilities":null}`},
+		{"model", `{"connections":[],"capabilities":{"input_modalities":[],"output_modalities":["text"]}}`},
+		{"model", `{"connections":[],"capabilities":{"input_modalities":["image"],"output_modalities":["text"]}}`},
+		{"model", `{"connections":[],"capabilities":{"input_modalities":["text","text"],"output_modalities":["text"]}}`},
+		{"model", `{"connections":[],"capabilities":{"input_modalities":["text"],"output_modalities":[]}}`},
+		{"model", `{"connections":[],"capabilities":{"input_modalities":["text"],"output_modalities":["image"]}}`},
+		{"model", `{"connections":{}}`},
+		{"model", `{"connections":[null]}`},
+		{"model", `{"connections":[{"slug":"INVALID","credentials":{"mode":"none"}}]}`},
+		{"model", `{"connections":[{"slug":"safe","credentials":{"mode":"unknown"}}]}`},
+		{"model", `{"connections":[{"slug":"safe","credentials":{"mode":"none"},"enabled":0}]}`},
+		{"model", `{"connections":[{"slug":"safe","credentials":{"mode":"none"},"route_weight":1.0000000000000001}]}`},
+		{"model", `{"connections":[{"slug":"safe","credentials":{"mode":"none"},"route_weight":0}]}`},
+		{"model", `{"connections":[{"slug":"safe","credentials":{"mode":"none"},"provider":{}}]}`},
 		{"tool", `{"contracts":null}`},
 		{"tool", `{"contracts":[null]}`},
 		{"tool", `{"contracts":[{"name":"INVALID","type":"client","input_schema":{},"output_schema":{}}]}`},
@@ -627,31 +627,31 @@ func TestRemoteSpecRejectsMalformedConsumedFieldsInExportAndPlan(t *testing.T) {
 		{"agent", `{"name":"Support Agent","tools":[{"name":"lookup"}]}`},
 		{"agent", `{"tools":[{"slug":"INVALID"}]}`},
 		{"agent", `{"tools":[{"slug":"safe","contract":null}]}`},
-		{"application", `{"name":" ","models":{},"agents":{}}`},
-		{"application", `{"name":"Safe","models":{},"agents":null}`},
-		{"application", `{"name":"Safe","models":{},"agents":[{"slug":"main"}]}`},
-		{"application", `{"name":"Safe","models":[],"agents":{}}`},
-		{"application", `{"name":"Safe","models":{"Fast":{"model":{"slug":"m"}}},"agents":{}}`},
-		{"application", `{"name":"Safe","models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF"}}},"agents":{}}`},
-		{"application", `{"name":"Safe","models":{},"default_model":7,"agents":{}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{"main":{}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"models":[]}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"models":["fast","fast"]}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"storages":[{"slug":"s"},{"slug":"s"}]}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"memory":{"items":[]}}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"agents":{"main":{"memory":"write"}}}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":null}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"display_name":" "}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"agents":{"main":{"input":"false"}}}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"agents":{"main":{"models":{"allowed":[]}}}}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"agents":{"main":{"tools":{"allowed":null}}}}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"limits":[{"agents":["main"],"requests":0,"period":"1m"}]}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"limits":[{"agents":["main"],"requests":1,"period":"31d"}]}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"limits":[{"agents":[],"requests":1,"period":"1m"}]}}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"tool_endpoint":null}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url":"https://example.test/tools"}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"value"}}`},
-		{"application", `{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"other","url":"https://example.test/tools"}}`},
+		{"app", `{"name":" ","models":{},"agents":{}}`},
+		{"app", `{"name":"Safe","models":{},"agents":null}`},
+		{"app", `{"name":"Safe","models":{},"agents":[{"slug":"main"}]}`},
+		{"app", `{"name":"Safe","models":[],"agents":{}}`},
+		{"app", `{"name":"Safe","models":{"Fast":{"model":{"slug":"m"}}},"agents":{}}`},
+		{"app", `{"name":"Safe","models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF"}}},"agents":{}}`},
+		{"app", `{"name":"Safe","models":{},"default_model":7,"agents":{}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{"main":{}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"models":[]}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"models":["fast","fast"]}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"storages":[{"slug":"s"},{"slug":"s"}]}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"memory":{"items":[]}}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"agents":{"main":{"memory":"write"}}}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":null}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"display_name":" "}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"agents":{"main":{"input":"false"}}}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"agents":{"main":{"models":{"allowed":[]}}}}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"agents":{"main":{"tools":{"allowed":null}}}}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"limits":[{"agents":["main"],"requests":0,"period":"1m"}]}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"limits":[{"agents":["main"],"requests":1,"period":"31d"}]}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"plans":{"p":{"limits":[{"agents":[],"requests":1,"period":"1m"}]}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"tool_endpoint":null}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url":"https://example.test/tools"}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"value"}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"tool_endpoint":{"url_source":"other","url":"https://example.test/tools"}}`},
 	} {
 		for _, field := range []string{"", "before", "after"} {
 			t.Run(tc.kind+"/"+tc.spec+"/"+field, func(t *testing.T) {
@@ -663,11 +663,11 @@ func TestRemoteSpecRejectsMalformedConsumedFieldsInExportAndPlan(t *testing.T) {
 	}
 }
 
-func TestRemoteModelNodeOptionsInExportAndPlan(t *testing.T) {
-	const spec = `{"name":"Safe","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"nodes":[{"name":"safe","display_name":"Safe","model":"test","credentials":{"mode":"none"},"base_url":"https://provider.example/v1","provider":"openai_compatible","api":"chat_completions","thinking":"disabled","output_token_parameter":"max_tokens"}]}`
+func TestRemoteModelConnectionOptionsInExportAndPlan(t *testing.T) {
+	const spec = `{"name":"Safe","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"connections":[{"slug":"safe","name":"Safe","model":"test","credentials":{"mode":"none"},"base_url":"https://provider.example/v1","provider":"openai_compatible","api":"chat_completions","thinking":"disabled","output_token_parameter":"max_tokens"}]}`
 	for _, field := range []string{"", "before", "after"} {
 		if _, err := remoteSpecResponse(t, "model", spec, field); err != nil {
-			t.Fatal("valid Node options rejected", field, err)
+			t.Fatal("valid Connection options rejected", field, err)
 		}
 		for from, to := range map[string]string{
 			`"disabled"`:          `"enabled"`,
@@ -676,28 +676,28 @@ func TestRemoteModelNodeOptionsInExportAndPlan(t *testing.T) {
 			`"openai_compatible"`: `"openai"`,
 		} {
 			if _, err := remoteSpecResponse(t, "model", strings.Replace(spec, from, to, 1), field); err == nil {
-				t.Errorf("invalid Node option accepted: field=%q changed %s to %s", field, from, to)
+				t.Errorf("invalid Connection option accepted: field=%q changed %s to %s", field, from, to)
 			}
 		}
 	}
 }
 
-func TestExportRefusesMalformedConsumedNodes(t *testing.T) {
-	for _, nodes := range []string{`null`, `[null]`, `[42]`, `[{"name":"primary","credentials":{"mode":"api_key"},"enabled":"false"}]`} {
-		body := `{"version":1,"models":[{"slug":"smart","spec":{"name":"Smart","nodes":` + nodes + `}}],"tools":[],"agents":[],"applications":[]}`
+func TestExportRefusesMalformedConsumedConnections(t *testing.T) {
+	for _, connections := range []string{`null`, `[null]`, `[42]`, `[{"slug":"primary","credentials":{"mode":"api_key"},"enabled":"false"}]`} {
+		body := `{"version":1,"models":[{"slug":"smart","spec":{"name":"Smart","connections":` + connections + `}}],"tools":[],"agents":[],"apps":[]}`
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
 		c := newClient(s.URL, "synthetic")
 		_, e := c.stack(context.Background(), "prj_0123456789ABCDEF")
 		s.Close()
 		if e == nil {
-			t.Error("malformed consumed Nodes accepted")
+			t.Error("malformed consumed Connections accepted")
 		}
 	}
 }
 
 func TestExportRefusesMalformedConsumedBoundsAndLifecycle(t *testing.T) {
 	for _, extra := range []string{`"archived":"false",`, `"archived":{},`} {
-		body := `{"version":1,"models":[{"slug":"smart",` + extra + `"spec":{"name":"Smart","nodes":[]}}],"tools":[],"agents":[],"applications":[]}`
+		body := `{"version":1,"models":[{"slug":"smart",` + extra + `"spec":{"name":"Smart","connections":[]}}],"tools":[],"agents":[],"apps":[]}`
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
 		c := newClient(s.URL, "synthetic")
 		_, e := c.stack(context.Background(), "prj_0123456789ABCDEF")
@@ -707,7 +707,7 @@ func TestExportRefusesMalformedConsumedBoundsAndLifecycle(t *testing.T) {
 		}
 	}
 	for _, extra := range []string{`"limits":{"context_window_tokens":{"private":"secret"},"max_output_tokens":1},`, `"capabilities":{"input_modalities":["unknown"],"output_modalities":["text"]},`} {
-		body := `{"version":1,"models":[{"slug":"smart","spec":{"name":"Smart",` + extra + `"nodes":[]}}],"tools":[],"agents":[],"applications":[]}`
+		body := `{"version":1,"models":[{"slug":"smart","spec":{"name":"Smart",` + extra + `"connections":[]}}],"tools":[],"agents":[],"apps":[]}`
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
 		c := newClient(s.URL, "synthetic")
 		_, e := c.stack(context.Background(), "prj_0123456789ABCDEF")
@@ -723,7 +723,7 @@ func TestStackReturnsLosslessGraph(t *testing.T) {
 		if r.Method != "GET" || r.URL.Path != "/v0/projects/prj_0123456789ABCDEF/stack" || r.Header.Get("Authorization") != "Bearer synthetic" {
 			t.Error("wrong Stack export request")
 		}
-		io.WriteString(w, `{"version":1,"models":[],"agents":[],"applications":[],"tools":[{"slug":"lookup","spec":{"name":"Lookup","contracts":[{"name":"v1","type":"client","input_schema":{},"output_schema":{"const":9007199254740993,"examples":["1e400"]}}]}}]}`)
+		io.WriteString(w, `{"version":1,"models":[],"agents":[],"apps":[],"tools":[{"slug":"lookup","spec":{"name":"Lookup","contracts":[{"name":"v1","type":"client","input_schema":{},"output_schema":{"const":9007199254740993,"examples":["1e400"]}}]}}]}`)
 	}))
 	defer s.Close()
 	g, e := newClient(s.URL, "synthetic").stack(context.Background(), "prj_0123456789ABCDEF")
@@ -736,23 +736,23 @@ func TestStackReturnsLosslessGraph(t *testing.T) {
 	}
 }
 
-func TestApplicationTransportCompleteGraphAndSafeProjection(t *testing.T) {
+func TestAppTransportCompleteGraphAndSafeProjection(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, path, body string
 		valid                    bool
 	}{
 		{"missing new graph", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[]}`, false},
-		{"explicit empty", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"applications":[]}`, true},
-		{"application", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","archived":true,"spec":{"name":"Product","models":{},"agents":{"main":{"agent":{"id":"agt_0123456789ABCDEF","slug":"main","future_secret":"never-output"}}},"users":["never-output"]},"runtime_key":"never-output"}]}`, true},
-		{"missing connections", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","spec":{"name":"Product","models":{}}}]}`, false},
-		{"invalid connections", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{"main":null}}}]}`, false},
-		{"previous connection array", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","spec":{"name":"Product","models":{},"agents":[{"slug":"main"}]}}]}`, false},
-		{"duplicate resources", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{}}},{"slug":"product","spec":{"name":"Other","models":{},"agents":{}}}]}`, false},
-		{"unknown description", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{},"description":{"private":"never-output"}}}]}`, true},
-		{"binding", "GET", "/stack/bindings", `{"version":1,"bindings":[{"kind":"application","slug":"product","id":"app_0123456789ABCDEF","future_secret":"never-output"}]}`, true},
-		{"locator binding keeps opaque managed ID", "GET", "/stack/bindings", `{"version":1,"bindings":[{"kind":"application","slug":"product","id":"opaque"}]}`, true},
-		{"plan", "POST", "/stack/plan", `{"version":1,"read_set":` + validReadSetJSON + `,"changes":[{"kind":"application","slug":"product","operation":"UPDATE","before":{"agents":{}},"after":{"agents":{"main":{"agent":{"slug":"main","future_secret":"never-output"}}}}}]}`, true},
-		{"apply", "POST", "/stack/apply", `{"version":1,"changed":true,"resources":[{"kind":"application","id":"app_0123456789ABCDEF","etag":"opaque","version":1,"revision":1,"operation":"CREATE","changed":true,"future_secret":"never-output"}]}`, true},
+		{"explicit empty", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"apps":[]}`, true},
+		{"app", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","archived":true,"spec":{"name":"Product","models":{},"agents":{"main":{"agent":{"id":"agt_0123456789ABCDEF","slug":"main","future_secret":"never-output"}}},"users":["never-output"]},"runtime_key":"never-output"}]}`, true},
+		{"missing connections", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Product","models":{}}}]}`, false},
+		{"invalid connections", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{"main":null}}}]}`, false},
+		{"previous connection array", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Product","models":{},"agents":[{"slug":"main"}]}}]}`, false},
+		{"duplicate resources", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{}}},{"slug":"product","spec":{"name":"Other","models":{},"agents":{}}}]}`, false},
+		{"unknown description", "GET", "/stack", `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{},"description":{"private":"never-output"}}}]}`, true},
+		{"binding", "GET", "/stack/bindings", `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF","future_secret":"never-output"}]}`, true},
+		{"locator binding keeps opaque managed ID", "GET", "/stack/bindings", `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"opaque"}]}`, true},
+		{"plan", "POST", "/stack/plan", `{"version":1,"read_set":` + validReadSetJSON + `,"changes":[{"kind":"app","slug":"product","operation":"UPDATE","before":{"agents":{}},"after":{"agents":{"main":{"agent":{"slug":"main","future_secret":"never-output"}}}}}]}`, true},
+		{"apply", "POST", "/stack/apply", `{"version":1,"changed":true,"resources":[{"kind":"app","id":"app_0123456789ABCDEF","etag":"opaque","version":1,"revision":1,"operation":"CREATE","changed":true,"future_secret":"never-output"}]}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, tc.body) }))
@@ -767,20 +767,20 @@ func TestApplicationTransportCompleteGraphAndSafeProjection(t *testing.T) {
 				v, err = c.request(context.Background(), tc.method, "/v0/projects/prj_0123456789ABCDEF"+tc.path, "{}", "")
 			}
 			if (err == nil) != tc.valid || strings.Contains(wire(v), "never-output") {
-				t.Fatal("incorrect Application projection", err, wire(v))
+				t.Fatal("incorrect App projection", err, wire(v))
 			}
 		})
 	}
 }
 
-func TestApplicationPlanErasureScopeProjection(t *testing.T) {
+func TestAppPlanErasureScopeProjection(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
 		scope := `["users","conversations","files","configuration"]`
 		if invalid {
 			scope = `[{"private":"never-output"}]`
 		}
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			io.WriteString(w, `{"version":1,"read_set":`+validReadSetJSON+`,"changes":[{"kind":"application","slug":"product","operation":"DELETE","runtime_cascade":true,"erasure_scope":`+scope+`}]}`)
+			io.WriteString(w, `{"version":1,"read_set":`+validReadSetJSON+`,"changes":[{"kind":"app","slug":"product","operation":"DELETE","runtime_cascade":true,"erasure_scope":`+scope+`}]}`)
 		}))
 		c := newClient(s.URL, "synthetic")
 		plan, err := c.request(context.Background(), "POST", "/v0/projects/prj_0123456789ABCDEF/stack/plan", "{}", "")
@@ -791,32 +791,32 @@ func TestApplicationPlanErasureScopeProjection(t *testing.T) {
 				t.Fatal("unsafe scope response accepted", err)
 			}
 		} else if err != nil || wire(obj(list(plan["changes"])[0])["erasure_scope"]) != scope {
-			t.Fatal("Application deletion scope lost", err, wire(plan))
+			t.Fatal("App deletion scope lost", err, wire(plan))
 		}
 	}
 }
 
-func TestApplicationReadSetIdentityAndCoverage(t *testing.T) {
+func TestAppReadSetIdentityAndCoverage(t *testing.T) {
 	v, _ := decodeJSON([]byte(validReadSetJSON), false)
 	m := obj(v)
-	m["resources"] = append(list(m["resources"]), object{"kind": "application", "id": "app_0123456789ABCDEF", "etag": "opaque", "future_secret": "never-output"})
-	m["bindings"] = append(list(m["bindings"]), object{"kind": "application", "slug": "product", "id": "app_0123456789ABCDEF"})
+	m["resources"] = append(list(m["resources"]), object{"kind": "app", "id": "app_0123456789ABCDEF", "etag": "opaque", "future_secret": "never-output"})
+	m["bindings"] = append(list(m["bindings"]), object{"kind": "app", "slug": "product", "id": "app_0123456789ABCDEF"})
 	out, err := projectReadSet(m)
 	if err != nil || strings.Contains(wire(out), "never-output") {
-		t.Fatal("valid Application read-set rejected", err)
+		t.Fatal("valid App read-set rejected", err)
 	}
 	binding := obj(list(m["bindings"])[1])
 	binding["id"] = "opaque"
 	if _, err := projectReadSet(m); err == nil {
-		t.Fatal("accepted an opaque Application binding ID in the read set")
+		t.Fatal("accepted an opaque App binding ID in the read set")
 	}
 	binding["id"] = "app_0123456789ABCDEF"
 	obj(list(m["resources"])[1])["id"] = "agt_0123456789ABCDEF"
 	if _, err := projectReadSet(m); err == nil {
-		t.Fatal("invalid Application ID accepted")
+		t.Fatal("invalid App ID accepted")
 	}
 	obj(list(m["resources"])[1])["id"] = "app_0123456789ABCDEF"
-	m["credentials"] = append(list(m["credentials"]), object{"kind": "application", "id": "app_0123456789ABCDEF", "slug": "product", "target": "runtime", "version": 1})
+	m["credentials"] = append(list(m["credentials"]), object{"kind": "app", "id": "app_0123456789ABCDEF", "slug": "product", "target": "runtime", "version": 1})
 	if _, err := projectReadSet(m); err == nil {
 		t.Fatal("runtime key included in Stack read-set")
 	}

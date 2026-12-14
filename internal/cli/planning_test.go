@@ -16,7 +16,7 @@ func TestPlanAndApplyUseServerPlannerWithoutPrefetch(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			root := t.TempDir()
 			// Shape is valid; the missing dependency is interpreted by the API, not a preliminary export.
-			writeFiles(t, root, map[string]string{"applications/product.yaml": strings.Replace(applicationYAML, "models: {}\n  agents: {}", "models: {fast: {model: alias}}\n  agents: {main: {agent: alias, storages: [docs]}}", 1)})
+			writeFiles(t, root, map[string]string{"apps/product.yaml": strings.Replace(appYAML, "models: {}\n  agents: {}", "models: {fast: {model: alias}}\n  agents: {main: {agent: alias, storages: [docs]}}", 1)})
 			plans, prefetches := 0, 0
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch {
@@ -47,12 +47,12 @@ func TestApplyRequireEmptyGuardsPlanReadSet(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"applications/product.yaml": applicationYAML})
-	const create = `[{"kind":"application","slug":"product","operation":"CREATE"}]`
+	writeFiles(t, root, map[string]string{"apps/product.yaml": appYAML})
+	const create = `[{"kind":"app","slug":"product","operation":"CREATE"}]`
 	for _, tc := range []struct {
 		name, resources, bindings, changes, code string
 	}{
-		{"resource without binding", `[{"kind":"application","id":"app_0123456789ABCDEF","etag":"opaque"}]`, `[]`, create, "stack_not_empty"},
+		{"resource without binding", `[{"kind":"app","id":"app_0123456789ABCDEF","etag":"opaque"}]`, `[]`, create, "stack_not_empty"},
 		{"storage binding without resource", `[]`, `[{"kind":"storage","slug":"docs","id":"sto_0123456789ABCDEF"}]`, create, "stack_not_empty"},
 		{"missing read-set bindings", `[]`, `null`, create, "invalid_response"},
 		{"no changes despite empty stack", `[]`, `[]`, `[]`, "stack_plan_empty"},
@@ -114,7 +114,7 @@ func TestApplyRejectsRetiredYAMLFieldsBeforePlanning(t *testing.T) {
 		{"slug: product", "name: product"},
 		{"name: Product assistant", "display_name: Product assistant"},
 	} {
-		writeFiles(t, root, map[string]string{"applications/product.yaml": strings.Replace(applicationYAML, change.from, change.to, 1)})
+		writeFiles(t, root, map[string]string{"apps/product.yaml": strings.Replace(appYAML, change.from, change.to, 1)})
 		r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_TOKEN": "synthetic"}, errOut: io.Discard}
 		_, err := r.run(Options{Command: "apply", Root: root, API: s.URL, Project: "prj_0123456789ABCDEF", NonInteractive: true, Approve: true})
 		if _, ok := err.(*fileErrors); !ok {

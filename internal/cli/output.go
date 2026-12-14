@@ -40,7 +40,7 @@ func printText(out io.Writer, result Result) {
 		line("API", value["api"])
 		line("Account", obj(obj(value["identity"])["principal"])["user_id"])
 		line("Credential", value["credential_source"])
-		line("Application credentials", hasApplicationCredentials(obj(value["identity"])))
+		line("App credentials", hasAppCredentials(obj(value["identity"])))
 		if result.Command == "auth login" {
 			if org := obj(value["organization"]); org != nil {
 				line("Organization", str(org["name"])+" ("+str(org["id"])+")")
@@ -82,10 +82,10 @@ func printText(out io.Writer, result Result) {
 		} else if value["project"] == nil {
 			fmt.Fprintln(out, "No Project selected. Run 'aimount link --project <id>'.")
 		}
-	case "resolve application":
-		fmt.Fprintln(out, value["application_id"])
+	case "resolve app":
+		fmt.Fprintln(out, value["app_id"])
 	case "runtime-keys create", "webhook-secrets create", "runtime-keys revoke", "webhook-secrets revoke":
-		line("Application", value["application_id"])
+		line("App", value["app_id"])
 		line("Credential ID", value["id"])
 		line("Name", value["name"])
 		if value["revoked"] == true {
@@ -94,7 +94,7 @@ func printText(out io.Writer, result Result) {
 			fmt.Fprintln(out, "Credential created; the one-time value was saved to --secret-file.")
 		}
 	case "runtime-keys list", "webhook-secrets list":
-		line("Application", value["application_id"])
+		line("App", value["app_id"])
 		items, _ := value["items"].([]object)
 		if len(items) == 0 {
 			fmt.Fprintln(out, "No credentials found.")

@@ -73,7 +73,7 @@ func pullPath(path string) bool {
 		}
 	}
 	switch {
-	case len(p) == 2 && (p[0] == "models" || p[0] == "applications"):
+	case len(p) == 2 && (p[0] == "models" || p[0] == "apps"):
 		return strings.HasSuffix(p[1], ".yaml")
 	case len(p) == 3 && p[0] == "tools":
 		return p[2] == "tool.yaml"

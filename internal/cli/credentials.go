@@ -12,10 +12,10 @@ import (
 	"time"
 )
 
-const applicationCredentialsScope = "application_credentials"
+const appCredentialsScope = "app_credentials"
 
-func hasApplicationCredentials(identity object) bool {
-	return obj(identity["authentication"])[applicationCredentialsScope] == true
+func hasAppCredentials(identity object) bool {
+	return obj(identity["authentication"])[appCredentialsScope] == true
 }
 
 func credentialIDValid(id string) bool {
@@ -25,7 +25,7 @@ func credentialIDValid(id string) bool {
 func credentialCollection(path string) string {
 	path, _, _ = strings.Cut(path, "?")
 	parts := strings.Split(path, "/")
-	if (len(parts) == 7 || len(parts) == 8) && parts[1] == "v0" && parts[2] == "projects" && parts[4] == "applications" {
+	if (len(parts) == 7 || len(parts) == 8) && parts[1] == "v0" && parts[2] == "projects" && parts[4] == "apps" {
 		if parts[6] == "runtime-credentials" || parts[6] == "tool-secrets" {
 			return parts[6]
 		}
@@ -45,7 +45,7 @@ func safeCredentialError(status int, code string) string {
 			return code
 		}
 	case 403:
-		if code == "permission_denied" || code == "application_credentials_required" {
+		if code == "permission_denied" || code == "app_credentials_required" {
 			return code
 		}
 	case 404:
@@ -53,7 +53,7 @@ func safeCredentialError(status int, code string) string {
 			return code
 		}
 	case 409:
-		if code == "application_archived" || code == "tool_secret_limit" || code == "credential_name_conflict" {
+		if code == "app_archived" || code == "tool_secret_limit" || code == "credential_name_conflict" {
 			return code
 		}
 	case 413:
@@ -64,7 +64,7 @@ func safeCredentialError(status int, code string) string {
 	return "request_failed"
 }
 
-func credentialMetadata(m object, application string, runtime bool) object {
+func credentialMetadata(m object, app string, runtime bool) object {
 	if !credentialIDValid(str(m["id"])) || !nameRE.MatchString(str(m["name"])) {
 		return nil
 	}
@@ -73,7 +73,7 @@ func credentialMetadata(m object, application string, runtime bool) object {
 	}
 	out := fields(m, "id", "name", "created_at")
 	if runtime {
-		if m["application_id"] != application {
+		if m["app_id"] != app {
 			return nil
 		}
 		for _, field := range []string{"expires_at", "revoked_at"} {
@@ -85,11 +85,11 @@ func credentialMetadata(m object, application string, runtime bool) object {
 			}
 		}
 	}
-	out["application_id"] = application
+	out["app_id"] = app
 	return out
 }
 
-func listApplicationCredentials(ctx context.Context, c *Client, path, application string, runtime bool) ([]object, error) {
+func listAppCredentials(ctx context.Context, c *Client, path, app string, runtime bool) ([]object, error) {
 	var items []any
 	var err error
 	if runtime {
@@ -110,7 +110,7 @@ func listApplicationCredentials(ctx context.Context, c *Client, path, applicatio
 	safe := make([]object, 0, len(items))
 	seen := map[string]bool{}
 	for _, item := range items {
-		m := credentialMetadata(obj(item), application, runtime)
+		m := credentialMetadata(obj(item), app, runtime)
 		id := str(m["id"])
 		if m == nil || seen[id] {
 			return nil, invalid
@@ -121,25 +121,25 @@ func listApplicationCredentials(ctx context.Context, c *Client, path, applicatio
 	return safe, nil
 }
 
-func manageApplicationCredentials(ctx context.Context, c *Client, o Options, project, application string) (object, error) {
+func manageAppCredentials(ctx context.Context, c *Client, o Options, project, app string) (object, error) {
 	runtime := o.Command == "runtime-keys"
-	path := "/v0/projects/" + project + "/applications/" + application + "/tool-secrets"
+	path := "/v0/projects/" + project + "/apps/" + app + "/tool-secrets"
 	if runtime {
-		path = "/v0/projects/" + project + "/applications/" + application + "/runtime-credentials"
+		path = "/v0/projects/" + project + "/apps/" + app + "/runtime-credentials"
 	}
 	switch o.Args[0] {
 	case "list":
-		items, err := listApplicationCredentials(ctx, c, path, application, runtime)
+		items, err := listAppCredentials(ctx, c, path, app, runtime)
 		if err != nil {
 			return nil, err
 		}
-		return object{"application_id": application, "items": items}, nil
+		return object{"app_id": app, "items": items}, nil
 	case "revoke":
 		var id string
 		if o.CredentialName == "" {
 			id = o.Args[1]
 		} else {
-			items, err := listApplicationCredentials(ctx, c, path, application, runtime)
+			items, err := listAppCredentials(ctx, c, path, app, runtime)
 			if err != nil {
 				return nil, err
 			}
@@ -153,19 +153,19 @@ func manageApplicationCredentials(ctx context.Context, c *Client, o Options, pro
 				id = str(item["id"])
 			}
 			if id == "" {
-				return nil, commandError("credential_not_found", "No unrevoked credential has that name in the selected Application", 1)
+				return nil, commandError("credential_not_found", "No unrevoked credential has that name in the selected App", 1)
 			}
 		}
 		if _, err := c.request(ctx, "DELETE", path+"/"+id, "", ""); err != nil {
 			return nil, err
 		}
-		return object{"id": id, "application_id": application, "revoked": true}, nil
+		return object{"id": id, "app_id": app, "revoked": true}, nil
 	default: // create
-		return createApplicationCredential(ctx, c, o, path, application, runtime)
+		return createAppCredential(ctx, c, o, path, app, runtime)
 	}
 }
 
-func createApplicationCredential(ctx context.Context, c *Client, o Options, path, application string, runtime bool) (object, error) {
+func createAppCredential(ctx context.Context, c *Client, o Options, path, app string, runtime bool) (object, error) {
 	unavailable := commandError("credential_file_unavailable", "Cannot prepare --secret-file in a safe writable directory; credential creation was not sent", 1)
 	if strings.HasSuffix(o.SecretFile, string(filepath.Separator)) || strings.HasSuffix(o.SecretFile, "/.") || strings.HasSuffix(o.SecretFile, "/..") {
 		return nil, unavailable
@@ -220,7 +220,7 @@ func createApplicationCredential(ctx context.Context, c *Client, o Options, path
 	if ctx.Err() != nil {
 		return nil, commandError("cancelled", "Cancelled; credential creation was not sent", 3)
 	}
-	unknown := commandError("credential_create_unknown", "Credential issuance could not be confirmed; inspect credential metadata or retry with the same name in the same Application", 1)
+	unknown := commandError("credential_create_unknown", "Credential issuance could not be confirmed; inspect credential metadata or retry with the same name in the same App", 1)
 	response, err := c.request(ctx, "POST", path, wire(object{"name": o.CredentialName}), "")
 	if err != nil {
 		var refusal *APIError
@@ -233,15 +233,15 @@ func createApplicationCredential(ctx context.Context, c *Client, o Options, path
 	if runtime {
 		m, value = obj(response["credential"]), str(response["token"])
 	}
-	safe := credentialMetadata(m, application, runtime)
+	safe := credentialMetadata(m, app, runtime)
 	if safe == nil || safe["name"] != o.CredentialName || safe["revoked_at"] != nil {
 		return nil, unknown
 	}
 	unconfirmed := &CommandError{
 		Code:    "credential_file_unconfirmed",
-		Message: "Credential " + str(safe["id"]) + " was issued for Application " + application + ", but local file publication did not complete; inspect the destination and reconcile before creating a replacement",
+		Message: "Credential " + str(safe["id"]) + " was issued for App " + app + ", but local file publication did not complete; inspect the destination and reconcile before creating a replacement",
 		Exit:    1,
-		Details: fields(safe, "id", "application_id"),
+		Details: fields(safe, "id", "app_id"),
 	}
 	prefix := "whsec_"
 	if runtime {

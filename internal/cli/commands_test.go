@@ -41,7 +41,7 @@ func TestCommandsPlanApplyNoAutoRetryAndState(t *testing.T) {
 			w.WriteHeader(503)
 			w.Write([]byte(`{"error":{"code":"service_unavailable"}}`))
 		case strings.HasSuffix(r.URL.Path, "/stack"):
-			w.Write([]byte(`{"version":1,"models":[],"tools":[],"agents":[],"applications":[]}`))
+			w.Write([]byte(`{"version":1,"models":[],"tools":[],"agents":[],"apps":[]}`))
 		default:
 			w.WriteHeader(404)
 		}
@@ -167,7 +167,7 @@ func TestExportPlanToolsBelongToLocalAgent(t *testing.T) {
 	g.Tools = []object{{"slug": "lookup", "spec": object{}}, {"slug": "other", "spec": object{}}}
 	g.Agents = []object{{"slug": "support", "spec": object{"tools": []any{object{"slug": "lookup"}}}}}
 	rule := object{"tools": object{"allowed": []any{object{"slug": "lookup"}}}}
-	g.Applications = []object{{"slug": "product", "spec": object{"models": object{}, "agents": object{"main": object{"agent": object{"slug": "support"}}}, "plans": object{"plus": object{"agents": object{"main": rule}}}}}}
+	g.Apps = []object{{"slug": "product", "spec": object{"models": object{}, "agents": object{"main": object{"agent": object{"slug": "support"}}}, "plans": object{"plus": object{"agents": object{"main": rule}}}}}}
 	if e := validateExportGraph(g); e != nil {
 		t.Fatal(e)
 	}
@@ -181,14 +181,14 @@ func TestActualPullPreservesLocatorsThroughAliasAndDetectsChangedBindings(t *tes
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	g := emptyGraph()
-	g.Applications = []object{{"slug": "product", "archived": true, "spec": object{"name": "Product", "models": object{}, "agents": object{}, "tool_endpoint": object{"url_source": "env"}}}}
+	g.Apps = []object{{"slug": "product", "archived": true, "spec": object{"name": "Product", "models": object{}, "agents": object{}, "tool_endpoint": object{"url_source": "env"}}}}
 	local := emptyGraph()
-	local.Applications = []object{maps.Clone(g.Applications[0])}
-	local.Applications[0]["slug"] = "old_product"
-	bindings := []any{object{"kind": "application", "slug": "product", "id": "app_0000000000000001"}, object{"kind": "application", "slug": "old_product", "id": "app_0000000000000001"}}
+	local.Apps = []object{maps.Clone(g.Apps[0])}
+	local.Apps[0]["slug"] = "old_product"
+	bindings := []any{object{"kind": "app", "slug": "product", "id": "app_0000000000000001"}, object{"kind": "app", "slug": "old_product", "id": "app_0000000000000001"}}
 	for _, changed := range []bool{false, true} {
 		root := t.TempDir()
-		files, e := render(local, map[string]string{"application/old_product/tool_endpoint/url": "MY_URL"})
+		files, e := render(local, map[string]string{"app/old_product/tool_endpoint/url": "MY_URL"})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -205,7 +205,7 @@ func TestActualPullPreservesLocatorsThroughAliasAndDetectsChangedBindings(t *tes
 				reads++
 				bs := append([]any{}, bindings...)
 				if changed && reads == 2 {
-					bs[1] = object{"kind": "application", "slug": "old_product", "id": "app_0000000000000002"}
+					bs[1] = object{"kind": "app", "slug": "old_product", "id": "app_0000000000000002"}
 				}
 				io.WriteString(w, wire(object{"version": 1, "bindings": bs}))
 			case strings.HasSuffix(r.URL.Path, "/stack"):
@@ -243,11 +243,11 @@ func TestActualPullPreservesLocatorsThroughAliasAndDetectsChangedBindings(t *tes
 				t.Fatal(e)
 			}
 			i, e := inspect(root)
-			if e != nil || wire(i.locators) != `{"application/product/tool_endpoint/url":"MY_URL"}` {
+			if e != nil || wire(i.locators) != `{"app/product/tool_endpoint/url":"MY_URL"}` {
 				t.Fatal(i, e)
 			}
-			if _, e := os.Stat(filepath.Join(root, "applications/old_product.yaml")); !os.IsNotExist(e) {
-				t.Fatal("renamed Application file kept", e)
+			if _, e := os.Stat(filepath.Join(root, "apps/old_product.yaml")); !os.IsNotExist(e) {
+				t.Fatal("renamed App file kept", e)
 			}
 		}
 		b, e := os.ReadFile(filepath.Join(root, "unknown.txt"))
@@ -362,7 +362,7 @@ func TestActualPullPreservesSchemaScalarMeaning(t *testing.T) {
 	}
 }
 
-func TestExportApplicationCompleteReferencesAndLifecycle(t *testing.T) {
+func TestExportAppCompleteReferencesAndLifecycle(t *testing.T) {
 	local := func(agent string) object { return object{"agent": object{"slug": agent}} }
 	for _, tc := range []struct {
 		name                                     string
@@ -379,12 +379,12 @@ func TestExportApplicationCompleteReferencesAndLifecycle(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			writeFiles(t, root, map[string]string{"applications/product.yaml": applicationYAML})
+			writeFiles(t, root, map[string]string{"apps/product.yaml": appYAML})
 			g, err := load(root, nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			a := g.group("application")[0]
+			a := g.group("app")[0]
 			a["archived"] = tc.appArchived
 			obj(a["spec"])["models"] = tc.models
 			obj(a["spec"])["agents"] = tc.agents
@@ -393,13 +393,13 @@ func TestExportApplicationCompleteReferencesAndLifecycle(t *testing.T) {
 			}
 			err = validateExportGraph(g)
 			if (err == nil) != tc.valid {
-				t.Fatal("wrong complete Application validation", err)
+				t.Fatal("wrong complete App validation", err)
 			}
 		})
 	}
 }
 
-func TestApplicationSemanticSetsAndAccurateErasureScope(t *testing.T) {
+func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 	ref := func(name string) object { return object{"slug": name} }
 	before := object{
 		"models": object{"fast": object{"model": ref("economy")}},
@@ -419,9 +419,9 @@ func TestApplicationSemanticSetsAndAccurateErasureScope(t *testing.T) {
 		},
 	}
 	plan := object{"changes": []any{
-		object{"kind": "application", "slug": "product", "operation": "DELETE", "runtime_cascade": true},
+		object{"kind": "app", "slug": "product", "operation": "DELETE", "runtime_cascade": true},
 		object{"kind": "agent", "slug": "old", "operation": "DELETE", "erasure_scope": []any{"configuration"}},
-		object{"kind": "application", "slug": "other", "operation": "UPDATE", "before": before, "after": after},
+		object{"kind": "app", "slug": "other", "operation": "UPDATE", "before": before, "after": after},
 	}}
 	out := semantic(plan)
 	for _, want := range []string{
@@ -433,7 +433,7 @@ func TestApplicationSemanticSetsAndAccurateErasureScope(t *testing.T) {
 		`plans.old: {} → null`,
 		"removed Plans deny tokens and queued inputs bound to them",
 		"local Agent changes apply to queued inputs at Run start",
-		"IRREVERSIBLE Application-owned Users/conversations/Files", "IRREVERSIBLE Agent-owned configuration", "ordinary conversation history preserved", "physical cleanup asynchronous",
+		"IRREVERSIBLE App-owned Users/conversations/Files", "IRREVERSIBLE Agent-owned configuration", "ordinary conversation history preserved", "physical cleanup asynchronous",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %s in %s", want, out)
@@ -444,7 +444,7 @@ func TestApplicationSemanticSetsAndAccurateErasureScope(t *testing.T) {
 			t.Errorf("unexpected %s in %s", unwanted, out)
 		}
 	}
-	if strings.Index(out, "DELETE agent") > strings.Index(out, "UPDATE application") {
+	if strings.Index(out, "DELETE agent") > strings.Index(out, "UPDATE app") {
 		t.Fatal("wrong semantic order", out)
 	}
 	if got := differences([]any{"smart", "fast"}, []any{"fast", "smart"}, "plans.p.agents.main.models.allowed"); len(got) != 0 {
@@ -456,7 +456,7 @@ func TestApplicationSemanticSetsAndAccurateErasureScope(t *testing.T) {
 	}
 }
 
-func TestApplicationWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
+func TestAppWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, tc := range []struct {
@@ -465,24 +465,24 @@ func TestApplicationWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
 		plans, writes          int
 	}{
 		{"empty prune is not delete all", "", "no resource definitions", true, true, 0, 0},
-		{"omitted application", modelYAML, "stack_prune_required", false, true, 1, 0},
+		{"omitted app", modelYAML, "stack_prune_required", false, true, 1, 0},
 		{"prune allows omission", modelYAML, "", true, true, 1, 1},
-		{"malformed application read-set", applicationYAML, "invalid_response", false, false, 1, 0},
-		{"complete application read-set", applicationYAML, "", false, true, 1, 1},
+		{"malformed app read-set", appYAML, "invalid_response", false, false, 1, 0},
+		{"complete app read-set", appYAML, "", false, true, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			definition := tc.definition
 			if definition != "" {
 				path := "models/smart.yaml"
-				if definition == applicationYAML {
+				if definition == appYAML {
 					definition = strings.Replace(definition, "name: product", "name: saved", 1)
-					path = "applications/saved.yaml"
+					path = "apps/saved.yaml"
 				}
 				writeFiles(t, root, map[string]string{path: definition})
 			}
 			plans, writes := 0, 0
-			binding := object{"kind": "application", "slug": "saved", "id": "app_0123456789ABCDEF"}
+			binding := object{"kind": "app", "slug": "saved", "id": "app_0123456789ABCDEF"}
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.URL.Path == "/v0/auth/identity":
@@ -500,7 +500,7 @@ func TestApplicationWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
 					readSet := obj(v)
 					if tc.completeReadSet {
 						readSet["bindings"] = append(list(readSet["bindings"]), binding)
-						readSet["resources"] = append(list(readSet["resources"]), object{"kind": "application", "id": binding["id"], "etag": "opaque"})
+						readSet["resources"] = append(list(readSet["resources"]), object{"kind": "app", "id": binding["id"], "etag": "opaque"})
 					} else {
 						delete(readSet, "resources")
 					}
