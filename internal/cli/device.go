@@ -226,7 +226,7 @@ func exchange(ctx context.Context, device object, clock deviceClock) (string, er
 		case "access_denied":
 			return "", commandError("validation_failed", "Device consent denied", 3)
 		}
-		return "", errors.New("Device exchange failed; check Console PAT inventory before starting another login")
+		return "", errors.New("Device exchange failed; check personal access tokens in Aimount Cloud before starting another login")
 	}
 	return "", errors.New("Device request expired")
 }

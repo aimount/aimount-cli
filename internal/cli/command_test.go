@@ -423,6 +423,9 @@ func TestProjectCreationBoundaries(t *testing.T) {
 			if json.Unmarshal(out.Bytes(), &result) != nil || strings.Contains(out.String(), "private-field") || stderr.Len() != 0 || writes != wantWrites || !bytes.Equal(before, after) || string(saved) != old {
 				t.Fatal("unsafe output, context or unexpected write", writes, out.String(), stderr.String())
 			}
+			if scenario == "unknown selector" && !strings.Contains(str(obj(result["error"])["message"]), "aimount project list --org id:"+org) {
+				t.Fatal("lookup guidance points to the wrong Organization")
+			}
 			if want == "" {
 				if exit != 0 || obj(obj(result["result"])["project"])["id"] != id {
 					t.Fatal(out.String())

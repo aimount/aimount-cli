@@ -318,7 +318,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 		t.Fatalf("missing plan or premature mutation: %q, writes %d before/%d after", preview, writesBefore, writes.Load())
 	}
 	data, err := os.ReadFile(receipt)
-	if err != nil || !strings.HasSuffix(string(data), "\n  CREATE app app_0123456789ABCDEF\n") || bytes.Contains(data, []byte("[y/N]")) {
+	if err != nil || !strings.HasSuffix(string(data), "\n  CREATE app app_0123456789ABCDEF\nNext: aimount app connect product\n") || bytes.Contains(data, []byte("[y/N]")) {
 		t.Fatalf("invalid stdout receipt: %v %q", err, data)
 	}
 }

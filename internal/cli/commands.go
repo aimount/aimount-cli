@@ -19,6 +19,7 @@ type Result struct {
 	Command  string
 	Value    any
 	Warnings []string
+	Next     string
 }
 type runner struct {
 	ctx    context.Context
@@ -456,7 +457,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if chosen == nil {
-			return bad("organization_required", "Create an Organization or obtain access in Console")
+			return bad("organization_required", "Obtain Organization access in Aimount Cloud, then run aimount org switch")
 		}
 		if !idValid(str(chosen["id"]), "org") {
 			return result, &APIError{Status: 200, Code: "invalid_response"}
@@ -770,6 +771,13 @@ func (r *runner) run(o Options) (Result, error) {
 			out := object{"target": v}
 			for k, v := range ack {
 				out[k] = v
+			}
+			if ack["changed"] == true && len(loaded.Apps) == 1 && loaded.Apps[0]["archived"] != true {
+				for _, change := range objects(plan["changes"]) {
+					if change["kind"] == "app" && change["operation"] == "CREATE" && change["slug"] == loaded.Apps[0]["slug"] {
+						result.Next = "aimount app connect " + str(change["slug"])
+					}
+				}
 			}
 			return finish("apply", out)
 		}

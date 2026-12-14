@@ -33,7 +33,7 @@ aimount pull                    # Download complete configuration
 # Edit models/, tools/, agents/, apps/
 aimount plan
 aimount apply                   # Review and confirm; there is no push command
-aimount pull --yes            # Replace local edits with current saved state
+aimount pull --yes              # Replace local edits with current saved state
 ```
 
 `--dir` (`-d`) selects a Stack directory. Otherwise commands use `./aimount/`
@@ -114,10 +114,9 @@ code (text stderr or JSON `error.details.fields`), never supplied values.
 Local JSON `diagnostics` include a stable `code` (for example `invalid_syntax`
 or `invalid_schema`), `category`, `file` and a human-readable `message`.
 
-API derives missing retain/remove
-credential intentions; new keyed members still need explicit environment-backed
-replacement values. Pull retains staged complete-graph validation and atomic
-reviewed replacement (use `--yes` to skip confirmation), including matching local `var` and unmanaged files.
+Only `apply` supplies requested provider keys, from named variables or hidden
+input after review. After creating a single active App, text output suggests
+`aimount app connect <slug>`; it never runs the next command for you.
 
 Device login requires a real terminal and validated HTTPS, even locally. It opens
 the OS browser, prints the manual URL/code, polls serially and refuses redirects.
@@ -348,8 +347,8 @@ text and JSON without showing either address. Generated variable names skip reta
 Pull never writes an env-backed
 URL: it keeps a matching local `var`, otherwise it writes `AIMOUNT_APP_<length>_<NAME>_13_TOOL_ENDPOINT_URL`
 (for `paperdesk`: `AIMOUNT_APP_9_PAPERDESK_13_TOOL_ENDPOINT_URL`).
-Signing secrets are managed in the App and never appear in files, plans or pull
-output; the CLI has no secret commands.
+Webhook signing secrets never appear in Stack files, plans or pull output.
+Use `app webhook-secret` or `app connect` separately.
 
 Plan output shows changed fields, keys and set differences rather than list
 positions, plus the effective Model set of local Agents that inherit
@@ -377,7 +376,7 @@ instructions, orphan owned files and empty roots fail. Integer fields reject
 genuine fractions before conversion; schema numeric tokens remain exact.
 `project.yaml` is unsupported for plan/apply and preserved by pull. All discovered
 resources are authoritative: omitted saved parents need explicit irreversible
-`--prune`, independent of approval. Renames remain Console/API operations;
+`--prune`, independent of approval. Rename resources in Aimount Cloud or through the API;
 existing aliases are resolved through fresh server bindings. Editing a `slug` in
 YAML does not rename a resource. Pull writes current primary slugs.
 App omission requires `--prune` and authorizes erasure of its Users,
@@ -387,7 +386,7 @@ prune; it does not erase conversations. Physical cleanup remains asynchronous.
 
 Stack requests and export require an explicit `apps` array, even when
 empty, alongside `models`, `tools` and `agents`. Apps also participate in
-the complete identity bindings and resource ETag read-set; runtime keys, Users
+the complete identity bindings and resource ETag read-set; App API keys, Users
 and Sessions never enter Stack configuration. Storages are referenced by slug,
 not managed or pruned by Stack. Reviewed bindings preserve the stable `sto_` ID,
 even for unused Storages; replacing a Storage under its slug requires a new plan.

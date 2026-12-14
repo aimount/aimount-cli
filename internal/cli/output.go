@@ -49,13 +49,11 @@ func printText(out io.Writer, result Result) {
 		line("Account", obj(obj(value["identity"])["principal"])["user_id"])
 		line("Credential", value["credential_source"])
 		permissions()
-		if result.Command == "auth login" {
-			if org := obj(value["organization"]); org != nil {
-				line("Organization", str(org["name"])+" ("+str(org["id"])+")")
-				fmt.Fprintln(out, "Signed in. Use 'aimount link' to select a Project.")
-			} else {
-				fmt.Fprintln(out, "Signed in.")
-			}
+		if org := obj(value["organization"]); org != nil {
+			line("Organization", str(org["name"])+" ("+str(org["id"])+")")
+			fmt.Fprintln(out, "Signed in. Next: aimount link")
+		} else {
+			fmt.Fprintln(out, "Signed in.")
 		}
 	case "auth logout":
 		fmt.Fprintln(out, "Local authorization removed. Server PATs were not revoked.")
@@ -113,7 +111,7 @@ func printText(out io.Writer, result Result) {
 		}
 		line("Credential", value["credential_source"])
 		if result.Command == "link" {
-			fmt.Fprintln(out, "Project linked. Next: aimount plan to review local configuration, or aimount pull to download it.")
+			fmt.Fprintln(out, "Project linked. Next: aimount apply to review local changes, or aimount pull to download saved configuration.")
 		} else if value["project"] == nil {
 			fmt.Fprintln(out, "No Project selected. Run 'aimount link'.")
 		}
@@ -177,6 +175,7 @@ func printText(out io.Writer, result Result) {
 		for _, resource := range objects(value["resources"]) {
 			fmt.Fprintf(out, "  %s %s %s\n", textValue(str(resource["operation"])), textValue(str(resource["kind"])), textValue(str(resource["id"])))
 		}
+		line("Next", result.Next)
 	case "pull":
 		if value["recovered"] == true {
 			fmt.Fprintln(out, "Local pull recovery complete. No remote changes made.")

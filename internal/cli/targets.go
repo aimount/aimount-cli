@@ -59,7 +59,7 @@ func (c *Client) projectID(ctx context.Context, selector, organization string) (
 			return str(item["id"]), nil
 		}
 	}
-	return "", commandError("project_not_found", "Project not found. Run 'aimount project list' in the selected Organization.", 1)
+	return "", commandError("project_not_found", "Project not found in "+organization+". Run 'aimount project list --org id:"+organization+"'.", 1)
 }
 
 func (r *runner) createProject(c *Client, identity object, org string, o Options) (object, error) {
