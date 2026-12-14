@@ -195,17 +195,12 @@ Model, Tool, Agent and App YAML envelopes contain `version: 1`, lowercase
 in URL or YAML references; `spec.name` is its human-readable name. Agents have an
 optional `description`, and refer to Tools by slug or `{slug, contract}`.
 Nested `tool_contract` envelopes still use `name`, which Tool `current_contract`
-selects. Model Connections use `slug` and `name`. Models and Plans
-belong to Apps. Agent `spec.models`, `agents/*/policies/` directories and
-App `agents` reference arrays from the previous format fail with a
-diagnostic; nothing is converted, so move them into `apps/*.yaml` by hand.
-
-Apps use `kind: app`, a `slug`, and a `spec` with `name`,
-`models` and `agents` dictionaries, optional `default_model`,
-and optional `plans` with `default_plan`. Dictionary keys are App-local
-(`^[a-z][a-z0-9_]{0,62}$`, at most 100 each, no rename or aliases); values refer
-to Project Models, Agents, Storages and Tools by slug. One Project Agent
-may appear under several local keys with different settings.
+selects. Model Connections use `slug` and `name`. Models and Agents belong to a Project. Apps bind them using lists of objects.
+Each `model` or `agent` references its Project slug. The local name defaults to that
+slug; use `as` to choose another. Local names are unique within each list (up to 100).
+`pull` emits `as` only when the local name differs from the current Project slug.
+A Project Agent can appear more than once with different settings. Plan names
+and their local Agent rules remain mappings.
 
 ```yaml
 version: 1
@@ -214,20 +209,20 @@ slug: paperdesk
 spec:
   name: Paperdesk Assistant
   models:
-    fast:
-      model: economy_model
-    smart:
-      model: reasoning_model
+    - model: economy_model
+      as: fast
+    - model: reasoning_model
+      as: smart
   default_model: fast            # required with two or more Models
   agents:
-    form:
-      agent: form_assistant
+    - agent: form_assistant
+      as: form
       models:                    # explicit set; does not follow later additions
         - fast
       storages:
         - document_templates
-    main:
-      agent: main_assistant      # omitted models inherit every App Model
+    - agent: main_assistant
+      as: main      # omitted models inherit every App Model
       storages:
         - product_documentation
       memory: read_write         # none (default), read or read_write
@@ -274,7 +269,7 @@ the file carries no Users, assignments, Memory records or runtime data. Pull sor
 dictionaries and sets, and keeps omitted local Agent `models`/`default_model`
 omitted, since only omission inherits later App Models. Only fixed-depth `.yaml` files
 participate; `.yml` and deeper examples remain unmanaged. An empty App
-uses `models: {}` and `agents: {}`.
+uses `models: []` and `agents: []`.
 
 Optional `tool_endpoint` receives every `server_webhook` Tool call of the
 App's local Agents; the receiver routes by `tool.id` or `tool.invocation_name`. Use

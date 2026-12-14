@@ -439,8 +439,8 @@ kind: app
 slug: product
 spec:
   name: Product assistant
-  models: {}
-  agents: {}
+  models: []
+  agents: []
 `
 
 // paperdeskYAML is the canonical pull form of paperdeskAuthored: dictionaries
@@ -451,26 +451,26 @@ slug: paperdesk
 spec:
   name: Paperdesk Assistant
   models:
-    fast:
-      model: economy_model
-    smart:
-      model: reasoning_model
+    - model: economy_model
+      as: fast
+    - model: reasoning_model
+      as: smart
   default_model: fast
   agents:
-    form:
-      agent: form_assistant
+    - agent: form_assistant
+      as: form
       models:
         - fast
       storages:
         - document_templates
-    main:
-      agent: main_assistant
+    - agent: main_assistant
+      as: main
       storages:
         - document_templates
         - product_documentation
       memory: read_write
-    text:
-      agent: form_assistant
+    - agent: form_assistant
+      as: text
       models:
         - fast
         - smart
@@ -527,20 +527,20 @@ slug: paperdesk
 spec:
   name: Paperdesk Assistant
   models:
-    smart: {model: reasoning_model}
-    fast: {model: economy_model}
+    - {model: reasoning_model, as: smart}
+    - {model: economy_model, as: fast}
   default_model: fast
   agents:
-    main:
+    - as: main
       memory: read_write
       agent: main_assistant
       storages: [product_documentation, document_templates]
-    form:
-      agent: form_assistant
+    - agent: form_assistant
+      as: form
       models: [fast]
       storages: [document_templates]
-    text:
-      agent: form_assistant
+    - agent: form_assistant
+      as: text
       models: [smart, fast]
       default_model: fast
       storages: []
@@ -595,15 +595,15 @@ func TestAppFilesStrictFixedDepthAndCanonical(t *testing.T) {
 		t.Fatal("archived lifecycle lost", files, err)
 	}
 	for _, raw := range []string{
-		strings.Replace(appYAML, "  agents: {}\n", "", 1),
-		strings.Replace(appYAML, "  models: {}\n", "", 1),
-		strings.Replace(appYAML, "agents: {}", "agents: null", 1),
-		strings.Replace(appYAML, "agents: {}", "agents: {main: {agent: main, id: agt_0123456789ABCDEF}}", 1),
-		strings.Replace(appYAML, "agents: {}", "agents: {Main: {agent: main}}", 1),
-		strings.Replace(appYAML, "agents: {}", "agents: {main: {agent: {slug: main}}}", 1),
-		strings.Replace(appYAML, "agents: {}", "agents: {}\n  description: unsupported", 1),
-		strings.Replace(appYAML, "agents: {}", "agents: {}\n  type: assistant", 1),
-		strings.Replace(appYAML, "agents: {}", "agents: {}\n  archived: true", 1),
+		strings.Replace(appYAML, "  agents: []\n", "", 1),
+		strings.Replace(appYAML, "  models: []\n", "", 1),
+		strings.Replace(appYAML, "agents: []", "agents: null", 1),
+		strings.Replace(appYAML, "agents: []", "agents: {main: {agent: main, id: agt_0123456789ABCDEF}}", 1),
+		strings.Replace(appYAML, "agents: []", "agents: {Main: {agent: main}}", 1),
+		strings.Replace(appYAML, "agents: []", "agents: {main: {agent: {slug: main}}}", 1),
+		strings.Replace(appYAML, "agents: []", "agents: []\n  description: unsupported", 1),
+		strings.Replace(appYAML, "agents: []", "agents: []\n  type: assistant", 1),
+		strings.Replace(appYAML, "agents: []", "agents: []\n  archived: true", 1),
 		strings.Replace(appYAML, "spec:", "archived: 1\nspec:", 1),
 		strings.Replace(appYAML, "slug: product", "slug: Product", 1),
 		strings.Replace(appYAML, "slug: product", "name: product", 1),
@@ -618,6 +618,37 @@ func TestAppFilesStrictFixedDepthAndCanonical(t *testing.T) {
 	writeFiles(t, root, map[string]string{"apps/renamed.yaml": appYAML, "apps/duplicate.yaml": appYAML})
 	if _, err := load(root, nil, false); err == nil {
 		t.Fatal("duplicate App technical name accepted")
+	}
+}
+
+func TestAppBindingDefaultsAndRenames(t *testing.T) {
+	root := t.TempDir()
+	yaml := strings.Replace(appYAML, "models: []\n  agents: []", "models: [{model: fast}]\n  agents: [{agent: support}]", 1)
+	writeFiles(t, root, map[string]string{"apps/product.yaml": yaml})
+	g, err := load(root, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := obj(g.Apps[0]["spec"])
+	obj(obj(obj(spec["agents"])["support"])["agent"])["slug"] = "customer_support"
+	files, err := render(g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := files["apps/product.yaml"]
+	if !strings.Contains(out, "- agent: customer_support\n      as: support") || strings.Count(out, "as:") != 1 {
+		t.Fatal(out)
+	}
+	writeFiles(t, root, files)
+	again, err := load(root, nil, false)
+	if err != nil || wire(again) != wire(g) {
+		t.Fatal("local name lost after rename", err)
+	}
+	for _, bad := range []string{"[support]", "[{agent: support}, {agent: backup, as: support}]", "{support: {agent: support}}"} {
+		writeFiles(t, root, map[string]string{"apps/product.yaml": strings.Replace(yaml, "[{agent: support}]", bad, 1)})
+		if _, err := load(root, nil, false); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }
 
@@ -648,8 +679,8 @@ func TestAppLocalValidationNamesTheField(t *testing.T) {
 	for _, tc := range []struct{ old, new, want string }{
 		// Effective defaults resolve exactly like the API domain.
 		{"      default_model: fast\n      storages: []\n", "      storages: []\n", ""},
-		{"    smart:\n      model: reasoning_model\n  default_model: fast\n  agents:\n    form:\n      agent: form_assistant\n      models:\n        - fast\n", "    smart:\n      model: reasoning_model\n    turbo:\n      model: turbo_model\n  default_model: turbo\n  agents:\n    form:\n      agent: form_assistant\n      models:\n        - fast\n        - smart\n", "spec.agents.form.default_model: required because spec.default_model is not in this local Agent's models"},
-		{"    smart:\n      model: reasoning_model\n  default_model: fast\n", "    smart:\n      model: reasoning_model\n    turbo:\n      model: turbo_model\n  default_model: turbo\n", ""},
+		{"    - model: reasoning_model\n      as: smart\n  default_model: fast\n  agents:\n    - agent: form_assistant\n      as: form\n      models:\n        - fast\n", "    - model: reasoning_model\n      as: smart\n    - model: turbo_model\n      as: turbo\n  default_model: turbo\n  agents:\n    - agent: form_assistant\n      as: form\n      models:\n        - fast\n        - smart\n", "spec.agents.form.default_model: required because spec.default_model is not in this local Agent's models"},
+		{"    - model: reasoning_model\n      as: smart\n  default_model: fast\n", "    - model: reasoning_model\n      as: smart\n    - model: turbo_model\n      as: turbo\n  default_model: turbo\n", ""},
 		{"      models:\n        - fast\n      storages:\n        - document_templates\n", "      models:\n        - fast\n      default_model: smart\n", "spec.agents.form.default_model: smart is not in the local Agent's models"},
 		{"              - fast\n          default_model: fast\n", "              - fast\n          default_model: smart\n", "spec.plans.plus.agents.main.default_model: smart is not in models.allowed"},
 		{"              - fast\n          default_model: fast\n", "              - fast\n          input: false\n          default_model: smart\n", ""},
@@ -674,12 +705,12 @@ func TestAppLocalValidationNamesTheField(t *testing.T) {
 		{"          requests: 10\n          period: 1m\n    plus:", "          requests: 10\n          period: 31d\n    plus:", "spec.plans.free.limits[0].period"},
 		{"          requests: 10\n          period: 1m\n    plus:", "          requests: 10\n          period: 1w\n    plus:", "spec.plans.free.limits[0].period"},
 		{"    pro:\n", "    pro:\n      archived: true\n", "spec.plans.pro: invalid or unknown fields"},
-		{"    fast:\n      model: economy_model\n", "    fast:\n      model: economy_model\n      default: true\n", "spec.models.fast: invalid or unknown fields"},
-		{"  agents:\n    form:", "  agents:\n    Form:", "spec.agents: invalid local key"},
+		{"    - model: economy_model\n      as: fast\n", "    - model: economy_model\n      as: fast\n      default: true\n", "spec.models.fast: invalid or unknown fields"},
+		{"      as: form", "      as: Form", "spec.agents[0].as"},
 		{"      memory: read_write\n", "      memory: write\n", "spec.agents.main.memory: expected none, read or read_write"},
 		{"          memory: read\n", "          memory: true\n", "spec.plans.plus.agents.main.memory: expected none, read or read_write"},
-		{"  models:\n    fast:\n      model: economy_model\n    smart:\n      model: reasoning_model\n  default_model: fast\n", "  models: {}\n", "spec.agents.form.models: unknown local key fast"},
-		{"  models:\n    fast:\n      model: economy_model\n    smart:\n      model: reasoning_model\n  default_model: fast\n  agents:\n    form:\n      agent: form_assistant\n      models:\n        - fast\n", "  models: {}\n  agents:\n    form:\n      agent: form_assistant\n", "spec.agents.form: requires at least one App Model"},
+		{"  models:\n    - model: economy_model\n      as: fast\n    - model: reasoning_model\n      as: smart\n  default_model: fast\n", "  models: []\n", "spec.agents.form.models: unknown local key fast"},
+		{"  models:\n    - model: economy_model\n      as: fast\n    - model: reasoning_model\n      as: smart\n  default_model: fast\n  agents:\n    - agent: form_assistant\n      as: form\n      models:\n        - fast\n", "  models: []\n  agents:\n    - agent: form_assistant\n      as: form\n", "spec.agents.form: requires at least one App Model"},
 	} {
 		if !strings.Contains(paperdeskYAML, tc.old) {
 			t.Fatalf("fixture lacks %q", tc.old)
@@ -697,7 +728,7 @@ func TestPreviousAgentAndAppFormatsFailClearly(t *testing.T) {
 		files map[string]string
 		want  string
 	}{
-		{map[string]string{"apps/product.yaml": strings.Replace(appYAML, "agents: {}", "agents: [{name: main}]", 1)}, "App Agent reference arrays are unsupported"},
+		{map[string]string{"apps/product.yaml": strings.Replace(appYAML, "agents: []", "agents: [{name: main}]", 1)}, "spec.agents[0].agent"},
 		{map[string]string{"agents/support/agent.yaml": "version: 1\nkind: agent\nslug: support\nspec:\n  name: Support\n  models: [smart]\n  tools: []\n", "agents/support/instruction.md": "Help\n"}, "spec.models is unsupported"},
 		{map[string]string{"agents/support/agent.yaml": "version: 1\nkind: agent\nslug: support\nspec:\n  name: Support\n  tools: []\n", "agents/support/instruction.md": "Help\n", "agents/support/policies/member.yaml": "version: 1\nkind: policy\nname: member\nspec: {}\n"}, "agents/support/policies: Agent Policies are unsupported"},
 	} {

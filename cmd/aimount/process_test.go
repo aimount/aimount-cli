@@ -103,7 +103,7 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 				if err := os.MkdirAll(filepath.Join(root, "apps"), 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Product\n  models: {}\n  agents: {}\n"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Product\n  models: []\n  agents: []\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +225,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "apps"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: {}\n  agents: {}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: []\n  agents: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	const readSet = `{"resources":[],"bindings":[],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[]}`
@@ -335,7 +335,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	const agentIntent = `"agents":[{"archived":false,"slug":"support","spec":{"instruction":"Help\n","name":"Support Assistant","tools":[{"contract":"v1","slug":"lookup"}]}}]`
 	os.MkdirAll(filepath.Join(root, "apps"), 0700)
 	appPath := filepath.Join(root, "apps/renamed.yaml")
-	os.WriteFile(appPath, []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: {}\n  agents: {}\n"), 0600)
+	os.WriteFile(appPath, []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: []\n  agents: []\n"), 0600)
 	plans := 0
 	type captured struct{ path, body, key string }
 	writes := []captured{}
@@ -468,11 +468,11 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(root, "apps/examples"), 0750); err != nil {
 				t.Fatal(err)
 			}
-			original := "version: 1\nkind: app\nslug: old\nspec: {name: Old, models: {}, agents: {}}\n"
+			original := "version: 1\nkind: app\nslug: old\nspec: {name: Old, models: [], agents: []}\n"
 			legacy := mode == "legacy-root-name" || mode == "legacy-spec-display-name"
 			malformed := mode == "malformed-managed-yaml"
 			if legacy || malformed {
-				original = strings.Replace(original, "agents: {}}", "agents: {}, tool_endpoint: {from_env: CUSTOM_TOOLS_URL}}", 1)
+				original = strings.Replace(original, "agents: []}", "agents: [], tool_endpoint: {from_env: CUSTOM_TOOLS_URL}}", 1)
 				if mode == "legacy-root-name" {
 					original = strings.Replace(original, "slug: old", "name: old", 1)
 				} else if malformed {
@@ -571,9 +571,9 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 			}
 			if publish {
 				data, err := os.ReadFile(filepath.Join(root, "apps/product.yaml"))
-				want := "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models: {}\n  agents: {}\n"
+				want := "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models: []\n  agents: []\n"
 				if mode == "connected" {
-					want = "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models:\n    fast:\n      model: smart\n  agents:\n    form:\n      agent: alpha\n      models:\n        - fast\n      storages:\n        - docs\n      memory: read_write\n    helper:\n      agent: zulu\n    main:\n      agent: zulu\n  plans:\n    plus:\n      display_name: Plus\n      agents:\n        form:\n          memory: read\n        main:\n          input: false\n      limits:\n        - agents:\n            - form\n            - helper\n          requests: 5\n          period: 1h\n"
+					want = "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models:\n    - model: smart\n      as: fast\n  agents:\n    - agent: alpha\n      as: form\n      models:\n        - fast\n      storages:\n        - docs\n      memory: read_write\n    - agent: zulu\n      as: helper\n    - agent: zulu\n      as: main\n  plans:\n    plus:\n      display_name: Plus\n      agents:\n        form:\n          memory: read\n        main:\n          input: false\n      limits:\n        - agents:\n            - form\n            - helper\n          requests: 5\n          period: 1h\n"
 				}
 				if err != nil || string(data) != want {
 					t.Fatal("noncanonical App published", err, string(data))

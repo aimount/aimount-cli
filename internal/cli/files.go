@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math/big"
@@ -382,13 +383,35 @@ func appSpec(v any, path string) object {
 		}
 		return n
 	}
-	if _, ok := obj(v)["agents"].([]any); ok {
-		fail(path, "spec.agents: App Agent reference arrays are unsupported; declare a mapping of local Agent keys")
+	localBindings := func(v any, kind string) object {
+		field := "spec." + kind + "s"
+		entries, ok := v.([]any)
+		if !ok || len(entries) > 100 {
+			fail(path, field+": expected a list of at most 100 bindings")
+		}
+		out := object{}
+		for i, raw := range entries {
+			item := obj(raw)
+			if item == nil {
+				fail(path, field+": expected a binding object")
+			}
+			local := name(item[kind], fmt.Sprintf("%s[%d].%s", field, i, kind))
+			if as, present := item["as"]; present {
+				local = name(as, fmt.Sprintf("%s[%d].as", field, i))
+			}
+			if _, exists := out[local]; exists {
+				fail(path, field+": duplicate local name "+local)
+			}
+			binding := maps.Clone(item)
+			delete(binding, "as")
+			out[local] = binding
+		}
+		return out
 	}
 	s := at(v, "name models default_model agents default_plan plans tool_endpoint", "name models agents", "spec")
 	display(s, "name", path)
 	out := object{"name": s["name"]}
-	models = dict(s["models"], "spec.models")
+	models = localBindings(s["models"], "model")
 	modelKeys := slices.Sorted(maps.Keys(models))
 	bindings := object{}
 	for _, k := range modelKeys {
@@ -405,7 +428,7 @@ func appSpec(v any, path string) object {
 	if !valid && len(modelKeys) >= 2 {
 		fail(path, "spec.default_model: required with two or more Models")
 	}
-	agents := dict(s["agents"], "spec.agents")
+	agents := localBindings(s["agents"], "agent")
 	agentKeys := slices.Sorted(maps.Keys(agents))
 	ceilings := map[string][]string{}
 	defaults := map[string]string{}
@@ -1123,7 +1146,9 @@ func orderedKeys(m object) []string {
 	case m["models"] != nil && m["agents"] != nil:
 		order = strings.Fields("name models default_model agents default_plan plans tool_endpoint")
 	case m["agent"] != nil:
-		order = strings.Fields("agent models default_model storages memory")
+		order = strings.Fields("agent as models default_model storages memory")
+	case m["model"] != nil:
+		order = []string{"model", "as"}
 	case m["requests"] != nil:
 		order = strings.Fields("agents requests period")
 	case m["agents"] != nil || m["limits"] != nil:
@@ -1251,22 +1276,24 @@ func authoredApp(slug string, s object, locs map[string]string) object {
 		return out
 	}
 	out := fields(s, "name", "default_model", "default_plan")
-	models := keyed{}
-	for k, b := range obj(s["models"]) {
-		models[k] = object{"model": obj(obj(b)["model"])["slug"]}
-	}
-	out["models"] = models
-	agents := keyed{}
-	for k, v := range obj(s["agents"]) {
-		a := obj(v)
-		local := fields(a, "models", "default_model", "memory")
-		local["agent"] = obj(a["agent"])["slug"]
-		if v, ok := a["storages"]; ok {
-			local["storages"] = slugs(v)
+	for _, kind := range []string{"model", "agent"} {
+		refs := obj(s[kind+"s"])
+		entries := make([]any, 0, len(refs))
+		for _, k := range slices.Sorted(maps.Keys(refs)) {
+			ref := obj(refs[k])
+			slug := str(obj(ref[kind])["slug"])
+			local := fields(ref, "models", "default_model", "memory")
+			local[kind] = slug
+			if k != slug {
+				local["as"] = k
+			}
+			if v, ok := ref["storages"]; ok {
+				local["storages"] = slugs(v)
+			}
+			entries = append(entries, local)
 		}
-		agents[k] = local
+		out[kind+"s"] = entries
 	}
-	out["agents"] = agents
 	if v, ok := s["plans"]; ok {
 		plans := keyed{}
 		for k, v := range obj(v) {
