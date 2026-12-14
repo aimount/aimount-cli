@@ -288,7 +288,7 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	configPath, authPath := filepath.Join(directory, "config.json"), filepath.Join(directory, "auth.json")
 	config := object{}
-	if !(o.API != "" && !slices.Contains([]string{"auth", "org", "project", "status", "link"}, o.Command)) {
+	if o.API == "" || o.Project != "" && nameRE.MatchString(o.Project) || slices.Contains([]string{"auth", "org", "project", "status", "link"}, o.Command) {
 		config, e = readState(configPath, "config")
 		if e != nil {
 			return result, e
@@ -348,7 +348,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	// Environment tokens and non-interactive login only verify existing authority.
-	needsConsent := !explicitToken && !o.NonInteractive && !hasAppCredentials(identity)
+	needsConsent := !explicitToken && !o.NonInteractive && !hasCLIGrants(identity)
 	if login && (token == "" || needsConsent) {
 		if o.NonInteractive {
 			return bad("interactive_login_required", "Run 'aimount auth login' in an interactive terminal or supply AIMOUNT_ACCESS_TOKEN")
@@ -370,8 +370,8 @@ func (r *runner) run(o Options) (Result, error) {
 		if r.ctx.Err() != nil {
 			return result, commandError("cancelled", "Device login cancelled; no local publication", 3)
 		}
-		if !hasAppCredentials(identity) {
-			return bad("app_credentials_required", "Device login did not grant App credential consent; saved authorization was not replaced")
+		if !hasCLIGrants(identity) {
+			return bad("device_consent_required", "Device login did not grant all requested permissions; saved authorization was not replaced")
 		}
 		if previousUser != "" && previousUser != obj(identity["principal"])["user_id"] {
 			return bad("account_changed", "Device consent came from a different account; saved authorization was not replaced")
@@ -413,7 +413,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if chosen == nil {
-			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in App, then run aimount org switch")
+			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in Aimount Cloud, then run aimount org switch")
 		}
 		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "organization": chosen})
 	}
@@ -473,6 +473,13 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 		return finish("org switch", object{"api": api, "organization": chosen})
 	}
+	if o.Command == "project" && o.Args[0] == "create" {
+		project, err := r.createProject(client, identity, organization, o)
+		if err != nil {
+			return result, err
+		}
+		return finish("project create", object{"api": api, "organization_id": organization, "project": project})
+	}
 	var bindingRoot *os.File
 	binding := object{}
 	if !(o.Project != "" && !slices.Contains([]string{"status", "link", "project"}, o.Command)) {
@@ -516,12 +523,17 @@ func (r *runner) run(o Options) (Result, error) {
 		if e != nil {
 			return result, e
 		}
-		chosen, e := r.selectItem(items, "Choose active Project", o, false)
+		items = append(items, object{"id": "new", "name": "Create Project"})
+		chosen, e := r.selectItem(items, "Choose active Project in "+organization, o, false)
 		if e != nil {
 			return result, e
 		}
-		if chosen == nil {
-			return bad("project_required", "Create a Project in Console")
+		if chosen["id"] == "new" {
+			chosen, e = r.createProject(client, identity, organization, o)
+			if e != nil {
+				return result, e
+			}
+			fmt.Fprintf(r.errOut, "Created Project %s. If linking does not complete, run 'aimount link id:%s'.\n", chosen["id"], chosen["id"])
 		}
 		projectID = str(chosen["id"])
 	}
@@ -544,6 +556,8 @@ func (r *runner) run(o Options) (Result, error) {
 	projectSource := "local binding"
 	if o.Project != "" {
 		projectSource = "--project/AIMOUNT_PROJECT"
+	} else if o.Command == "link" {
+		projectSource = "interactive"
 	}
 	target := object{"api": api, "project": project, "prune": o.Prune, "project_source": projectSource, "credential_source": source}
 	path := "/v0/projects/" + projectID + "/stack"
@@ -555,7 +569,17 @@ func (r *runner) run(o Options) (Result, error) {
 		v["saved_project"] = binding["project_id"]
 		return finish("status", v)
 	}
-	if o.Command == "app" || o.Command == "runtime-keys" || o.Command == "webhook-secrets" {
+	if o.Command == "model" {
+		if obj(identity["authentication"])["model_credentials"] != true {
+			return bad("model_credentials_required", "Use an access token granted Model credential management or run 'aimount auth login' to approve it")
+		}
+		v, err := r.model(client, o, projectID)
+		if err != nil {
+			return result, err
+		}
+		return finish("model "+o.Args[0], v)
+	}
+	if o.Command == "app" || o.Command == apiKeys || o.Command == webhookSecrets || o.Command == connect {
 		slug := o.App
 		if o.Command == "app" {
 			slug = o.Args[1]
@@ -582,12 +606,12 @@ func (r *runner) run(o Options) (Result, error) {
 		if o.Command == "app" {
 			return finish("app info", object{"app_id": app, "selector": slug, "project": project, "api": api})
 		}
-		if o.ExpectedAppID != "" && o.ExpectedAppID != app {
-			return result, commandError("app_changed", "The App slug no longer resolves to the expected ID", 2)
-		}
-		v, e := manageAppCredentials(r.ctx, client, o, projectID, app)
+		v, e := r.manageAppCredentials(client, o, projectID, app)
 		if e != nil {
 			return result, e
+		}
+		if o.Command == connect {
+			return finish(connect, v)
 		}
 		return finish(o.Command+" "+o.Args[0], v)
 	}
@@ -753,21 +777,26 @@ func (r *runner) run(o Options) (Result, error) {
 		if !ok || !a.Unknown || o.NonInteractive {
 			return result, e
 		}
-		fmt.Fprintln(r.errOut, "Outcome unknown. Leaving loses memory-only exact retry material; it does not cancel or roll back server effects.")
-		if a.RetryAfter > 0 {
-			d := time.Duration(a.RetryAfter * float64(time.Second))
-			if d < 0 {
-				d = time.Duration(1<<63 - 1)
-			}
-			if e = waitContext(r.ctx, d); e != nil {
-				return result, commandError("cancelled", "Cancelled; apply outcome remains unknown", 3)
-			}
-		}
-		if e = r.confirm("Retry the identical request/key/preconditions?", o, false); e != nil {
-			return result, e
+		if err := r.confirmRetry(o, a); err != nil {
+			return result, err
 		}
 	}
 }
+
+func (r *runner) confirmRetry(o Options, a *APIError) error {
+	fmt.Fprintln(r.errOut, "Outcome unknown. Leaving loses memory-only exact retry material; it does not cancel or roll back server effects.")
+	if a.RetryAfter > 0 {
+		d := time.Duration(a.RetryAfter * float64(time.Second))
+		if d < 0 {
+			d = time.Duration(1<<63 - 1)
+		}
+		if e := waitContext(r.ctx, d); e != nil {
+			return commandError("cancelled", "Cancelled; outcome remains unknown", 3)
+		}
+	}
+	return r.confirm("Retry the identical request/key/preconditions?", o, false)
+}
+
 func nullable(s string) any {
 	if s == "" {
 		return nil

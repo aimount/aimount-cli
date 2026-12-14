@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 func validSelector(s, prefix string) bool {
@@ -59,6 +60,65 @@ func (c *Client) projectID(ctx context.Context, selector, organization string) (
 		}
 	}
 	return "", commandError("project_not_found", "Project not found. Run 'aimount project list' in the selected Organization.", 1)
+}
+
+func (r *runner) createProject(c *Client, identity object, org string, o Options) (object, error) {
+	if !idValid(org, "org") {
+		return nil, commandError("organization_required", "Run 'aimount org switch' or specify --org", 1)
+	}
+	if obj(identity["authentication"])["project_create"] != true {
+		if _, explicit := r.env["AIMOUNT_ACCESS_TOKEN"]; explicit {
+			return nil, commandError("project_create_required", "AIMOUNT_ACCESS_TOKEN cannot create Projects. Use a token with project_create or unset it and run 'aimount auth login'.", 1)
+		}
+		return nil, commandError("project_create_required", "Run 'aimount auth login' to approve Project creation", 1)
+	}
+	name, slug := o.ProjectName, o.ProjectSlug
+	if o.NonInteractive && (name == "" || slug == "") {
+		return nil, commandError("project_input_required", "Provide --name and --slug to create a Project", 1)
+	}
+	var err error
+	if name == "" {
+		name, err = r.ask("Project name in "+org+":", o)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 256 {
+		return nil, commandError("project_name_invalid", "Provide a nonblank Project name of at most 256 characters", 1)
+	}
+	if slug == "" {
+		slug, err = r.ask("Project slug:", o)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !nameRE.MatchString(slug) {
+		return nil, commandError("project_slug_invalid", "Provide a Project slug starting with a lowercase letter, using lowercase letters, digits or underscores (max 63)", 1)
+	}
+	path, key, body := "/v0/organizations/"+org+"/projects", uuid(), wire(object{"name": name, "slug": slug})
+	for retried := false; ; retried = true {
+		project, err := c.request(r.ctx, "POST", path, body, key)
+		if err == nil {
+			if project["slug"] == slug && project["name"] == name {
+				return project, nil
+			}
+			err = &APIError{Status: 201, Code: "invalid_response", Unknown: true}
+		}
+		a, ok := err.(*APIError)
+		if !retried && (!ok || !a.Unknown) {
+			if ok && a.Code == "permission_denied" {
+				return nil, commandError(a.Code, "Cannot create a Project in "+org+". Check your Owner or Administrator role with 'aimount org list'.", 1)
+			}
+			if ok && a.Code == "slug_conflict" {
+				return nil, commandError(a.Code, "Project slug already in use in "+org+". Check 'aimount project list --org id:"+org+"' or choose another slug.", 2)
+			}
+			return nil, err
+		}
+		// A refusal of a retry does not establish the first request's outcome.
+		if !ok || !a.Unknown || o.NonInteractive || r.confirmRetry(o, a) != nil {
+			return nil, &CommandError{Code: "project_create_unknown", Message: "Project creation outcome unknown. Check 'aimount project list --org id:" + org + "' before trying again.", Exit: 1, Details: object{"unknown": true, "organization_id": org, "slug": slug}}
+		}
+	}
 }
 
 func (r *runner) reviewPull(o Options, api string, project object, before map[string]pullEntry, after map[string]string) error {

@@ -111,21 +111,33 @@ func TestCobraFlagCompatibility(t *testing.T) {
 }
 
 func TestCredentialNameArguments(t *testing.T) {
-	for _, group := range []string{"runtime-keys", "webhook-secrets"} {
+	for _, group := range []string{"api-key", "webhook-secret"} {
 		for _, args := range [][]string{
-			{"create", "--secret-file", "value"},
-			{"create", "--secret-file", "value", "--name", "unsafe/name"},
-			{"create", "--secret-file", "value", "--name", "one", "--name", "two"},
-			{"list", "--name", "one"},
-			{"revoke"},
-			{"revoke", "--name="},
-			{"revoke", "--name", "unsafe/name"},
-			{"revoke", "0000000000000001", "--name", "one"},
-			{"revoke", "0000000000000001", "--name="},
+			{"create", "shop", "-o", "value"},
+			{"create", "shop", "-o", "value", "--name", " invalid"},
+			{"create", "shop", "-o", "value", "--name", "one", "--name", "two"},
+			{"create", "shop", "--name", "one"},
+			{"list", "shop", "--name", "one"},
+			{"list"},
+			{"rotate", "shop"},
+			{"revoke", "shop"},
+			{"revoke", "shop", "--name", "backend"},
+			{"revoke", "shop", "0000000000000001", "--name", "one"},
+			{"revoke", "shop", "--id", "0000000000000001"},
 		} {
-			if _, err := parseOptions(append(append([]string{group}, args...), "--app", "paperdesk"), nil, false); err == nil {
+			if _, err := parseOptions(append([]string{"app", group}, args...), nil, false); err == nil {
 				t.Errorf("%s accepted %v", group, args)
 			}
+		}
+		for _, args := range [][]string{{"create", "shop"}, {"revoke", "shop"}, {"list", "id:app_0000000000000001"}, {"create", "shop", "-o", "new", "--name", "Мой backend"}} {
+			if _, err := parseOptions(append([]string{"app", group}, args...), nil, true); err != nil {
+				t.Errorf("refused %s %v: %v", group, args, err)
+			}
+		}
+	}
+	for _, args := range [][]string{{"app", "connect", "shop"}, {"app", "api-key", "create", "shop", "--name", "Backend"}} {
+		if _, err := parseOptions(args, map[string]string{"CI": "true"}, true); err == nil {
+			t.Error("CI permitted missing --out")
 		}
 	}
 }
@@ -287,6 +299,136 @@ func TestResolveAppOutput(t *testing.T) {
 				}
 			} else if exit != 1 || envelope["ok"] != false || obj(envelope["error"])["code"] != tc.wantError {
 				t.Fatalf("exit=%d stdout=%q want error %s", exit, &out, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestProjectCreationBoundaries(t *testing.T) {
+	const org = "org_0123456789ABCDEF"
+	const id = "prj_0123456789ABCDEF"
+	const created = `{"id":"` + id + `","organization_id":"` + org + `","slug":"store","name":"Store","status":"active","unknown":"private-field"}`
+	for _, scenario := range []string{"create", "missing slug", "no grant", "unknown", "retry denied", "wrong org", "unknown selector", "link write failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			root := t.TempDir()
+			binding := filepath.Join(root, ".aimount", "project.json")
+			const old = `{"project_id":"prj_0000000000000001"}`
+			if scenario != "link write failure" {
+				if err := os.MkdirAll(filepath.Dir(binding), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(binding, []byte(old), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writes := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v0/auth/identity":
+					grant := `,"project_create":true`
+					if scenario == "no grant" {
+						grant = `,"app_credentials":true,"model_credentials":true`
+					}
+					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+grant+`}}`)
+				case "GET /v0/organizations":
+					io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme"}],"next_cursor":null}`)
+				case "GET /v0/organizations/" + org + "/projects":
+					io.WriteString(w, `{"items":[],"next_cursor":null}`)
+				case "POST /v0/organizations/" + org + "/projects":
+					writes++
+					if scenario == "retry denied" && writes == 2 {
+						w.WriteHeader(403)
+						io.WriteString(w, `{"error":{"code":"permission_denied"}}`)
+						return
+					}
+					if scenario == "unknown" || scenario == "retry denied" {
+						w.WriteHeader(503)
+						io.WriteString(w, `{"error":{"code":"service_unavailable"}}`)
+						return
+					}
+					if scenario == "link write failure" {
+						if err := os.WriteFile(filepath.Dir(binding), []byte("occupied"), 0600); err != nil {
+							t.Error(err)
+						}
+					}
+					w.WriteHeader(201)
+					if scenario == "wrong org" {
+						io.WriteString(w, strings.Replace(created, org, "org_0000000000000002", 1))
+						return
+					}
+					io.WriteString(w, created)
+				case "GET /v0/projects/" + id:
+					io.WriteString(w, created)
+				default:
+					t.Error("unexpected request", r.Method, r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			dir, err := globalDirectory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(dir, "config.json")
+			selected := "org_0000000000000002"
+			if scenario == "link write failure" {
+				selected = org
+			}
+			if err := atomicJSON(config, object{"contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selected}}}); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(config)
+			env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic", "AIMOUNT_API_URL": server.URL}
+			var out, stderr bytes.Buffer
+			if scenario == "retry denied" {
+				r := runner{ctx: t.Context(), in: strings.NewReader("y\n"), errOut: &stderr, env: env}
+				_, err := r.run(Options{Command: "project", Args: []string{"create"}, Root: root, API: server.URL, Organization: "acme", ProjectName: "Store", ProjectSlug: "store"})
+				server.Close()
+				ce, ok := err.(*CommandError)
+				if !ok || ce.Code != "project_create_unknown" || writes != 2 || ce.Details["unknown"] != true {
+					t.Fatal("retry denial lost original uncertainty", err, writes)
+				}
+				return
+			}
+			if scenario == "link write failure" {
+				r := runner{ctx: t.Context(), in: strings.NewReader("1\nStore\nstore\n"), errOut: &stderr, env: env}
+				_, err := r.run(Options{Command: "link", Root: root, API: server.URL})
+				server.Close()
+				if err == nil || writes != 1 || !strings.Contains(stderr.String(), "aimount link id:"+id) {
+					t.Fatal("missing recovery after confirmed creation", err, stderr.String())
+				}
+				return
+			}
+			args := []string{"project", "create", "--org", "acme", "--json", "-d", root, "--name", "Store", "--slug", "store"}
+			want, wantWrites := "", 1
+			switch scenario {
+			case "missing slug":
+				args = args[:len(args)-2]
+				want, wantWrites = "project_input_required", 0
+			case "no grant":
+				want, wantWrites = "project_create_required", 0
+			case "unknown", "wrong org":
+				want = "project_create_unknown"
+			case "unknown selector":
+				args = []string{"link", "acme/missing", "--json", "-d", root}
+				want, wantWrites = "project_not_found", 0
+			}
+			exit := Main(t.Context(), args, env, os.Stdin, &out, &stderr)
+			server.Close()
+			after, _ := os.ReadFile(config)
+			saved, _ := os.ReadFile(binding)
+			var result object
+			if json.Unmarshal(out.Bytes(), &result) != nil || strings.Contains(out.String(), "private-field") || stderr.Len() != 0 || writes != wantWrites || !bytes.Equal(before, after) || string(saved) != old {
+				t.Fatal("unsafe output, context or unexpected write", writes, out.String(), stderr.String())
+			}
+			if want == "" {
+				if exit != 0 || obj(obj(result["result"])["project"])["id"] != id {
+					t.Fatal(out.String())
+				}
+			} else if exit == 0 || obj(result["error"])["code"] != want {
+				t.Fatal("wrong error", out.String())
 			}
 		})
 	}

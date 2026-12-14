@@ -215,7 +215,15 @@ func ttyCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/usr/bin/script", "-qefc", strings.Join(parts, " "), "/dev/null")
 }
 func isolatedEnv(home string, extra ...string) []string {
-	return append([]string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "PATH=" + os.Getenv("PATH")}, extra...)
+	env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "PATH=" + os.Getenv("PATH")}
+	for _, v := range extra {
+		if strings.HasPrefix(v, "PATH=") {
+			env[2] = v
+		} else {
+			env = append(env, v)
+		}
+	}
+	return env
 }
 
 func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
@@ -312,6 +320,83 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	data, err := os.ReadFile(receipt)
 	if err != nil || !strings.HasSuffix(string(data), "\n  CREATE app app_0123456789ABCDEF\n") || bytes.Contains(data, []byte("[y/N]")) {
 		t.Fatalf("invalid stdout receipt: %v %q", err, data)
+	}
+}
+
+func TestExecutableLinkCreateExactRetry(t *testing.T) {
+	bin := buildBinary(t)
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	const org = "org_0123456789ABCDEF"
+	const id = "prj_0123456789ABCDEF"
+	const project = `{"id":"` + id + `","organization_id":"` + org + `","slug":"store","name":"My Store","status":"active","unknown":"private-field"}`
+	type attempt struct{ body, key string }
+	var attempts []attempt
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","project_create":true}}`)
+		case "GET /v0/organizations/" + org:
+			io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
+		case "GET /v0/organizations/" + org + "/projects":
+			io.WriteString(w, `{"items":[],"next_cursor":null}`)
+		case "POST /v0/organizations/" + org + "/projects":
+			body, _ := io.ReadAll(r.Body)
+			attempts = append(attempts, attempt{string(body), r.Header.Get("Idempotency-Key")})
+			if len(attempts) == 1 {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(201)
+			io.WriteString(w, project)
+		case "GET /v0/projects/" + id:
+			io.WriteString(w, project)
+		default:
+			t.Error("unexpected request", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	env := isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+server.URL)
+	selectOrg := exec.CommandContext(ctx, bin, "org", "switch", "id:"+org)
+	selectOrg.Dir, selectOrg.Env = home, env
+	if out, err := selectOrg.CombinedOutput(); err != nil {
+		t.Fatalf("select Organization: %v %s", err, out)
+	}
+	cmd := ttyCommand(ctx, bin, "link")
+	cmd.Dir, cmd.Env = home, env
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out := &processOutput{notify: make(chan struct{}, 1)}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	binding := filepath.Join(home, ".aimount", "project.json")
+	for _, step := range []struct{ prompt, answer string }{{"Choose active Project", "1"}, {"Project name", "My Store"}, {"Project slug", "store"}, {"Retry the identical request", "y"}} {
+		for !strings.Contains(out.String(), step.prompt) {
+			select {
+			case <-out.notify:
+			case <-ctx.Done():
+				cmd.Wait()
+				t.Fatal("missing prompt", step.prompt, out.String())
+			}
+		}
+		if _, err := os.Stat(binding); !os.IsNotExist(err) {
+			t.Error("binding published before confirmed creation")
+		}
+		io.WriteString(in, step.answer+"\n")
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err, out.String())
+	}
+	server.Close()
+	data, err := os.ReadFile(binding)
+	if err != nil || strings.TrimSpace(string(data)) != `{"project_id":"`+id+`"}` || len(attempts) != 2 || attempts[0] != attempts[1] || attempts[0].key == "" || attempts[0].body != `{"name":"My Store","slug":"store"}` || strings.Contains(out.String(), "private-field") || !strings.Contains(out.String(), "Create Project") {
+		t.Fatal("creation did not preserve request and binding", err, out.String())
 	}
 }
 
@@ -739,7 +824,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 						}
 						return
 					}
-					io.WriteString(w, `{"token_type":"Bearer","scope":"app_credentials","expires_in":3600,"access_token":"`+token+`"}`)
+					io.WriteString(w, `{"token_type":"Bearer","scope":"app_credentials model_credentials project_create","expires_in":3600,"access_token":"`+token+`"}`)
 				case "/v0/oauth/device/cancel":
 					cancels++
 					io.WriteString(w, `{}`)
@@ -753,7 +838,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 					if r.Header.Get("Authorization") != "Bearer "+token {
 						t.Error("wrong PAT checked")
 					}
-					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","app_credentials":true}}`)
+					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","app_credentials":true,"model_credentials":true,"project_create":true}}`)
 				case "/v0/organizations":
 					io.WriteString(w, `{"items":[],"next_cursor":null}`)
 				default:
@@ -931,17 +1016,18 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 						if scenario != "other-login" {
 							t.Error("unexpected concurrent PAT")
 						}
-						scope = `,"app_credentials":true`
+						scope = `,"app_credentials":true,"model_credentials":true,"project_create":true`
 					case "Bearer " + oldPAT:
+						scope = `,"app_credentials":true`
 						if scenario == "expired" {
 							w.WriteHeader(401)
 							io.WriteString(w, `{"error":{"code":"invalid_credential"}}`)
 							return
 						}
 					case "Bearer " + newPAT:
-						scope = `,"app_credentials":true,"unknown":"` + newPAT + `"`
+						scope = `,"app_credentials":true,"model_credentials":true,"project_create":true,"unknown":"` + newPAT + `"`
 						if scenario == "missing-identity-grant" {
-							scope = ""
+							scope = `,"app_credentials":true,"model_credentials":true`
 						}
 						if scenario == "different-user" {
 							user = "usr_0000000000000001"
@@ -958,7 +1044,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 					}
 				case "/v0/oauth/device/authorization":
 					n := authorizations.Add(1)
-					if r.FormValue("scope") != "app_credentials" || r.FormValue("client_id") != "aimount-app-cli" {
+					if r.FormValue("scope") != "app_credentials model_credentials project_create" || r.FormValue("client_id") != "aimount-app-cli" {
 						t.Error("scope not requested with Device authorization")
 					}
 					code := strings.Repeat("b", 43)
@@ -988,7 +1074,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 					}
 					scope := ""
 					if scenario != "missing-grant" {
-						scope = `,"scope":"app_credentials"`
+						scope = `,"scope":"app_credentials model_credentials project_create"`
 					}
 					io.WriteString(w, `{"token_type":"Bearer","expires_in":3600,"access_token":"`+pat+`"`+scope+`}`)
 				default:
@@ -1090,7 +1176,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 			case "denied":
 				wantToken, wantError = oldPAT, "Device consent denied"
 			case "missing-grant", "missing-identity-grant":
-				wantToken, wantError = oldPAT, "did not grant App credential consent"
+				wantToken, wantError = oldPAT, "did not grant all requested permissions"
 			case "different-user":
 				wantToken, wantError = oldPAT, "different account"
 			case "logout":
@@ -1110,7 +1196,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 			status := exec.CommandContext(ctx, bin, "status", "--api-url", s.URL, "--json")
 			status.Env = env
 			out, err = status.CombinedOutput()
-			if err != nil || !bytes.Contains(out, []byte(`"app_credentials":true`)) || bytes.Contains(out, []byte(newPAT)) {
+			if err != nil || !bytes.Contains(out, []byte(`"project_create":true`)) || !bytes.Contains(out, []byte(`"model_credentials":true`)) || !bytes.Contains(out, []byte(`"app_credentials":true`)) || bytes.Contains(out, []byte(newPAT)) {
 				t.Fatal("status did not safely project consent", err)
 			}
 		})
@@ -1128,24 +1214,24 @@ func TestExecutableAppCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name, group, scenario, expectedCode string
 	}{
-		{"runtime", "runtime-keys", "success", ""},
-		{"webhook", "webhook-secrets", "success", ""},
-		{"scope", "runtime-keys", "unscoped", "app_credentials_required"},
-		{"app-guard", "runtime-keys", "guard", "app_changed"},
-		{"symlink", "runtime-keys", "symlink", "credential_file_exists"},
-		{"parent-symlink", "runtime-keys", "parent-symlink", "credential_file_unavailable"},
-		{"refusal", "webhook-secrets", "refusal", "tool_secret_limit"},
-		{"conflict", "runtime-keys", "conflict", "credential_name_conflict"},
-		{"unsafe-conflict-id", "webhook-secrets", "unsafe-conflict-id", "credential_name_conflict"},
-		{"server-error", "webhook-secrets", "server-error", "credential_create_unknown"},
-		{"lost-response", "webhook-secrets", "lost-response", "credential_create_unknown"},
-		{"crash", "runtime-keys", "crash", ""},
-		{"wrong-target", "runtime-keys", "wrong-target", "credential_create_unknown"},
-		{"wrong-token-id", "runtime-keys", "wrong-token-id", "credential_create_unknown"},
-		{"wrong-name", "webhook-secrets", "wrong-name", "credential_create_unknown"},
-		{"malformed-value", "webhook-secrets", "malformed-value", "credential_file_unconfirmed"},
-		{"race", "webhook-secrets", "race", "credential_file_unconfirmed"},
-		{"lost-stage", "runtime-keys", "lost-stage", "credential_file_unconfirmed"},
+		{"runtime", "api-key", "success", ""},
+		{"webhook", "webhook-secret", "success", ""},
+		{"scope", "api-key", "unscoped", "app_credentials_required"},
+		{"app-guard", "api-key", "guard", "app_not_found"},
+		{"symlink", "api-key", "symlink", "credential_file_exists"},
+		{"parent-symlink", "api-key", "parent-symlink", "credential_file_unavailable"},
+		{"refusal", "webhook-secret", "refusal", "tool_secret_limit"},
+		{"conflict", "api-key", "conflict", "credential_name_conflict"},
+		{"unsafe-conflict-id", "webhook-secret", "unsafe-conflict-id", "credential_name_conflict"},
+		{"server-error", "webhook-secret", "server-error", "credential_create_unknown"},
+		{"lost-response", "webhook-secret", "lost-response", "credential_create_unknown"},
+		{"crash", "api-key", "crash", ""},
+		{"wrong-target", "api-key", "wrong-target", "credential_create_unknown"},
+		{"wrong-token-id", "api-key", "wrong-token-id", "credential_create_unknown"},
+		{"wrong-name", "webhook-secret", "wrong-name", "credential_create_unknown"},
+		{"malformed-value", "webhook-secret", "malformed-value", "credential_file_unconfirmed"},
+		{"race", "webhook-secret", "race", "credential_file_unconfirmed"},
+		{"lost-stage", "api-key", "lost-stage", "credential_file_unconfirmed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -1164,7 +1250,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 			}
 			route := base + "/apps/" + app + "/tool-secrets"
 			value := "whsec_" + secret
-			runtimeKey := tc.group == "runtime-keys"
+			runtimeKey := tc.group == "api-key"
 			if runtimeKey {
 				route = base + "/apps/" + app + "/runtime-credentials"
 				tokenID := id
@@ -1173,11 +1259,11 @@ func TestExecutableAppCredentials(t *testing.T) {
 				}
 				value = "aim_runtime_" + tokenID + "_" + secret
 			}
-			meta := `{"id":"` + id + `","created_at":"` + stamp + `","app_id":"` + app + `","name":"local_backend","future_hash":"` + value + `"}`
+			meta := `{"id":"` + id + `","created_at":"` + stamp + `","app_id":"` + app + `","name":"Production backend","future_hash":"` + value + `"}`
 			if tc.scenario == "wrong-target" {
 				meta = strings.Replace(meta, app, "app_0000000000000001", 1)
 			} else if tc.scenario == "wrong-name" {
-				meta = strings.Replace(meta, "local_backend", "wrong_name", 1)
+				meta = strings.Replace(meta, "Production backend", "wrong_name", 1)
 			}
 			var posts atomic.Int32
 			var lists atomic.Int32
@@ -1201,7 +1287,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 				case "POST " + route:
 					attempt := posts.Add(1)
 					body, _ := io.ReadAll(r.Body)
-					if string(body) != `{"name":"local_backend"}` || r.Header.Get("Content-Type") != "application/json" {
+					if string(body) != `{"name":"Production backend"}` || r.Header.Get("Content-Type") != "application/json" {
 						t.Error("wrong credential create wire body")
 					}
 					entries, err := filepath.Glob(filepath.Join(home, ".aimount-credential-*"))
@@ -1308,12 +1394,12 @@ func TestExecutableAppCredentials(t *testing.T) {
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			expected := app
+			expected := "paperdesk"
 			if tc.scenario == "guard" {
-				expected = "app_0000000000000001"
+				expected = "id:app_0000000000000001"
 			}
 			command := func(action string, extra ...string) *exec.Cmd {
-				args := append([]string{tc.group, action, "--json", "--api-url", s.URL, "--project", "id:" + project, "--app", "paperdesk", "--expect-app-id", expected}, extra...)
+				args := append([]string{"app", tc.group, action, expected, "--json", "--api-url", s.URL, "--project", "id:" + project}, extra...)
 				cmd := exec.CommandContext(ctx, bin, args...)
 				cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic-PAT")
 				return cmd
@@ -1331,7 +1417,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 				if bytes.Contains(bytes.ToLower(raw), []byte(strings.ToLower(value))) || bytes.Contains(raw, []byte("future_hash")) || bytes.Contains(raw, []byte("synthetic-PAT")) {
 					t.Fatal("credential leaked in process output")
 				}
-				if json.Unmarshal(raw, &envelope) != nil || envelope.Command != tc.group+" "+action || envelope.Error.Code != expectedCode || (err != nil) != (expectedCode != "") {
+				if json.Unmarshal(raw, &envelope) != nil || envelope.Command != "app "+tc.group+" "+action || envelope.Error.Code != expectedCode || (err != nil) != (expectedCode != "") {
 					t.Fatalf("wrong %s envelope: %s, %v", action, raw, err)
 				}
 				switch expectedCode {
@@ -1352,7 +1438,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 				}
 				return envelope.Result
 			}
-			args := []string{"--secret-file", final, "--name", "local_backend"}
+			args := []string{"--out", final, "--name", "Production backend"}
 			cmd := command("create", args...)
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
@@ -1410,7 +1496,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 			}
 			if tc.expectedCode == "credential_name_conflict" {
 				text := command("create", args...)
-				text.Args = append(text.Args[:3], text.Args[4:]...) // Drop --json.
+				text.Args = append(text.Args[:5], text.Args[6:]...) // Drop --json.
 				raw, err := text.CombinedOutput()
 				if err == nil || !bytes.Contains(raw, []byte("credential_name_conflict")) || bytes.Contains(raw, []byte(id)) != (tc.scenario == "conflict") || bytes.Contains(raw, []byte(value)) {
 					t.Fatal("text did not report only safe conflict data", err)
@@ -1444,7 +1530,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 				if err != nil || statErr != nil || string(b) != value || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
 					t.Fatal("secret file missing, wrong, or not owner-only", err, statErr)
 				}
-				if result["id"] != id || result["app_id"] != app || result["name"] != "local_backend" {
+				if result["id"] != id || result["app_id"] != app || result["name"] != "Production backend" {
 					t.Fatal("create metadata missing")
 				}
 				raw, err := command("list").CombinedOutput()
@@ -1453,18 +1539,18 @@ func TestExecutableAppCredentials(t *testing.T) {
 				if runtimeKey {
 					pages = 2
 				}
-				if len(items) != int(pages) || items[len(items)-1].(map[string]any)["id"] != id || items[len(items)-1].(map[string]any)["name"] != "local_backend" || lists.Load() != pages {
+				if len(items) != int(pages) || items[len(items)-1].(map[string]any)["id"] != id || items[len(items)-1].(map[string]any)["name"] != "Production backend" || lists.Load() != pages {
 					t.Fatal("wrong list results")
 				}
-				raw, err = command("revoke", id).CombinedOutput()
+				raw, err = command("revoke", id, "--yes").CombinedOutput()
 				result = parse(raw, err, "revoke", "")
-				if result["id"] != id || result["revoked"] != true || revokes.Load() != 1 || lists.Load() != pages {
-					t.Fatal("exact-ID revoke did not bypass listing")
+				if result["id"] != id || result["revoked"] != true || revokes.Load() != 1 || lists.Load() != 2*pages {
+					t.Fatal("exact-ID revoke did not inspect the selected ID")
 				}
-				raw, err = command("revoke", "--name", "local_backend").CombinedOutput()
+				raw, err = command("revoke", "id:"+id, "-y").CombinedOutput()
 				result = parse(raw, err, "revoke", "")
-				if result["id"] != id || result["revoked"] != true || revokes.Load() != 2 || lists.Load() != 2*pages {
-					t.Fatal("revoke by name did not delete the exact unrevoked ID after all pages")
+				if result["id"] != id || result["revoked"] != true || revokes.Load() != 2 || lists.Load() != 3*pages {
+					t.Fatal("prefixed ID did not delete the exact unrevoked ID after all pages")
 				}
 			}
 		})

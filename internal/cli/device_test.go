@@ -73,7 +73,7 @@ func TestDeviceCompletionRelativeBackoffAndCancellation(t *testing.T) {
 		case 3:
 			return 400, object{"error": "slow_down"}, nil
 		default:
-			return 200, object{"token_type": "Bearer", "scope": appCredentialsScope, "expires_in": 10, "access_token": "aim_pat_0000000000000001_" + strings.Repeat("A", 43)}, nil
+			return 200, object{"token_type": "Bearer", "scope": cliScope, "expires_in": 10, "access_token": "aim_pat_0000000000000001_" + strings.Repeat("A", 43)}, nil
 		}
 	}}
 	_, e := exchange(context.Background(), object{"device_code": strings.Repeat("A", 43), "interval": 5, "expires_in": 600}, clock)
@@ -98,7 +98,7 @@ func TestDeviceCompletionRelativeBackoffAndCancellation(t *testing.T) {
 			return 200, object{}, nil
 		}
 		cancel()
-		return 200, object{"token_type": "Bearer", "scope": appCredentialsScope, "expires_in": 10, "access_token": "aim_pat_0000000000000001_" + strings.Repeat("A", 43)}, nil
+		return 200, object{"token_type": "Bearer", "scope": cliScope, "expires_in": 10, "access_token": "aim_pat_0000000000000001_" + strings.Repeat("A", 43)}, nil
 	}
 	_, e = exchange(ctx, object{"device_code": "a", "interval": 5, "expires_in": 60}, clock)
 	c, ok := e.(*CommandError)

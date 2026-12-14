@@ -50,6 +50,7 @@ aimount auth logout
 aimount org list
 aimount org switch id:org_0000000000000001
 aimount project list
+aimount project create --name "My Store" --slug my_store --org acme
 aimount link acme/store --dir ./stack
 aimount unlink --dir ./stack
 aimount status --dir ./stack
@@ -126,61 +127,123 @@ publication and attempts the cancellation endpoint once, for at most three
 seconds. Cancellation does not revoke a PAT already issued by the server. Lost
 token delivery is not retried or replaced automatically.
 
-## App credentials
+## Creating Projects
+
+`aimount project create` asks for the name and slug. In automation provide both
+`--name` and `--slug`. It creates a Project in the current Organization without
+changing your directory binding or saved context. `--org acme` or
+`--org id:org_0000000000000001` overrides the Organization for this call.
+Creation requires an approved token and a current Owner or Administrator role.
+
+To create and link in one step, run `aimount link` and choose **Create Project**.
+An unknown selector never creates anything. After a lost response, retry only
+the identical request at the prompt. Otherwise check `aimount project list`
+before starting another creation. If only linking fails, use the returned ID
+with `aimount link id:prj_0000000000000001` instead of creating another Project.
+
+## Model provider keys
+
+Use a PAT with `model_credentials`. These commands address a remote Model by slug
+or `id:mdl_…`; they do not read model YAML or apply the Stack.
+
+```sh
+aimount model info default
+aimount model status default
+aimount model test default --connection primary
+aimount model replace-key default --connection primary --test
+aimount model replace-key default --connection primary --from-env NEW_PROVIDER_KEY --yes --json
+```
+
+Select a Connection by slug when more than one exists. Replacement reads hidden
+input unless you name a variable with `--from-env`. The source is not consent.
+`test` uses the saved key; `replace-key --test` sends the new key for a potentially
+billable check before a separate write confirmation. `--yes` approves the requested
+actions. `--json` never prompts. If a replacement response is lost, only the
+current interactive process can offer the exact request again. Otherwise inspect
+status before taking further action.
+
+Keep earlier keys valid at the provider while `previous_runs` is positive. Zero
+only describes this Connection. Check other uses before revoking a key with its
+issuer; Aimount does not revoke it for you.
+
+## Device permissions
 
 Run `aimount auth login` in a terminal. Check the code and account in the browser
 before approving access. The CLI requests permission to list, create and revoke
-App API keys and webhook signing secrets. The API also checks your current
+App API keys and webhook signing secrets, manage Model credentials and create
+Projects. The API also checks your current
 role for each action. After browser login, the CLI reuses an accessible Organization
 for the same account, selects the only one, or asks you to choose.
 
-A saved token with this permission needs no new login. If it lacks permission,
+A saved token with all permissions needs no new login. If any are missing,
 interactive login requests consent again and replaces it only for the same account.
 Denial or a concurrent change leaves the current saved authorization intact.
 Replacing a local token does not revoke it on the server.
 
 For CI, supply a restricted personal token via `AIMOUNT_ACCESS_TOKEN`. Explicit tokens
 and non-interactive login only check existing permissions; neither opens a browser
-nor changes the saved login. `aimount status` shows the grant. In JSON, check
-`.result.identity.authentication.app_credentials`; absence means no grant.
+nor changes the saved login. `aimount status` shows the grants. In JSON, check
+`app_credentials`, `model_credentials` and `project_create` under
+`.result.identity.authentication`; absence means no grant.
+
+## App credentials
 
 ```sh
-mkdir -m 700 ./local-secrets  # Keep this directory out of version control
-# Use the linked Project or pass --project explicitly.
-aimount runtime-keys create --app paperdesk --name backend --secret-file ./local-secrets/runtime
+# Interactive: choose a clipboard or file, name the key and opt in to signing.
+aimount app connect paperdesk
+# CI: write only missing settings; omit --webhook-name for a text-only backend.
+aimount app connect id:app_0123456789ABCDEF --name "Production backend" \
+  --webhook-name "Production signing" -o .env.local --yes --json
 
-aimount webhook-secrets create --app paperdesk --name webhook --secret-file ./local-secrets/webhook
-
-aimount runtime-keys list --app paperdesk --json
-aimount webhook-secrets list --app paperdesk --json
-aimount runtime-keys revoke 0000000000000001 --app paperdesk
-aimount webhook-secrets revoke --name webhook --app paperdesk
+# Manual rotation: issue, switch and verify every receiver, then revoke the old ID.
+mkdir -m 700 ./local-secrets  # Keep secrets and dotenv files out of version control
+aimount app api-key create paperdesk --name "Backend v2" --out ./local-secrets/key
+aimount app webhook-secret create paperdesk --name "Signing v2" -o ./local-secrets/signing
+aimount app api-key list paperdesk --json
+aimount app webhook-secret list paperdesk --json
+aimount app api-key revoke paperdesk 0000000000000001 --yes
+aimount app webhook-secret revoke paperdesk id:0000000000000002 --yes
 ```
 
-Each command resolves the explicit slug or alias in the selected Project.
-Automation can pass `--expect-app-id` to reject a changed binding. Both
-create commands require `--name`. A name is unique within its App and
-credential kind until explicitly revoked; an expired runtime key still holds its
-name. Create writes the exact one-time value, with no newline, to a new `0600`
-file in an existing user-owned directory that is not group/other writable. It
-never overwrites a file or prints the value. JSON create/revoke results expose
-`.result.id` and `.result.app_id`; list exposes `.result.items` and
-`.result.app_id`. Revoke accepts either an exact ID or `--name`, never
-both. Revoke by name requires exactly one unrevoked match in the App.
+Always specify an App slug or `id:app_…` in the selected Project. Names are
+case-sensitive labels, not selectors: 1–256 Unicode code points, without control
+characters or leading/trailing whitespace. A name is unique within its App and
+kind until explicit revocation; an expired key still holds its name. Up to two
+webhook secrets can overlap; each request carries signatures for both. Revoke
+by ID or choose interactively from the unrevoked inventory; review and confirm
+unless using `--yes`. No command revokes an old credential automatically.
 
-`credential_create_unknown` means issuance could not be confirmed. You can list
-metadata or explicitly retry with the **same name** in the **same App**;
-a live name reservation returns `credential_name_conflict` (HTTP 409) with the
-existing ID in `.error.details.credential_id`. That conflict does not prove which
-attempt created the credential, and it does not recover the one-time value.
-`credential_file_unconfirmed` means issuance was confirmed but file delivery was
-not; the credential ID and App ID appear in text and in JSON
-`.error.details.id` and `.error.details.app_id`. Do not trust an
-unconfirmed destination without reconciliation. A killed process may leave a
-private `.aimount-credential-*` temporary file; it does not block retries. Treat
-it as secret material and remove it after reconciliation. Explicitly revoke an
-unusable credential before creating a replacement. The CLI never retries,
-overwrites, or revokes automatically.
+Without prompts (including `--json` and `CI=true`), supply `--out` and a name for
+each new credential. Otherwise the CLI can prompt for names and offer the local
+clipboard (macOS `pbcopy`, Linux `wl-copy` or `xclip` in `/usr/bin`) or a file.
+Clipboard managers may keep copies. The CLI never reads the clipboard or prints
+the value. Use a user-owned directory without group/other write permissions.
+`create` saves the raw value with no newline to a new `0600` file, never replacing
+an existing entry. JSON create/revoke results include `.result.id` and
+`.result.app_id`; list exposes `.result.items` and `.result.app_id`.
+
+Only `connect` may atomically extend an explicitly chosen dotenv file. It plans
+`AIMOUNT_APP_ID`, `AIMOUNT_API_KEY` and optionally `AIMOUNT_WEBHOOK_SECRET`;
+confirm the additions or pass `--yes`. The destination is relative to the process
+working directory, not `--dir`. A simple UTF-8 dotenv file (up to 1 MiB) may have
+comments, optional `export` and single-line literal assignments. Duplicates,
+ambiguous syntax, unsafe paths and inconsistent App identity stop before issuance.
+No automatic dotenv loading, secret testing, overwrite of filled values, or
+rotation. A complete file needs no changes. Don't edit it during the operation:
+the CLI locks other connect writers and rechecks the original before rename,
+but arbitrary editors need not honor its lock.
+
+If webhook setup fails after key creation, `connect` still delivers the App ID
+and key and exits with an error. Reuse the same file to add only missing settings.
+`credential_create_unknown` means issuance could not be confirmed: list and
+reconcile IDs before another attempt. `credential_name_conflict` (HTTP 409) gives
+an existing `.error.details.credential_id`; this does not prove which attempt
+created the record or recover the value. `credential_file_unconfirmed` reports
+confirmed issuance with uncertain delivery. Check the reported IDs and destination;
+in a terminal you can choose a second destination for the same in-memory value.
+A killed process may leave a private `.aimount-credential-*` temporary file;
+treat it as secret material and remove it after reconciliation. No automatic
+issuance retry or recovery receipt is stored.
 
 ## Authored files
 

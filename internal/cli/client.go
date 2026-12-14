@@ -21,14 +21,17 @@ import (
 )
 
 type Options struct {
+	ProjectName, ProjectSlug                     string
 	Command                                      string
 	Help                                         string
 	Args                                         []string
 	Root, API, Project, Organization, Output     string
 	NonInteractive, Prune, Yes, NoColor, Verbose bool
 	Recover, RequireEmpty                        bool
-	App, ExpectedAppID                           string
-	SecretFile, CredentialName                   string
+	App                                          string
+	SecretFile, CredentialName, WebhookName      string
+	Connection, FromEnv                          string
+	TestKey                                      bool
 }
 
 func normalizeAPI(value string) (string, error) {
@@ -133,15 +136,22 @@ func normalizeAPI(value string) (string, error) {
 
 func resolveOptions(o Options, explicit map[string]bool, env map[string]string, tty bool) (Options, error) {
 	if !slices.Contains([]string{"text", "json"}, o.Output) {
-		return o, errors.New("invalid --output")
+		return o, errors.New("invalid output format")
 	}
 	o.NonInteractive = o.NonInteractive || o.Output == "json" || env["CI"] == "true" || !tty
+	if err := validateCredentialOptions(o); err != nil {
+		return o, err
+	}
 	var err error
 	o.Root, err = filepath.Abs(o.Root)
 	if err != nil {
 		return o, errors.New("invalid root")
 	}
-	if !explicit["dir"] && o.Command != "auth" && o.Command != "org" {
+	create := o.Command == "project" && len(o.Args) > 0 && o.Args[0] == "create"
+	if create && explicit["project"] {
+		return o, errors.New("Use --org, --name and --slug to create a Project, not --project")
+	}
+	if !create && !explicit["dir"] && o.Command != "auth" && o.Command != "org" {
 		candidate := filepath.Join(o.Root, "aimount")
 		if st, e := os.Lstat(candidate); e == nil {
 			if st.Mode()&os.ModeSymlink != 0 {
@@ -168,7 +178,7 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if err != nil {
 		return o, err
 	}
-	if v, ok := env["AIMOUNT_PROJECT"]; ok && !explicit["project"] {
+	if v, ok := env["AIMOUNT_PROJECT"]; ok && !create && !explicit["project"] {
 		if strings.TrimSpace(v) == "" {
 			return o, errors.New("AIMOUNT_PROJECT is empty")
 		}
@@ -261,6 +271,12 @@ func (e *APIError) Error() string {
 	if e.CredentialID != "" {
 		message += " (credential ID " + e.CredentialID + ")"
 	}
+	switch e.Code {
+	case "credential_name_conflict":
+		message += ": name already in use; check the list before choosing another name"
+	case "tool_secret_limit":
+		message += ": two webhook secrets are already active; verify the switch before revoking one"
+	}
 	return message
 }
 
@@ -287,11 +303,17 @@ func (c *Client) serverTime() (int64, error) {
 	return c.date.Add(time.Since(c.observed)).UnixMilli(), nil
 }
 func (c *Client) request(ctx context.Context, method, path, body, key string) (object, error) {
+	return c.requestWithTag(ctx, method, path, body, key, "")
+}
+func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, tag string) (object, error) {
+	connection := strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
+	replace := connection && method == "POST" && strings.HasSuffix(path, "/replace-key")
 	credential := credentialCollection(path)
-	mutation := method == "POST" && strings.HasSuffix(path, "/stack/apply")
+	creatingProject := method == "POST" && strings.HasPrefix(path, "/v0/organizations/") && strings.HasSuffix(path, "/projects")
+	mutation := creatingProject || method == "POST" && strings.HasSuffix(path, "/stack/apply")
 	planning := method == "POST" && strings.HasSuffix(path, "/stack/plan")
 	bad := func(status int, code string) (object, error) {
-		return nil, &APIError{Status: status, Code: code, Unknown: mutation}
+		return nil, &APIError{Status: status, Code: code, Unknown: mutation || replace}
 	}
 	r, err := http.NewRequestWithContext(ctx, method, c.API+path, strings.NewReader(body))
 	if err != nil {
@@ -310,7 +332,10 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		r.Header.Set("Idempotency-Key", key)
 	}
 	h := c.http
-	if credential != "" && method == "POST" {
+	if tag != "" {
+		r.Header.Set("If-Match", tag)
+	}
+	if (credential != "" || connection) && method == "POST" {
 		// Use a fresh HTTP/1 connection: neither connection reuse nor protocol retries can replay issuance.
 		h = boundedHTTP()
 		t := h.Transport.(*http.Transport)
@@ -340,7 +365,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 			return bad(s, "invalid_response")
 		}
 		// Reject ambiguous credential identities, names and conflict details.
-		strict := credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
+		strict := creatingProject || connection || credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
 		v, err = decodeJSON(raw, strict)
 		if err != nil {
 			return bad(s, "invalid_response")
@@ -354,7 +379,13 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		problem := obj(m["error"])
 		code := str(problem["code"])
 		var credentialID string
-		if credential != "" {
+		if connection {
+			switch code {
+			case "permission_denied", "invalid_credential", "not_found", "validation_failed", "precondition_failed", "model_credential_conflict", "provider_test_failed", "idempotency_conflict", "idempotency_in_progress", "idempotency_key_expired":
+			default:
+				code = "request_failed"
+			}
+		} else if credential != "" {
 			code = safeCredentialError(s, code)
 			if code == "credential_name_conflict" {
 				if id := str(obj(problem["details"])["credential_id"]); credentialIDValid(id) {
@@ -375,11 +406,36 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 			}
 		}
 		// A body timeout may occur before the server resolves an earlier attempt's receipt.
-		apiErr := &APIError{Status: s, Code: code, RetryAfter: retry, Unknown: mutation && (s >= 500 || s == http.StatusRequestTimeout || code == "request_timeout" || code == "idempotency_in_progress"), CredentialID: credentialID}
-		if (planning || mutation) && s == http.StatusBadRequest && code == "validation_failed" {
+		unknown := (mutation || replace) && (s >= 500 || s == http.StatusRequestTimeout || code == "request_timeout" || code == "idempotency_in_progress")
+		if replace && (s == http.StatusGone || code == "request_failed") {
+			unknown = true
+		}
+		apiErr := &APIError{Status: s, Code: code, RetryAfter: retry, Unknown: unknown, CredentialID: credentialID}
+		if !creatingProject && (planning || mutation) && s == http.StatusBadRequest && code == "validation_failed" {
 			apiErr.Fields = stackErrorFields(problem)
 		}
 		return nil, apiErr
+	}
+	if connection {
+		if s != 200 {
+			return bad(s, "invalid_response")
+		}
+		if method == "GET" {
+			if len(response.Header.Values("ETag")) != 1 {
+				return bad(s, "invalid_response")
+			}
+			return connectionSnapshot(m, response.Header.Get("ETag"))
+		}
+		if replace {
+			if !idValid(str(m["model_id"]), "mdl") || m["credentials_changed"] != true || m["configuration_changed"] != false {
+				return bad(s, "invalid_response")
+			}
+			return fields(m, "model_id"), nil
+		}
+		if m["ok"] != true {
+			return bad(s, "invalid_response")
+		}
+		return object{"ok": true}, nil
 	}
 	if credential != "" {
 		want := map[string]int{"GET": 200, "POST": 201, "DELETE": 204}[method]
@@ -391,6 +447,12 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				return bad(s, "invalid_response")
 			}
 		}
+	}
+	if creatingProject {
+		if s != http.StatusCreated || validateDiscoveryResource(m, "prj") != nil || m["status"] != "active" || path != "/v0/organizations/"+str(m["organization_id"])+"/projects" {
+			return bad(s, "invalid_response")
+		}
+		return fields(m, "id", "organization_id", "slug", "name", "status"), nil
 	}
 	if mutation {
 		rs, ok := m["resources"].([]any)
@@ -440,10 +502,12 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				}
 			}
 		}
-		if v, present := a[appCredentialsScope]; present && v != true {
-			return bad(s, "invalid_response")
+		for _, field := range []string{appCredentialsScope, "model_credentials", "project_create"} {
+			if v, present := a[field]; present && v != true {
+				return bad(s, "invalid_response")
+			}
 		}
-		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", appCredentialsScope)}, nil
+		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", appCredentialsScope, "model_credentials", "project_create")}, nil
 	}
 	if method == "GET" && strings.HasSuffix(path, "/stack/bindings") {
 		bindings := projectBindings(m["bindings"], false)

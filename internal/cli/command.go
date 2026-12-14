@@ -30,11 +30,11 @@ func (v *stringOption) Set(value string) error {
 }
 
 func parseOptions(args []string, env map[string]string, tty bool) (Options, error) {
-	o := Options{Root: ".", Output: "text"}
+	o := Options{Output: "text"}
 	var output bytes.Buffer
 	root := &cobra.Command{
 		Use: "aimount", Short: "Manage Aimount App resources as a declarative Stack",
-		Long:          "Manage Models, Tools, Agents and Apps in an existing Project.\nUse pull to export configuration, plan to review changes, and apply to save them.",
+		Long:          "Manage Models, Tools, Agents and Apps in a Project.\nUse pull to export configuration, plan to review changes, and apply to save them.",
 		Example:       "  aimount auth login\n  aimount link --project id:prj_0000000000000001 --dir ./stack\n  aimount pull --dir ./stack\n  aimount plan --dir ./stack",
 		SilenceErrors: true, SilenceUsage: true,
 		SuggestionsMinimumDistance: 2,
@@ -61,7 +61,6 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		name, usage string
 		target      *string
 	}{
-
 		{"api-url", "App API HTTPS URL (or AIMOUNT_API_URL)", &o.API},
 		{"project", "Project slug, org/project or id:prj_… (or AIMOUNT_PROJECT / local binding)", &o.Project},
 	} {
@@ -113,56 +112,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	root.Args = noArgs
 	root.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	auth := group("auth", "Sign in and manage local App authorization")
-	leaf(auth, "login", "Sign in through your browser and approve App credential management", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
-	for _, name := range []string{"runtime-keys", "webhook-secrets"} {
-		credentials := group(name, "Manage App "+strings.ReplaceAll(name, "-", " "))
-		for _, action := range []string{"create", "list", "revoke"} {
-			cmd := leaf(credentials, action, action+" App "+strings.ReplaceAll(name, "-", " "), "")
-			for _, f := range []struct {
-				name, usage string
-				target      *string
-			}{
-				{"app", "App slug or alias in the target Project (required)", &o.App},
-				{"expect-app-id", "Refuse if the slug resolves to a different App ID", &o.ExpectedAppID},
-				{"secret-file", "New file to receive the one-time secret (required)", &o.SecretFile},
-				{"name", "Credential name (required for create; alternative to the ID for revoke)", &o.CredentialName},
-			} {
-				if f.name == "secret-file" && action != "create" || f.name == "name" && action == "list" {
-					continue
-				}
-				input := &stringOption{target: f.target}
-				inputs[cmd.CommandPath()+"/"+f.name] = input
-				cmd.Flags().Var(input, f.name, f.usage)
-			}
-			if action == "revoke" {
-				cmd.Use = "revoke (<credential-id> | --name <name>)"
-			}
-			cmd.Args = func(cmd *cobra.Command, args []string) error {
-				if action == "revoke" {
-					byID := len(args) == 1 && credentialIDValid(args[0]) && !cmd.Flags().Changed("name")
-					byName := len(args) == 0 && nameRE.MatchString(o.CredentialName)
-					if !byID && !byName {
-						return commandError("command_invalid", "Provide either one exact credential ID or a valid --name, not both", 1)
-					}
-				} else if err := noArgs(cmd, args); err != nil {
-					return err
-				}
-				if !nameRE.MatchString(o.App) {
-					return commandError("command_invalid", "Provide a valid --app slug", 1)
-				}
-				if o.ExpectedAppID != "" && !idValid(o.ExpectedAppID, "app") {
-					return commandError("command_invalid", "Provide a valid --expect-app-id", 1)
-				}
-				if action == "create" && o.SecretFile == "" {
-					return commandError("command_invalid", "Provide --secret-file", 1)
-				}
-				if action == "create" && !nameRE.MatchString(o.CredentialName) {
-					return commandError("command_invalid", "Provide a valid credential --name", 1)
-				}
-				return nil
-			}
-		}
-	}
+	leaf(auth, "login", "Approve Project creation and App and Model credential management in your browser", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
 	leaf(auth, "logout", "Remove local authorization for the selected API", "")
 	org := group("org", "List or select an Organization")
 	leaf(org, "list", "List Organizations and roles", "")
@@ -172,13 +122,45 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	project := group("project", "Manage Projects in an Organization")
 	projects := leaf(project, "list", "List active Projects", "  aimount project list --org acme")
 	inputs["org"] = &stringOption{target: &o.Organization}
-	projects.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
-	link := leaf(root, "link", "Bind a directory to a Project", "  aimount link acme/store -d ./stack")
+	create := leaf(project, "create", "Create a remote Project without linking a directory", `  aimount project create --name "My Store" --slug my_store --org acme`)
+	for _, cmd := range []*cobra.Command{projects, create} {
+		cmd.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
+	}
+	inputs["name"] = &stringOption{target: &o.ProjectName}
+	inputs["slug"] = &stringOption{target: &o.ProjectSlug}
+	create.Flags().Var(inputs["name"], "name", "Project display name")
+	create.Flags().Var(inputs["slug"], "slug", "Project slug in the selected Organization")
+	link := leaf(root, "link", "Bind a directory to an existing or new Project", "  aimount link acme/store -d ./stack")
 	link.Use = "link [project]"
 	link.Args = cobra.MaximumNArgs(1)
 	leaf(root, "unlink", "Remove the local Project binding", "")
 	leaf(root, "status", "Show sign-in, permissions, directory and Project context", "")
+	model := group("model", "Inspect remote Model connections and manage provider keys")
+	for _, action := range []struct{ name, help string }{
+		{"info", "Describe the saved provider connections without testing them"},
+		{"status", "Show provider key versions and dependent active Runs"},
+		{"test", "Send a potentially billable test using the saved connection"},
+		{"replace-key", "Replace one saved API key without applying the Stack"},
+	} {
+		cmd := leaf(model, action.name, action.help, "  aimount model "+action.name+" default --connection primary")
+		cmd.Use = action.name + " <slug|id:mdl_…>"
+		connection := &stringOption{target: &o.Connection}
+		inputs[cmd.CommandPath()+"/connection"] = connection
+		cmd.Flags().Var(connection, "connection", "Connection slug (required for test or replacement if multiple)")
+		if action.name == "replace-key" {
+			inputs["from-env"] = &stringOption{target: &o.FromEnv}
+			cmd.Flags().Var(inputs["from-env"], "from-env", "Read the new provider key from this environment variable instead of hidden terminal input")
+			cmd.Flags().BoolVar(&o.TestKey, "test", false, "Send the new key for a potentially billable test before confirming replacement")
+		}
+		cmd.Args = func(_ *cobra.Command, args []string) error {
+			if len(args) != 1 || !validSelector(args[0], "mdl") || o.Connection != "" && !nameRE.MatchString(o.Connection) || o.FromEnv != "" && !envRE.MatchString(o.FromEnv) {
+				return commandError("command_invalid", "Provide a Model slug or id:mdl_…, a valid connection slug and only an environment variable name for --from-env", 1)
+			}
+			return nil
+		}
+	}
 	app := group("app", "Inspect an App and manage its integration")
+	addCredentialCommands(app, &o, inputs)
 	info := leaf(app, "info", "Show an App summary", "  aimount app info storefront")
 	info.Use = "info <slug|id:app_…>"
 	info.Args = func(_ *cobra.Command, args []string) error {

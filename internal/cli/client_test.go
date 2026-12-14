@@ -147,23 +147,23 @@ func TestApplyTransportCannotReplayOnReusedConnection(t *testing.T) {
 	}
 }
 
-func TestRevokeCredentialByNameFailsClosed(t *testing.T) {
+func TestInteractiveRevokeFailsClosed(t *testing.T) {
 	const runtimePath = "/v0/projects/prj_0000000000000001/apps/app_0000000000000001/runtime-credentials"
 	const app = "app_0000000000000001"
 	const item = `{"id":"0000000000000001","name":"backend","app_id":"` + app + `","created_at":"2026-11-01T00:00:00Z"}`
 	runtimePage := func(row string) string { return `{"items":[` + row + `],"next_cursor":null}` }
 	for _, tc := range []struct{ label, group, first, next, code string }{
-		{"revoked-only", "runtime-keys", runtimePage(strings.TrimSuffix(item, "}") + `,"revoked_at":"2026-11-02T00:00:00Z"}`), "", "credential_not_found"},
-		{"multiple-pages", "runtime-keys", strings.Replace(runtimePage(item), "null", `"next"`, 1), runtimePage(strings.Replace(item, "0000000000000001", "0000000000000002", 1)), "credential_name_ambiguous"},
-		{"wrong-app", "runtime-keys", runtimePage(strings.Replace(item, app, "app_0000000000000002", 1)), "", "invalid_response"},
-		{"bad-later-page", "runtime-keys", strings.Replace(runtimePage(item), "null", `"next"`, 1), `{}`, "invalid_response"},
-		{"duplicate-field", "runtime-keys", runtimePage(strings.TrimSuffix(item, "}") + `,"name":"different"}`), "", "invalid_response"},
-		{"webhook-no-match", "webhook-secrets", `{"items":[]}`, "", "credential_not_found"},
-		{"webhook-ambiguous", "webhook-secrets", `{"items":[` + item + `,` + strings.Replace(item, "0000000000000001", "0000000000000002", 1) + `]}`, "", "credential_name_ambiguous"},
+		{"revoked-only", apiKeys, runtimePage(strings.TrimSuffix(item, "}") + `,"revoked_at":"2026-11-02T00:00:00Z"}`), "", "credential_not_found"},
+		{"multiple-pages", apiKeys, strings.Replace(runtimePage(item), "null", `"next"`, 1), runtimePage(item), "invalid_response"},
+		{"wrong-app", apiKeys, runtimePage(strings.Replace(item, app, "app_0000000000000002", 1)), "", "invalid_response"},
+		{"bad-later-page", apiKeys, strings.Replace(runtimePage(item), "null", `"next"`, 1), `{}`, "invalid_response"},
+		{"duplicate-field", apiKeys, runtimePage(strings.TrimSuffix(item, "}") + `,"name":"different"}`), "", "invalid_response"},
+		{"webhook-no-match", webhookSecrets, `{"items":[]}`, "", "credential_not_found"},
+		{"webhook-ambiguous", webhookSecrets, `{"items":[` + item + `,` + item + `]}`, "", "invalid_response"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			path := runtimePath
-			if tc.group == "webhook-secrets" {
+			if tc.group == webhookSecrets {
 				path = strings.Replace(runtimePath, "runtime-credentials", "tool-secrets", 1)
 			}
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -179,8 +179,9 @@ func TestRevokeCredentialByNameFailsClosed(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			o := Options{Command: tc.group, Args: []string{"revoke"}, CredentialName: "backend"}
-			_, err := manageAppCredentials(t.Context(), newClient(s.URL, "synthetic"), o, "prj_0000000000000001", app)
+			o := Options{Command: tc.group, Args: []string{"revoke"}}
+			r := runner{ctx: t.Context(), in: strings.NewReader("1\n"), errOut: io.Discard}
+			_, err := r.manageAppCredentials(newClient(s.URL, "synthetic"), o, "prj_0000000000000001", app)
 			var code string
 			switch e := err.(type) {
 			case *APIError:
@@ -897,4 +898,16 @@ func TestStorageBindingReaders(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestConnectionStatusRequiresCredentialMode(t *testing.T) {
+	c := object{"id": "nod_0123456789ABCDEF", "slug": "primary", "name": "Main", "provider": "openai", "model": "example", "configured": true, "revoked": false, "version": 1, "previous_runs": 0, "future": true}
+	response := object{"connections": []any{c}}
+	if _, err := connectionSnapshot(response, `"tag"`); err == nil {
+		t.Fatal("missing credential mode accepted")
+	}
+	c["credential_mode"] = "api_key"
+	if _, err := connectionSnapshot(response, `"tag"`); err != nil {
+		t.Fatal(err)
+	}
 }
