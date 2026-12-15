@@ -80,7 +80,8 @@ them. `--require-empty` is an optional first-provisioning guard, not a prerequis
 API precedence: `--api-url`, `AIMOUNT_API_URL`, global configuration,
 `https://api.aimount.io`. Project precedence: `--project`, `AIMOUNT_PROJECT`,
 root `.aimount/project.json`. Explicit `AIMOUNT_ACCESS_TOKEN` overrides the selected
-API's saved PAT without fallback. Empty or invalid explicit values fail. Every
+API's saved PAT without fallback. Empty or invalid selected values fail.
+`auth`, `org` and `project` commands do not read `AIMOUNT_PROJECT`. Every
 authenticated command gets fresh identity and relies on current API membership.
 Selecting an Organization does not replace a Project binding or grant authority.
 
@@ -91,8 +92,22 @@ Text shows the target and App ID; JSON includes `.result.app_id`. A valid read
 without a match returns `app_not_found`; authorization, API, transport,
 malformed and ambiguous binding errors are not treated as misses.
 
-Use `status` to inspect the effective Project. For first-time provisioning,
-`apply --require-empty` checks for existing bindings using its own plan.
+Start with `aimount status`. It checks sign-in and the selected Project online,
+distinguishes an override from the directory binding and looks for local Stack
+definitions without parsing their contents. The Project organization owns the
+selected Project. A different browsing organization is shown separately; it
+controls `project list`, not the binding. After a denied lookup by ID, use
+`org list` to find an accessible Organization rather than assuming ownership.
+
+For an existing directory, `status` suggests `link` without a Project, `plan`
+when definitions are present, or `pull` when they are absent. Create a missing
+directory first. Status never writes, runs the next command or calls a provider.
+Use `--verbose` for technical IDs and HTTP diagnostics, and `--json` for scripts.
+
+`plan` and `apply` show `+` additions, `~` changes, `-` deletions, operation
+counts and required key sources and destinations. Use `--verbose` for full
+creation details. For first-time provisioning, `apply --require-empty` checks
+for existing bindings using its own plan.
 
 API hostnames use IDNA ASCII canonicalization and numeric default-port removal,
 so equivalent Unicode/ASCII hosts and zero-padded ports select the same saved PAT.
@@ -115,8 +130,14 @@ Local JSON `diagnostics` include a stable `code` (for example `invalid_syntax`
 or `invalid_schema`), `category`, `file` and a human-readable `message`.
 
 Only `apply` supplies requested provider keys, from named variables or hidden
-input after review. After creating a single active App, text output suggests
-`aimount app connect <slug>`; it never runs the next command for you.
+input after review. When `apply` creates the only active App, it suggests
+`aimount app connect <slug>` even if the Stack also contains archived Apps.
+Next steps and recovery commands keep the API
+override, the resolved Project ID for one-off targets and explicit `--dir`.
+Commands using the directory binding need no redundant `--project`. If the path cannot be safely printed as a
+shell argument, supply the original `--dir` manually. No suggestion runs a
+command or carries over approval. Check the API, Project and App shown before
+approving credential changes.
 
 Device login requires a real terminal and validated HTTPS, even locally. It opens
 the OS browser, prints the manual URL/code, polls serially and refuses redirects.
@@ -134,7 +155,10 @@ changing your directory binding or saved context. `--org acme` or
 `--org id:org_0000000000000001` overrides the Organization for this call.
 Creation requires an approved token and a current Owner or Administrator role.
 
-To create and link in one step, run `aimount link` and choose **Create Project**.
+Run `aimount link` to choose a Project by name and slug. Use ↑/↓ or a number,
+then Enter. With the creation grant, choose **Create Project**. If the list is
+empty, Enter at **Create your first Project?** starts the name and slug prompts;
+`n` cancels. No Project is created by that question alone.
 An unknown selector never creates anything. After a lost response, retry only
 the identical request at the prompt. Otherwise check `aimount project list`
 before starting another creation. If only linking fails, use the returned ID
@@ -146,8 +170,7 @@ Use a PAT with `model_credentials`. These commands address a remote Model by slu
 or `id:mdl_…`; they do not read model YAML or apply the Stack.
 
 ```sh
-aimount model info default
-aimount model status default
+aimount model info default   # Connections, key state and dependent Runs; no provider call
 aimount model test default --connection primary
 aimount model replace-key default --connection primary --test
 aimount model replace-key default --connection primary --from-env NEW_PROVIDER_KEY --yes --json
@@ -155,11 +178,14 @@ aimount model replace-key default --connection primary --from-env NEW_PROVIDER_K
 
 Select a Connection by slug when more than one exists. Replacement reads hidden
 input unless you name a variable with `--from-env`. The source is not consent.
+Both Stack and replacement require a nonblank UTF-8 key of at most 16 KiB
+without line breaks or other invalid HTTP header bytes. Values are not trimmed.
 `test` uses the saved key; `replace-key --test` sends the new key for a potentially
 billable check before a separate write confirmation. `--yes` approves the requested
 actions. `--json` never prompts. If a replacement response is lost, only the
-current interactive process can offer the exact request again. Otherwise inspect
-status before taking further action.
+current interactive process can offer the exact request again. Otherwise run
+`aimount model info default` before taking further action. Use `model info` for
+both inspection and rotation monitoring; there is no separate status subcommand.
 
 Keep earlier keys valid at the provider while `previous_runs` is positive. Zero
 only describes this Connection. Check other uses before revoking a key with its
@@ -174,8 +200,10 @@ Projects. The API also checks your current
 role for each action. After browser login, the CLI reuses an accessible Organization
 for the same account, selects the only one, or asks you to choose.
 
-A saved token with all permissions needs no new login. If any are missing,
-interactive login requests consent again and replaces it only for the same account.
+A saved token with all permissions needs no new login. When the saved Organization
+matches the API and account, `auth login` suggests `link` without fetching the
+Organization list again. If permissions are missing, interactive login requests
+consent again and replaces the token only for the same account.
 Denial or a concurrent change leaves the current saved authorization intact.
 Replacing a local token does not revoke it on the server.
 
@@ -221,16 +249,20 @@ the value. Use a user-owned directory without group/other write permissions.
 an existing entry. JSON create/revoke results include `.result.id` and
 `.result.app_id`; list exposes `.result.items` and `.result.app_id`.
 
-Only `connect` may atomically extend an explicitly chosen dotenv file. It plans
+Only `connect` may atomically extend an explicitly chosen dotenv file. The file
+summary shows the absolute destination before approval and distinguishes a
+matching App ID, fields already set and missing settings.
+It does not verify existing keys or display their values. It plans
 `AIMOUNT_APP_ID`, `AIMOUNT_API_KEY` and optionally `AIMOUNT_WEBHOOK_SECRET`;
 confirm the additions or pass `--yes`. The destination is relative to the process
 working directory, not `--dir`. A simple UTF-8 dotenv file (up to 1 MiB) may have
 comments, optional `export` and single-line literal assignments. Duplicates,
 ambiguous syntax, unsafe paths and inconsistent App identity stop before issuance.
 No automatic dotenv loading, secret testing, overwrite of filled values, or
-rotation. A complete file needs no changes. Don't edit it during the operation:
-the CLI locks other connect writers and rechecks the original before rename,
-but arbitrary editors need not honor its lock.
+rotation. A complete file needs no changes. Both `create` and `connect` lock
+the destination directory before issuance. Run file deliveries to the same
+directory sequentially. `connect` rechecks the original before rename; avoid
+concurrent edits because other programs need not honor the lock.
 
 If webhook setup fails after key creation, `connect` still delivers the App ID
 and key and exits with an error. Reuse the same file to add only missing settings.

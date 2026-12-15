@@ -125,6 +125,11 @@ func TestExecutableAppConnect(t *testing.T) {
 				t.Fatal("TTY prompt missing", step.prompt)
 			}
 		}
+		if !strings.Contains(text.String(), "API: "+s.URL) || !strings.Contains(text.String(), "Project: "+project) || !strings.Contains(text.String(), "File: "+path) {
+			cancel()
+			_ = cmd.Wait()
+			t.Fatal("missing connect target before prompt")
+		}
 		if _, err := io.WriteString(input, step.answer+"\n"); err != nil {
 			cancel()
 			_ = cmd.Wait()
@@ -145,7 +150,21 @@ func TestExecutableAppConnect(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || string(got) != want {
 		t.Fatal("did not preserve partial settings")
 	}
+	checkSettings := func(webhook string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, bin, "app", "connect", "store", "--api-url", s.URL, "--project", "id:"+project, "--out", path)
+		cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic-PAT", "CI=true")
+		raw, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(raw, []byte("App ID: matches")) || !bytes.Contains(raw, []byte("API key: already set")) || !bytes.Contains(raw, []byte("Webhook signing secret: "+webhook)) {
+			t.Fatal("missing settings summary", err)
+		}
+		if bytes.Contains(raw, []byte(key)) || bytes.Contains(raw, []byte(hook)) || bytes.Contains(raw, []byte("unrelated-private")) {
+			t.Fatal("summary exposed a saved value")
+		}
+	}
+	checkSettings("not configured")
 	run("", "-y", "--webhook-name", "Production backend")
+	checkSettings("already set")
 	info, err := os.Stat(path)
 	if err != nil || info.Mode() != 0600 {
 		t.Fatal("not a private file")

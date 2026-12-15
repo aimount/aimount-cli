@@ -28,6 +28,7 @@ type Options struct {
 	Root, API, Project, Organization, Output     string
 	NonInteractive, Prune, Yes, NoColor, Verbose bool
 	Recover, RequireEmpty                        bool
+	ExplicitDir                                  string
 	App                                          string
 	SecretFile, CredentialName, WebhookName      string
 	Connection, FromEnv                          string
@@ -151,7 +152,9 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if create && explicit["project"] {
 		return o, errors.New("Use --org, --name and --slug to create a Project, not --project")
 	}
-	if !create && !explicit["dir"] && o.Command != "auth" && o.Command != "org" {
+	if explicit["dir"] {
+		o.ExplicitDir = o.Root
+	} else if !create && o.Command != "auth" && o.Command != "org" {
 		candidate := filepath.Join(o.Root, "aimount")
 		if st, e := os.Lstat(candidate); e == nil {
 			if st.Mode()&os.ModeSymlink != 0 {
@@ -178,7 +181,8 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if err != nil {
 		return o, err
 	}
-	if v, ok := env["AIMOUNT_PROJECT"]; ok && !create && !explicit["project"] {
+	usesProject := o.Command != "auth" && o.Command != "org" && o.Command != "project"
+	if v, ok := env["AIMOUNT_PROJECT"]; ok && usesProject && !explicit["project"] {
 		if strings.TrimSpace(v) == "" {
 			return o, errors.New("AIMOUNT_PROJECT is empty")
 		}
@@ -267,17 +271,44 @@ func (e *APIError) Error() string {
 	if e.Unknown {
 		return "apply outcome unknown; preserve the original request and key"
 	}
-	message := "API " + strconv.Itoa(e.Status) + ": " + e.Code
-	if e.CredentialID != "" {
-		message += " (credential ID " + e.CredentialID + ")"
-	}
 	switch e.Code {
 	case "credential_name_conflict":
-		message += ": name already in use; check the list before choosing another name"
+		message := "Credential name already in use. Check the list before choosing another name."
+		if e.CredentialID != "" {
+			message += " Credential ID: " + e.CredentialID
+		}
+		return message
 	case "tool_secret_limit":
-		message += ": two webhook secrets are already active; verify the switch before revoking one"
+		return "Two webhook secrets are already active. Verify the switch before revoking one."
+	case "invalid_credential", "unauthorized":
+		return "The API did not accept your credentials."
+	case "permission_denied":
+		return "You don't have permission for this action. Check your role and token permissions."
+	case "not_found":
+		return "Resource not found or unavailable. Check the selected target."
+	case "transport_unavailable":
+		return "Cannot reach the API. Check the address, network and TLS configuration."
+	case "invalid_response":
+		return "Unexpected API response. Check the API address and CLI version."
+	case "slug_reserved":
+		return "This slug is reserved. Choose another slug."
+	case "validation_failed":
+		return "The API rejected the input. Check the supplied fields."
+	case "payload_too_large":
+		return "The request or plan is too large. Reduce its size and review again."
+	case "stack_prune_required":
+		return "The Stack would delete resources. Review the plan before allowing deletion with --prune."
+	case "stack_read_set_conflict", "stack_credential_conflict", "precondition_failed":
+		return "The saved state changed. Review the current configuration before retrying."
+	case "provider_test_failed":
+		return "Provider test failed. Check the Connection and provider credentials."
+	case "app_archived":
+		return "This App is archived. Restore it before managing credentials."
 	}
-	return message
+	if e.Status == http.StatusTooManyRequests {
+		return "Too many requests. Wait before trying again."
+	}
+	return "The API could not complete the request. Use --verbose for details."
 }
 
 type Client struct {

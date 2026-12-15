@@ -16,6 +16,112 @@ import (
 	"time"
 )
 
+func TestUnsafeDirectoryHintIsNotCopyable(t *testing.T) {
+	for _, dir := range []string{"my\tstack", "my\nstack", "my\xffstack"} {
+		o, err := parseOptions([]string{"link", "store", "--dir", dir}, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		printText(&out, Result{Command: "link", Value: object{"project": object{"id": "prj_0123456789ABCDEF"}}}, o)
+		if strings.Contains(out.String(), "aimount apply") || strings.Contains(out.String(), "aimount pull") || !strings.Contains(out.String(), "--dir") {
+			t.Errorf("unsafe directory became a command: %q", out.String())
+		}
+	}
+}
+
+func TestProjectEnvironmentOnlyForProjectTargets(t *testing.T) {
+	for _, project := range []string{"", "invalid/selector/extra"} {
+		env := map[string]string{"AIMOUNT_PROJECT": project}
+		for _, args := range [][]string{{"auth", "logout"}, {"auth", "login"}, {"org", "list"}, {"org", "switch", "store"}, {"project", "list", "--org", "store"}} {
+			if o, err := parseOptions(args, env, false); err != nil || o.Project != "" {
+				t.Errorf("%v consumed an unrelated Project: %v", args, err)
+			}
+		}
+		for _, cmd := range []string{"status", "link", "plan", "apply", "pull"} {
+			if _, err := parseOptions([]string{cmd}, env, false); err == nil {
+				t.Errorf("%s ignored invalid target", cmd)
+			}
+		}
+	}
+}
+
+func TestInaccessibleOrganizationGuidance(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const org = "org_0123456789ABCDEF"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+		case "/v0/organizations/" + org + "/projects":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"error":{"code":"not_found"}}`)
+		default:
+			t.Error("unexpected fallback", req.URL.Path)
+		}
+	}))
+	defer s.Close()
+	dir, err := globalDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicJSON(filepath.Join(dir, "config.json"), object{"contexts": object{s.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": org}}}); err != nil {
+		t.Fatal(err)
+	}
+	r := runner{ctx: t.Context(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, errOut: io.Discard}
+	for _, args := range [][]string{{"project", "list"}, {"link"}} {
+		o, err := parseOptions(append(args, "--dir", t.TempDir(), "--api-url", s.URL), r.env, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.run(o)
+		var api *APIError
+		if !errors.As(err, &api) || api.Code != "not_found" {
+			t.Fatalf("%v lost error: %v", args, err)
+		}
+		for _, action := range []string{"list", "switch"} {
+			if !strings.Contains(err.Error(), "aimount org "+action+" --api-url '"+s.URL+"'") {
+				t.Errorf("%v lost API on org %s: %v", args, action, err)
+			}
+		}
+	}
+}
+
+func TestSavedLoginHintUsesAccountContext(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const user = "usr_0123456789ABCDEF"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/v0/auth/identity" {
+			t.Error("unexpected discovery request", req.URL.Path)
+		}
+		io.WriteString(w, `{"principal":{"user_id":"`+user+`"},"authentication":{"method":"pat","app_credentials":true,"model_credentials":true,"project_create":true}}`)
+	}))
+	defer s.Close()
+	dir, err := globalDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updateAuth(filepath.Join(dir, "auth.json"), s.URL, "synthetic", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, account := range []string{user, "usr_0000000000000001"} {
+		ctx := object{"user_id": account, "organization_id": "org_0123456789ABCDEF"}
+		if err := atomicJSON(filepath.Join(dir, "config.json"), object{"contexts": object{s.URL: ctx}}); err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		args := []string{"auth", "login", "--api-url", s.URL}
+		if Main(t.Context(), args, nil, os.Stdin, &out, &stderr) != 0 {
+			t.Fatal(&stderr)
+		}
+		if strings.Contains(out.String(), "Next: aimount link --api-url '"+s.URL+"'") != (account == user) {
+			t.Errorf("unexpected link guidance for %s: %s", account, &out)
+		}
+	}
+}
+
 func TestCommandsPlanApplyNoAutoRetryAndState(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -234,8 +340,37 @@ func TestPromptSignalCancellationIsBounded(t *testing.T) {
 	}
 }
 
+func TestCompactPlanReview(t *testing.T) {
+	plan := object{"changes": []any{
+		object{"kind": "model", "slug": "default", "operation": "CREATE", "credential_review": []any{object{"target": "primary", "action": "replace", "expected_version": 0}}},
+		object{"kind": "model", "slug": "existing", "operation": "ROTATE", "credential_review": []any{object{"target": "other", "action": "replace", "expected_version": 3}}},
+		object{"kind": "agent", "slug": "new", "operation": "CREATE", "archived": true, "after": object{"instruction": "Initial text"}},
+		object{"kind": "agent", "slug": "old", "operation": "ARCHIVE"},
+		object{"kind": "app", "slug": "store", "operation": "RESTORE"},
+	}, "required_secrets": []any{object{"var": "KEY", "source": "not provided", "model": "default", "connection": "primary", "provider": "openai", "origin": "https://api.openai.com"}}}
+	out := semantic(plan, false)
+	for _, want := range []string{"+ model default", "+ agent new [archived]", "~ agent old (archive)", "~ app store (restore)",
+		"existing/other (expected version 3)", "Plan: 2 to create, 0 to update, 0 to delete, 1 to archive, 1 to restore, 1 to rotate.",
+		"Required secrets:\n  KEY (not provided) -> default/primary [openai, https://api.openai.com]"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	verbose := semantic(plan, true)
+	for _, detail := range []string{"Initial text", "expected version 0"} {
+		if strings.Contains(out, detail) || !strings.Contains(verbose, detail) {
+			t.Errorf("wrong detail level for %q: %s vs %s", detail, out, verbose)
+		}
+	}
+	var text bytes.Buffer
+	printText(&text, Result{Command: "plan", Value: object{"plan": object{"changes": []any{}, "missing_tool_endpoints": []any{"store"}}}}, Options{})
+	if !strings.Contains(text.String(), "Everything is up to date.") || !strings.Contains(text.String(), "Optional webhook not configured for store") || strings.Contains(text.String(), "Next:") {
+		t.Error(text.String())
+	}
+}
+
 func TestSemanticInstructionAndToolSet(t *testing.T) {
-	out := semantic(object{"changes": []any{object{"kind": "agent", "slug": "support", "operation": "UPDATE", "before": object{"instruction": "Old", "tools": []any{object{"slug": "lookup", "contract": "v1"}}}, "after": object{"instruction": "New\x1b", "tools": []any{object{"slug": "lookup", "contract": "v2"}}}}}})
+	out := semantic(object{"changes": []any{object{"kind": "agent", "slug": "support", "operation": "UPDATE", "before": object{"instruction": "Old", "tools": []any{object{"slug": "lookup", "contract": "v1"}}}, "after": object{"instruction": "New\x1b", "tools": []any{object{"slug": "lookup", "contract": "v2"}}}}}}, false)
 	for _, s := range []string{"lookup@v1", "lookup@v2", "--- saved\n+++ desired", "\\u001b"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("missing %s", s)
@@ -554,8 +689,9 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 		object{"kind": "agent", "slug": "old", "operation": "DELETE", "erasure_scope": []any{"configuration"}},
 		object{"kind": "app", "slug": "other", "operation": "UPDATE", "before": before, "after": after},
 	}}
-	out := semantic(plan)
+	out := semantic(plan, false)
 	for _, want := range []string{
+		"- agent old", "~ app other", "- app product", "Plan: 0 to create, 1 to update, 2 to delete.",
 		`models.smart: null → {"model":{"slug":"reasoning"}}`,
 		`default_model: null → "fast"`,
 		`agents.main.storages: null → [{"slug":"docs"}]`,
@@ -575,7 +711,7 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 			t.Errorf("unexpected %s in %s", unwanted, out)
 		}
 	}
-	if strings.Index(out, "DELETE agent") > strings.Index(out, "UPDATE app") {
+	if strings.Index(out, "- agent old") > strings.Index(out, "~ app other") {
 		t.Fatal("wrong semantic order", out)
 	}
 	if got := differences([]any{"smart", "fast"}, []any{"fast", "smart"}, "plans.p.agents.main.models.allowed"); len(got) != 0 {
@@ -649,8 +785,15 @@ func TestAppWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
 			o := Options{Command: "apply", Root: root, API: s.URL, Project: "id:prj_0123456789ABCDEF", Yes: true, NonInteractive: true, Prune: tc.prune}
 			r := runner{ctx: context.Background(), env: env, errOut: io.Discard}
 			_, err := r.run(o)
-			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || plans != tc.plans || writes != tc.writes {
-				t.Fatal("wrong whole-Project guard", err, plans, writes)
+			var api *APIError
+			var got string
+			if errors.As(err, &api) {
+				got = api.Code
+			} else if err != nil {
+				got = err.Error()
+			}
+			if (tc.want == "") != (err == nil) || !strings.Contains(got, tc.want) || plans != tc.plans || writes != tc.writes {
+				t.Fatal("wrong whole-Project guard", got, plans, writes)
 			}
 		})
 	}

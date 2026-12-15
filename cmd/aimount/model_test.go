@@ -90,9 +90,16 @@ func TestExecutableModelKeyManagement(t *testing.T) {
 		return string(out)
 	}
 	run(true, "info", "id:mdl_0123456789ABCDEF")
-	if !strings.Contains(run(true, "status", "default"), `"previous_runs":2`) {
+	if !strings.Contains(run(true, "info", "default"), `"previous_runs":2`) {
 		t.Fatal("missing count")
 	}
+	info := exec.CommandContext(ctx, bin, "model", "info", "default")
+	info.Dir, info.Env = home, env
+	summary, err := info.CombinedOutput()
+	if err != nil || !strings.Contains(string(summary), "primary") || !strings.Contains(string(summary), "Configured") || !strings.Contains(string(summary), "2 active Runs") || strings.Contains(string(summary), key) {
+		t.Error("model info did not safely summarize configuration and rotation", err)
+	}
+	run(false, "status", "default")
 	run(false, "test", "default", "--yes")
 	run(false, "test", "default", "--connection", "primary")
 	run(true, "test", "default", "--connection", "primary", "-y")

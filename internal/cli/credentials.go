@@ -118,15 +118,25 @@ func listAppCredentials(ctx context.Context, c *Client, path, app string, runtim
 	return safe, nil
 }
 
-func (r *runner) manageAppCredentials(c *Client, o Options, project, app string) (object, error) {
+func credentialPath(project, app string, api bool) string {
 	base := "/v0/projects/" + project + "/apps/" + app
+	if api {
+		return base + "/runtime-credentials"
+	}
+	return base + "/tool-secrets"
+}
+
+func (r *runner) manageAppCredentials(c *Client, o Options, project, app string) (object, error) {
+	if o.Output != "json" && o.Args[0] != "list" {
+		fmt.Fprintf(r.errOut, "API: %s\nProject: %s\nApp: %s\n", textValue(c.API), project, app)
+	}
 	if o.Command == connect {
-		return r.connectApp(c, o, base, app)
+		return r.connectApp(c, o, project, app)
 	}
 	api := o.Command == apiKeys
-	path, label := base+"/tool-secrets", "webhook signing secret"
+	label := "webhook signing secret"
 	if api {
-		path, label = base+"/runtime-credentials", "App API key"
+		label = "App API key"
 	}
 	if o.Args[0] == "create" {
 		name, err := r.credentialName(o, o.CredentialName, label)
@@ -138,7 +148,7 @@ func (r *runner) manageAppCredentials(c *Client, o Options, project, app string)
 			return nil, err
 		}
 		defer d.close()
-		meta, value, err := r.issue(c, o, path, app, name, api)
+		meta, value, err := r.issue(c, o, project, app, name, api)
 		if err != nil {
 			return nil, err
 		}
@@ -149,6 +159,7 @@ func (r *runner) manageAppCredentials(c *Client, o Options, project, app string)
 		meta["delivery"] = delivery
 		return meta, nil
 	}
+	path := credentialPath(project, app, api)
 	items, err := listAppCredentials(r.ctx, c, path, app, api)
 	if err != nil {
 		return nil, err
@@ -184,7 +195,7 @@ func (r *runner) manageAppCredentials(c *Client, o Options, project, app string)
 		if refusal(err) != nil {
 			return nil, err
 		}
-		return nil, commandError("credential_revoke_unknown", "Revocation unconfirmed; list the App's credentials and check ID "+id, 1)
+		return nil, commandError("credential_revoke_unknown", "Revocation unconfirmed. Check ID "+id+" with: "+o.suggest(o.Command+" list id:"+app, project), 1)
 	}
 	return object{"id": id, "app_id": app, "name": selected["name"], "revoked": true}, nil
 }
@@ -217,12 +228,13 @@ func refusal(err error) *APIError {
 	return nil
 }
 
-func (r *runner) issue(c *Client, o Options, path, app, name string, api bool) (object, string, error) {
+func (r *runner) issue(c *Client, o Options, project, app, name string, api bool) (object, string, error) {
+	path := credentialPath(project, app, api)
 	label, group := "webhook signing secret", webhookSecrets
 	if api {
 		label, group = "App API key", apiKeys
 	}
-	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. Check IDs with 'aimount "+group+" list id:"+app+"' before another attempt. The one-time value cannot be recovered.", 1)
+	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. The one-time value cannot be recovered. Check IDs before another attempt: "+o.suggest(group+" list id:"+app, project), 1)
 	for {
 		if r.ctx.Err() != nil {
 			return nil, "", commandError("cancelled", "Cancelled before issuing "+label, 3)

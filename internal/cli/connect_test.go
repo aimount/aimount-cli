@@ -95,6 +95,25 @@ func TestDotenvRejectsConcurrentEditAndUnsafeTarget(t *testing.T) {
 	}
 }
 
+func TestStandaloneCredentialLocksBeforeIssuing(t *testing.T) {
+	var posts atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer s.Close()
+	r := runner{ctx: t.Context(), errOut: io.Discard}
+	o := Options{Command: apiKeys, Args: []string{"create"}, NonInteractive: true, CredentialName: "second", SecretFile: filepath.Join(t.TempDir(), "key")}
+	first, err := r.destination(o, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.close()
+	if _, err := r.manageAppCredentials(newClient(s.URL, "fake"), o, "prj", testAppID); err == nil || posts.Load() != 0 {
+		t.Fatal("competing create reached issuance")
+	}
+}
+
 func TestInteractiveCredentialConflictAndRevoke(t *testing.T) {
 	const id = "0000000000000001"
 	const meta = `{"id":"` + id + `","name":"Second name","created_at":"2026-11-02T00:00:00Z"}`
@@ -135,8 +154,12 @@ func TestInteractiveCredentialConflictAndRevoke(t *testing.T) {
 		t.Fatal("conflict did not offer manual replacement")
 	}
 	o.Args = []string{"revoke"}
+	prompts.Reset()
 	if _, err := r.manageAppCredentials(client, o, "prj", testAppID); err == nil || deletes.Load() != 0 {
 		t.Fatal("decline mutated")
+	}
+	if !strings.Contains(prompts.String(), "API: "+s.URL+"\nProject: prj\n") {
+		t.Fatal("missing revoke target")
 	}
 	if _, err := r.manageAppCredentials(client, o, "prj", testAppID); err != nil || deletes.Load() != 1 {
 		t.Fatal("confirmed selection not revoked")
@@ -163,6 +186,29 @@ func TestDeliveryFallbackOnlySendsNewSettings(t *testing.T) {
 	}
 }
 
+func TestDeliveryFallbackInSameDirectory(t *testing.T) {
+	dir := t.TempDir()
+	first, next := filepath.Join(dir, "first"), filepath.Join(dir, "next")
+	r := runner{ctx: t.Context(), in: strings.NewReader("y\n" + next + "\n"), env: map[string]string{"SSH_TTY": "test"}, errOut: io.Discard}
+	o := Options{SecretFile: first}
+	d, err := r.destination(o, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	if err := os.WriteFile(first, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if r.deliver(o, d, "synthetic", "synthetic") != "new file" {
+		t.Fatal("fallback blocked by original directory lock")
+	}
+	for file, want := range map[string]string{first: "other", next: "synthetic"} {
+		if data, err := os.ReadFile(file); err != nil || string(data) != want {
+			t.Fatal("incorrect fallback delivery", err)
+		}
+	}
+}
+
 func TestClipboardRequiresFreshConsentEvenWithYes(t *testing.T) {
 	const id = "0000000000000001"
 	const name = "Existing backend"
@@ -178,7 +224,7 @@ func TestClipboardRequiresFreshConsentEvenWithYes(t *testing.T) {
 	defer s.Close()
 	var prompts bytes.Buffer
 	r := runner{ctx: t.Context(), in: strings.NewReader("\n"), errOut: &prompts}
-	err := r.confirmClipboardKey(newClient(s.URL, "fake"), Options{Yes: true}, base, testAppID)
+	err := r.confirmClipboardKey(newClient(s.URL, "fake"), Options{Yes: true}, "prj_0000000000000001", testAppID)
 	if err == nil || !strings.Contains(prompts.String(), name) || !strings.Contains(prompts.String(), id) || !strings.Contains(prompts.String(), "[y/N]") {
 		t.Fatal("clipboard did not require explicit consent")
 	}

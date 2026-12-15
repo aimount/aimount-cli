@@ -97,7 +97,7 @@ func TestStackFailuresKeepStatusAndSafeDiagnostics(t *testing.T) {
 					if count > 0 && (obj(shown[0])["path"] != fieldPath || obj(shown[0])["code"] != fieldCode) {
 						t.Fatal("JSON error lost Tool input-schema diagnostic")
 					}
-				} else if stdout.Len() != 0 || strings.Count(stderr.String(), fieldPath+": "+fieldCode) != count || strings.Contains(stderr.String(), "graph.version") {
+				} else if stdout.Len() != 0 || strings.Count(stderr.String(), fieldPath+": root keyword not allowed") != count || strings.Contains(stderr.String(), "graph.version") {
 					t.Fatal("text output did not render only bounded validated fields")
 				}
 			}
@@ -392,7 +392,7 @@ func TestPlanProjectsEndpointReviewAndRedactsEnvAddresses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			body, text := wire(plan), semantic(plan)
+			body, text := wire(plan), semantic(plan, false)
 			if strings.Contains(body+text, "synthetic-private") || !strings.Contains(text, tc.want) || strings.Contains(body, `"env_endpoint_changed":true`) != (tc.marker == changed) || strings.Contains(body+text, "public.example.test") != tc.literalVisible {
 				t.Fatal("wrong endpoint review", body, text)
 			}

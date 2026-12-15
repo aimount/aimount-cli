@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
+	"text/tabwriter"
 )
 
 var connectionETag = regexp.MustCompile(`^"[!#-~]{1,126}"$`)
@@ -67,11 +67,11 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 			}
 		}
 		if len(items) == 0 {
-			return nil, commandError("connection_not_found", "No saved connection has that slug; check 'aimount model info'", 1)
+			return nil, commandError("connection_not_found", "No saved connection has that slug. Check: "+o.suggest("model info "+selector, project), 1)
 		}
 	}
 	result := object{"project_id": project, "model": selector, "connections": items}
-	if action == "status" || action == "info" {
+	if action == "info" {
 		return result, nil
 	}
 	if len(items) != 1 {
@@ -80,6 +80,7 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 	n := obj(items[0])
 	tag := str(snapshot["etag"])
 	path := base + "/" + str(n["slug"])
+	status := o.suggest("model info "+selector, project)
 	fmt.Fprintf(r.errOut, "API: %s\nProject: %s\nModel: %s\nConnection: %s (%s)\n", textValue(client.API), project, selector, n["slug"], connectionDestination(n))
 	input := object{}
 	if action == "replace-key" {
@@ -98,7 +99,7 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 				return nil, err
 			}
 		}
-		if value == client.token || !validSecret(value) || strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\r\n") {
+		if value == client.token || !validSecret(value) {
 			return nil, commandError("invalid_secret", "Supply a nonempty provider key of at most 16 KiB through --from-env or hidden terminal input", 1)
 		}
 		input["api_key"] = value
@@ -113,7 +114,7 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 			return nil, err
 		}
 		if _, err = client.requestWithTag(r.ctx, "POST", path+"/test", wire(input), "", tag); err != nil {
-			return nil, connectionError(err)
+			return nil, connectionError(err, status)
 		}
 		result["tested"] = true
 		if action == "test" {
@@ -138,24 +139,17 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 			break
 		}
 		a, ok := err.(*APIError)
-		unknown := commandError("replacement_unknown", "Key replacement outcome unknown. Check model status before taking any further action.", 1)
+		unknown := commandError("replacement_unknown", "Key replacement outcome unknown. Before taking further action, check: "+status, 1)
 		if !ok || !a.Unknown {
 			if retried && (!ok || a.Status != 412) {
 				return nil, unknown
 			}
-			return nil, connectionError(err)
+			return nil, connectionError(err, status)
 		}
-		if o.NonInteractive {
-			return nil, unknown
-		}
-		fmt.Fprintln(r.errOut, "Replacement outcome unknown. Leaving loses the in-memory retry request and does not undo any changes.")
-		if a.RetryAfter > 0 && (a.RetryAfter > 60 || waitContext(r.ctx, time.Duration(a.RetryAfter*float64(time.Second))) != nil) {
+		if o.NonInteractive || r.confirmRetry(o, a) != nil {
 			return nil, unknown
 		}
 		retried = true
-		if r.confirm("Retry the identical request/key/preconditions?", o, false) != nil {
-			return nil, unknown
-		}
 	}
 	// Never describe a stale count as current or retry a confirmed write if a
 	// follow-up read fails. Re-read by immutable Model and Connection IDs.
@@ -173,9 +167,9 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 	return result, nil
 }
 
-func connectionError(err error) error {
+func connectionError(err error, status string) error {
 	if a, ok := err.(*APIError); ok && a.Status == 412 {
-		return commandError("connection_changed", "Connection or key changed; check 'aimount model status' and review the current target", 2)
+		return commandError("connection_changed", "Connection or key changed. Review the current target: "+status, 2)
 	}
 	return err
 }
@@ -188,8 +182,8 @@ func connectionDestination(n object) string {
 	return textValue(destination)
 }
 
-func printModel(out io.Writer, command string, v object) {
-	fmt.Fprintf(out, "Project: %s\nModel: %s\n", v["project_id"], v["model"])
+func printModel(out io.Writer, command string, v object, o Options) {
+	fmt.Fprintln(out, "Model:", v["model"])
 	if v["tested"] == true {
 		fmt.Fprintln(out, "Connection test succeeded.")
 	}
@@ -197,18 +191,43 @@ func printModel(out io.Writer, command string, v object) {
 		fmt.Fprintln(out, "Provider key replaced.")
 	}
 	if v["status_unavailable"] == true {
-		fmt.Fprintln(out, "Current status unavailable. Keep the previous key active and check 'aimount model status'.")
+		fmt.Fprintln(out, "Current status unavailable. Keep the previous key active and check:", o.suggest("model info id:"+str(v["model_id"]), str(v["project_id"])))
 	}
-	for _, n := range objects(v["connections"]) {
-		fmt.Fprintf(out, "%s (%s): %s\n", n["slug"], textValue(str(n["name"])), connectionDestination(n))
-		if command == "model info" || command == "model test" {
-			continue
-		}
-		fmt.Fprintf(out, "Key version %v; configured: %t; revoked: %t.\n", n["version"], n["configured"], n["revoked"])
-		if numberIs(n["previous_runs"], 0) {
-			fmt.Fprintln(out, "0 active Runs on previous keys for this connection. Other connections or systems may still use them. Only you can revoke them at the provider.")
-		} else {
-			fmt.Fprintf(out, "%v active Runs still depend on previous keys. Keep those keys active at the provider.\n", n["previous_runs"])
-		}
+	items := objects(v["connections"])
+	if len(items) == 0 || command == "model test" {
+		return
 	}
+	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprint(table, "CONNECTION\tPROVIDER / MODEL\tKEY\tPREVIOUS RUNS")
+	if o.Verbose {
+		fmt.Fprint(table, "\tVERSION\tID")
+	}
+	fmt.Fprintln(table)
+	pending := false
+	for _, n := range items {
+		state := "Not configured"
+		switch {
+		case n["revoked"] == true:
+			state = "Revoked"
+		case n["credential_mode"] == "none":
+			state = "Not required"
+		case n["configured"] == true:
+			state = "Configured"
+		}
+		unit := "active Runs"
+		if numberIs(n["previous_runs"], 1) {
+			unit = "active Run"
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%v %s", projectLabel(n, false), connectionDestination(n), state, n["previous_runs"], unit)
+		if o.Verbose {
+			fmt.Fprintf(table, "\t%v\t%s", n["version"], n["id"])
+		}
+		fmt.Fprintln(table)
+		pending = pending || !numberIs(n["previous_runs"], 0)
+	}
+	table.Flush()
+	if pending {
+		fmt.Fprintln(out, "Keep previous keys active at the provider while Runs still depend on them.")
+	}
+	fmt.Fprintln(out, "Counts cover only these Connections. Check other uses before revoking a key at the provider.")
 }

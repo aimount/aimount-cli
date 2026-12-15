@@ -249,7 +249,7 @@ func updateBinding(root *os.File, expected, next string) (bool, error) {
 		return true, nil
 	}
 	if expected != id {
-		return false, commandError("binding_changed", "Project binding changed; check aimount status before linking again", 2)
+		return false, commandError("binding_changed", "Project binding changed; check the selected directory's binding before linking again", 2)
 	}
 	if err := atomicJSONAt(context.Background(), dir, "project.json", object{"project_id": next}); err != nil {
 		return false, err

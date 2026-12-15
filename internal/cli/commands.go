@@ -20,6 +20,7 @@ type Result struct {
 	Value    any
 	Warnings []string
 	Next     string
+	Project  object // Resolved context for human output, never part of the JSON envelope.
 }
 type runner struct {
 	ctx    context.Context
@@ -30,6 +31,14 @@ type runner struct {
 }
 
 func (r *runner) ask(message string, o Options) (string, error) {
+	s, err := r.readLine(message, o)
+	if err == io.EOF {
+		return s, nil
+	}
+	return s, err
+}
+
+func (r *runner) readLine(message string, o Options) (string, error) {
 	if o.NonInteractive {
 		return "", commandError("confirmation_required", message, 3)
 	}
@@ -57,7 +66,7 @@ func (r *runner) ask(message string, o Options) (string, error) {
 	if r.ctx.Err() != nil {
 		return "", commandError("cancelled", "Cancelled", 3)
 	}
-	return strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r"), nil
+	return strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r"), e
 }
 func (r *runner) confirm(message string, o Options, approved bool) error {
 	if approved {
@@ -352,7 +361,7 @@ func (r *runner) run(o Options) (Result, error) {
 	needsConsent := !explicitToken && !o.NonInteractive && !hasCLIGrants(identity)
 	if login && (token == "" || needsConsent) {
 		if o.NonInteractive {
-			return bad("interactive_login_required", "Run 'aimount auth login' in an interactive terminal or supply AIMOUNT_ACCESS_TOKEN")
+			return bad("interactive_login_required", "Supply AIMOUNT_ACCESS_TOKEN or run in an interactive terminal: "+o.suggest("auth login", ""))
 		}
 		previousUser := str(obj(identity["principal"])["user_id"])
 		token, e = deviceLogin(r.ctx, api, r.errOut)
@@ -414,20 +423,25 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if chosen == nil {
-			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in Aimount Cloud, then run aimount org switch")
+			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in Aimount Cloud, then run "+o.suggest("org switch", ""))
+		} else {
+			result.Next = o.suggest("link", "")
 		}
 		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "organization": chosen})
 	}
 	if token == "" || str(obj(identity["principal"])["user_id"]) == "" {
-		return bad("authentication_required", "Run auth login or supply AIMOUNT_ACCESS_TOKEN")
-	}
-	if o.Command == "auth" {
-		return finish("auth "+o.Args[0], object{"api": api, "identity": identity, "credential_source": source})
+		return bad("authentication_required", "Supply AIMOUNT_ACCESS_TOKEN or run: "+o.suggest("auth login", ""))
 	}
 	organization := ""
 	context := obj(obj(config["contexts"])[api])
 	if context["user_id"] == obj(identity["principal"])["user_id"] {
 		organization = str(context["organization_id"])
+	}
+	if login {
+		if organization != "" {
+			result.Next = o.suggest("link", "")
+		}
+		return finish("auth login", object{"api": api, "identity": identity, "credential_source": source})
 	}
 	if o.Command == "org" && o.Args[0] == "list" {
 		items, err := client.pages(r.ctx, "/v0/organizations")
@@ -437,7 +451,7 @@ func (r *runner) run(o Options) (Result, error) {
 		return finish("org list", object{"api": api, "organization_id": nullable(organization), "items": items})
 	}
 	if o.Organization != "" {
-		organization, e = client.orgID(r.ctx, o.Organization)
+		organization, e = client.orgID(r.ctx, o, o.Organization)
 		if e != nil {
 			return result, e
 		}
@@ -457,7 +471,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if chosen == nil {
-			return bad("organization_required", "Obtain Organization access in Aimount Cloud, then run aimount org switch")
+			return bad("organization_required", "Obtain Organization access in Aimount Cloud, then run: "+o.suggest("org switch", ""))
 		}
 		if !idValid(str(chosen["id"]), "org") {
 			return result, &APIError{Status: 200, Code: "invalid_response"}
@@ -498,62 +512,66 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	if o.Command == "project" {
 		if organization == "" {
-			return bad("organization_required", "Run aimount org switch, then aimount project list")
+			return bad("organization_required", "Specify --org or run: "+o.suggest("org switch", ""))
 		}
-		items, e := client.pages(r.ctx, "/v0/organizations/"+organization+"/projects")
+		items, e := client.projects(r.ctx, o, organization)
 		if e != nil {
 			return result, e
 		}
 		return finish("project list", object{"api": api, "organization_id": organization, "items": items, "saved_project": binding["project_id"]})
 	}
-	projectID := o.Project
-	if projectID != "" {
-		projectID, e = client.projectID(r.ctx, projectID, organization)
+	selected := projectTarget{id: str(binding["project_id"])}
+	if o.Project != "" {
+		selected, e = client.resolveProject(r.ctx, o, organization)
 		if e != nil {
 			return result, e
 		}
-	}
-	if projectID == "" {
-		projectID = str(binding["project_id"])
-	}
-	if o.Command == "link" && o.Project == "" {
+	} else if o.Command == "link" {
 		if organization == "" {
-			return bad("organization_required", "Run aimount org switch or aimount link org/project")
+			return bad("organization_required", "Specify org/project or run: "+o.suggest("org switch", ""))
 		}
-		items, e := client.pages(r.ctx, "/v0/organizations/"+organization+"/projects")
+		items, e := client.projects(r.ctx, o, organization)
 		if e != nil {
 			return result, e
 		}
-		items = append(items, object{"id": "new", "name": "Create Project"})
-		chosen, e := r.selectItem(items, "Choose active Project in "+organization, o, false)
+		chosen, e := r.pickProject(items, obj(identity["authentication"])["project_create"] == true, organization, o)
 		if e != nil {
 			return result, e
 		}
-		if chosen["id"] == "new" {
+		if chosen == nil {
 			chosen, e = r.createProject(client, identity, organization, o)
 			if e != nil {
 				return result, e
 			}
-			fmt.Fprintf(r.errOut, "Created Project %s. If linking does not complete, run 'aimount link id:%s'.\n", chosen["id"], chosen["id"])
+			fmt.Fprintf(r.errOut, "Created Project %s. If linking does not complete, run: %s\n", chosen["id"], o.suggest("link id:"+str(chosen["id"]), ""))
 		}
-		projectID = str(chosen["id"])
+		selected = projectTarget{id: str(chosen["id"]), organization: organization}
 	}
+	projectID := selected.id
 	if projectID == "" {
 		if o.Command == "status" {
 			return finish("status", object{"api": api, "identity": identity, "credential_source": source, "dir": o.Root, "organization_id": nullable(organization), "saved_project": binding["project_id"], "project": nil})
 		}
-		return bad("project_required", "Use --project, AIMOUNT_PROJECT or link")
+		return bad("project_required", "No Project selected. Specify --project or run: "+o.suggest("link", ""))
 	}
 	if !idValid(projectID, "prj") {
 		return result, &APIError{Status: 200, Code: "invalid_response"}
 	}
 	project, e := client.request(r.ctx, "GET", "/v0/projects/"+projectID, "", "")
 	if e != nil {
+		if failure, ok := e.(*APIError); ok && (failure.Status == 403 || failure.Status == 404) {
+			next := "org list"
+			if selected.organization != "" {
+				next = "project list --org id:" + selected.organization
+			}
+			return result, fmt.Errorf("Project %s: %w Check access with: %s", projectID, failure, o.suggest(next, ""))
+		}
 		return result, e
 	}
 	if project["status"] != "active" {
 		return bad("project_unavailable", "Target Project is inactive")
 	}
+	result.Project = project
 	projectSource := "local binding"
 	if o.Project != "" {
 		projectSource = "--project/AIMOUNT_PROJECT"
@@ -572,7 +590,7 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	if o.Command == "model" {
 		if obj(identity["authentication"])["model_credentials"] != true {
-			return bad("model_credentials_required", "Use an access token granted Model credential management or run 'aimount auth login' to approve it")
+			return bad("model_credentials_required", "Use a token granted Model credential management or unset AIMOUNT_ACCESS_TOKEN and run: "+o.suggest("auth login", ""))
 		}
 		v, err := r.model(client, o, projectID)
 		if err != nil {
@@ -586,9 +604,9 @@ func (r *runner) run(o Options) (Result, error) {
 			slug = o.Args[1]
 		} else if !hasAppCredentials(identity) {
 			if explicitToken {
-				return bad("app_credentials_required", "AIMOUNT_ACCESS_TOKEN cannot manage App credentials; unset it before running 'aimount auth login' in a terminal")
+				return bad("app_credentials_required", "AIMOUNT_ACCESS_TOKEN cannot manage App credentials; unset it and run in a terminal: "+o.suggest("auth login", ""))
 			}
-			return bad("app_credentials_required", "Run 'aimount auth login' in a terminal to approve App credential management")
+			return bad("app_credentials_required", "To approve App credential management, run in a terminal: "+o.suggest("auth login", ""))
 		}
 		bindings, e := client.discoveryBindings(r.ctx, path+"/bindings")
 		if e != nil {
@@ -602,7 +620,7 @@ func (r *runner) run(o Options) (Result, error) {
 			}
 		}
 		if app == "" {
-			return bad("app_not_found", "No App has that slug or alias in the target Project")
+			return bad("app_not_found", "App "+slug+" not found in this Project. Check the App selector and target: "+o.suggest("status", projectID))
 		}
 		if o.Command == "app" {
 			return finish("app info", object{"app_id": app, "selector": slug, "project": project, "api": api})
@@ -728,7 +746,7 @@ func (r *runner) run(o Options) (Result, error) {
 			}
 		}
 		if len(deletions) > 0 {
-			return result, commandError("stack_prune_required", "Would delete "+strings.Join(deletions, ", ")+". Review aimount plan and use aimount apply --prune to allow deletion.", 1)
+			return result, commandError("stack_prune_required", "Would delete "+strings.Join(deletions, ", ")+". Review with "+o.suggest("plan", projectID)+". Only if intended, run: "+o.suggest("apply --prune", projectID), 1)
 		}
 	}
 	if o.RequireEmpty {
@@ -742,7 +760,13 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	if o.Output == "text" {
-		fmt.Fprintf(r.errOut, "API: %s\nProject: %s (%s)\nWhole Project; prune=%t. Partial nonempty roots can remove remote resources.\n%s", textValue(api), textValue(str(project["id"])), textValue(str(project["name"])), o.Prune, semantic(plan))
+		if preview := semantic(plan, o.Verbose); preview != "" {
+			fmt.Fprintf(r.errOut, "API: %s\nProject: %s\n", textValue(api), projectLabel(project, true))
+			if o.Prune {
+				fmt.Fprintln(r.errOut, "Whole Project: --prune allows irreversible deletion of omitted resources, even from a partial directory.")
+			}
+			fmt.Fprint(r.errOut, preview)
+		}
 	}
 	if e = checkRequired(needed, r.env, o.NonInteractive); e != nil {
 		return result, e
@@ -772,11 +796,9 @@ func (r *runner) run(o Options) (Result, error) {
 			for k, v := range ack {
 				out[k] = v
 			}
-			if ack["changed"] == true && len(loaded.Apps) == 1 && loaded.Apps[0]["archived"] != true {
-				for _, change := range objects(plan["changes"]) {
-					if change["kind"] == "app" && change["operation"] == "CREATE" && change["slug"] == loaded.Apps[0]["slug"] {
-						result.Next = "aimount app connect " + str(change["slug"])
-					}
+			if ack["changed"] == true {
+				if slug := createdActiveApp(loaded.Apps, objects(plan["changes"])); slug != "" {
+					result.Next = o.suggest("app connect "+slug, projectID)
 				}
 			}
 			return finish("apply", out)
@@ -789,6 +811,25 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, err
 		}
 	}
+}
+
+func createdActiveApp(apps, changes []object) string {
+	var slug string
+	for _, app := range apps {
+		if app["archived"] == true {
+			continue
+		}
+		if slug != "" {
+			return ""
+		}
+		slug = str(app["slug"])
+	}
+	for _, change := range changes {
+		if change["kind"] == "app" && change["operation"] == "CREATE" && change["slug"] == slug && change["archived"] != true {
+			return slug
+		}
+	}
+	return ""
 }
 
 func (r *runner) confirmRetry(o Options, a *APIError) error {

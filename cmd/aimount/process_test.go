@@ -236,6 +236,9 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: []\n  agents: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "apps/past.yaml"), []byte("version: 1\nkind: app\nslug: past\narchived: true\nspec:\n  name: Past app\n  models: []\n  agents: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	const readSet = `{"resources":[],"bindings":[],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[]}`
 	var writes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -245,7 +248,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 		case "GET /v0/projects/prj_0123456789ABCDEF":
 			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
 		case "POST /v0/projects/prj_0123456789ABCDEF/stack/plan":
-			io.WriteString(w, `{"version":1,"read_set":`+readSet+`,"changes":[{"kind":"app","slug":"product","operation":"CREATE","after":{"name":"Reviewed app","models":{},"agents":{}}}]}`)
+			io.WriteString(w, `{"version":1,"read_set":`+readSet+`,"changes":[{"kind":"app","slug":"past","operation":"CREATE","archived":true,"after":{"name":"Past app","models":{},"agents":{}}},{"kind":"app","slug":"product","operation":"CREATE","after":{"name":"Reviewed app","models":{},"agents":{}}}]}`)
 		case "POST /v0/projects/prj_0123456789ABCDEF/stack/apply":
 			writes.Add(1)
 			var input struct {
@@ -264,7 +267,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 			if !bytes.Equal(actualWire, expectedWire) || input.Prune == nil || *input.Prune || !strings.HasPrefix(r.Header.Get("Idempotency-Key"), "s1.") {
 				t.Error("apply did not carry the approved read set, non-prune mode and idempotency key")
 			}
-			io.WriteString(w, `{"version":1,"changed":true,"resources":[{"kind":"app","id":"app_0123456789ABCDEF","etag":"new-etag","version":1,"revision":1,"operation":"CREATE","changed":true}]}`)
+			io.WriteString(w, `{"version":1,"changed":true,"resources":[{"kind":"app","id":"app_0123456789ABCDEG","etag":"past-etag","version":1,"revision":1,"operation":"CREATE","changed":true},{"kind":"app","id":"app_0123456789ABCDEF","etag":"new-etag","version":1,"revision":1,"operation":"CREATE","changed":true}]}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -314,12 +317,88 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("approved apply failed: %v %s", err, output.String())
 	}
-	if !strings.Contains(preview, "CREATE app product") || !strings.Contains(preview, "Reviewed app") || writesBefore != 0 || writes.Load() != 1 {
+	if !strings.Contains(preview, "+ app product (Reviewed app)") || !strings.Contains(preview, "+ app past (Past app) [archived]") || !strings.Contains(preview, "Plan: 2 to create, 0 to update, 0 to delete.") || !strings.Contains(preview, "prj_0123456789ABCDEF") || writesBefore != 0 || writes.Load() != 1 {
 		t.Fatalf("missing plan or premature mutation: %q, writes %d before/%d after", preview, writesBefore, writes.Load())
 	}
 	data, err := os.ReadFile(receipt)
-	if err != nil || !strings.HasSuffix(string(data), "\n  CREATE app app_0123456789ABCDEF\nNext: aimount app connect product\n") || bytes.Contains(data, []byte("[y/N]")) {
+	want := "\nStack applied.\nNext: aimount app connect product --project id:prj_0123456789ABCDEF --api-url '" + server.URL + "' --dir '" + root + "'\n"
+	if err != nil || !strings.HasSuffix(string(data), want) || bytes.Contains(data, []byte("[y/N]")) {
 		t.Fatalf("invalid stdout receipt: %v %q", err, data)
+	}
+}
+
+func TestExecutableLinkPicker(t *testing.T) {
+	bin, home := buildBinary(t), t.TempDir()
+	const org = "org_0123456789ABCDEF"
+	const id = "prj_0123456789ABCDEF"
+	const project = `{"id":"` + id + `","slug":"store","name":"My Store","status":"active"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","project_create":true}}`)
+		case "GET /v0/organizations/" + org:
+			io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
+		case "GET /v0/organizations/" + org + "/projects":
+			io.WriteString(w, `{"items":[`+project+`],"next_cursor":null}`)
+		case "GET /v0/projects/" + id:
+			io.WriteString(w, project)
+		default:
+			t.Error("unexpected request", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	env := isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+server.URL, "TERM=xterm")
+	selectOrg := exec.CommandContext(ctx, bin, "org", "switch", "id:"+org)
+	selectOrg.Dir, selectOrg.Env = home, env
+	if out, err := selectOrg.CombinedOutput(); err != nil {
+		t.Fatalf("select Organization: %v %s", err, out)
+	}
+	for _, tc := range []struct{ name, keys string }{{"cancel", "\n"}, {"interrupt", "\x03"}, {"numeric", "1\n"}, {"arrows", "\x1b[A\x1b[B"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cmd := ttyCommand(ctx, bin, "link")
+			cmd.Dir, cmd.Env = root, env
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			out := &processOutput{notify: make(chan struct{}, 1)}
+			cmd.Stdout, cmd.Stderr = out, out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waitFor := func(prompt string) {
+				t.Helper()
+				for !strings.Contains(out.String(), prompt) {
+					select {
+					case <-out.notify:
+					case <-ctx.Done():
+						cmd.Wait()
+						t.Fatal("missing picker prompt", prompt, out.String())
+					}
+				}
+			}
+			waitFor("2. Create Project")
+			io.WriteString(in, tc.keys)
+			if tc.name == "arrows" {
+				waitFor("> 2. Create Project")
+				waitFor("> 1. My Store (store)")
+				io.WriteString(in, "\n")
+			}
+			err = cmd.Wait()
+			data, readErr := os.ReadFile(filepath.Join(root, ".aimount", "project.json"))
+			if tc.name == "cancel" || tc.name == "interrupt" {
+				if !os.IsNotExist(readErr) || !strings.Contains(out.String(), "cancelled") {
+					t.Fatal("expected cancellation", err, out.String())
+				}
+			} else if err != nil || readErr != nil || strings.TrimSpace(string(data)) != `{"project_id":"`+id+`"}` {
+				t.Fatal("wrong selection", err, readErr, out.String())
+			}
+		})
 	}
 }
 
@@ -376,7 +455,7 @@ func TestExecutableLinkCreateExactRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := filepath.Join(home, ".aimount", "project.json")
-	for _, step := range []struct{ prompt, answer string }{{"Choose active Project", "1"}, {"Project name", "My Store"}, {"Project slug", "store"}, {"Retry the identical request", "y"}} {
+	for _, step := range []struct{ prompt, answer string }{{"Create your first Project? [Y/n]", ""}, {"Project name", "My Store"}, {"Project slug", "store"}, {"Retry the identical request", "y"}} {
 		for !strings.Contains(out.String(), step.prompt) {
 			select {
 			case <-out.notify:
@@ -395,7 +474,7 @@ func TestExecutableLinkCreateExactRetry(t *testing.T) {
 	}
 	server.Close()
 	data, err := os.ReadFile(binding)
-	if err != nil || strings.TrimSpace(string(data)) != `{"project_id":"`+id+`"}` || len(attempts) != 2 || attempts[0] != attempts[1] || attempts[0].key == "" || attempts[0].body != `{"name":"My Store","slug":"store"}` || strings.Contains(out.String(), "private-field") || !strings.Contains(out.String(), "Create Project") {
+	if err != nil || strings.TrimSpace(string(data)) != `{"project_id":"`+id+`"}` || len(attempts) != 2 || attempts[0] != attempts[1] || attempts[0].key == "" || attempts[0].body != `{"name":"My Store","slug":"store"}` || strings.Contains(out.String(), "private-field") || strings.Contains(out.String(), "Choose active Project") {
 		t.Fatal("creation did not preserve request and binding", err, out.String())
 	}
 }
@@ -492,7 +571,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	if plans != 1 || len(writes) != 2 || writes[0] != writes[1] || !strings.Contains(writes[0].body, `"membership_incarnation":"00000000-0000-4000-8000-000000000001"`) || strings.Contains(writes[0].body, "synthetic-private") || strings.Contains(output.String(), "synthetic-private") {
 		t.Fatal("original operation not retained", plans, len(writes))
 	}
-	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, `"name":"Reviewed app"`) || !strings.Contains(writes[0].body, `"etag":"original-app-etag"`) || !strings.Contains(output.String(), "UPDATE app product") {
+	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, `"name":"Reviewed app"`) || !strings.Contains(writes[0].body, `"etag":"original-app-etag"`) || !strings.Contains(output.String(), "~ app product") || !strings.Contains(output.String(), `name: "Saved app" → "Reviewed app"`) {
 		t.Fatal("App graph/read-set/review not retained")
 	}
 }
@@ -1426,6 +1505,10 @@ func TestExecutableAppCredentials(t *testing.T) {
 						t.Fatal("known issuance did not report exact safe IDs")
 					}
 				case "credential_create_unknown":
+					want := "aimount app " + tc.group + " list id:" + app + " --project id:" + project + " --api-url '" + s.URL + "'"
+					if !strings.Contains(envelope.Error.Message, want) {
+						t.Fatal("credential recovery lost its target")
+					}
 					if len(envelope.Error.Details) != 0 || strings.Contains(envelope.Error.Message, id) {
 						t.Fatal("unknown issuance claimed a credential ID")
 					}
@@ -1462,10 +1545,11 @@ func TestExecutableAppCredentials(t *testing.T) {
 					if err := cmd.Wait(); err == nil {
 						t.Fatal("process did not stop")
 					}
-				}
-				raw, err := command("create", args...).CombinedOutput()
-				parse(raw, err, "create", "credential_name_conflict")
-				if tc.scenario == "race" {
+					raw, err := command("create", args...).CombinedOutput()
+					parse(raw, err, "create", "credential_name_conflict")
+				} else {
+					raw, err := command("create", "--out", final, "--name", "Other backend").CombinedOutput()
+					parse(raw, err, "create", "credential_file_unavailable")
 					if err := os.WriteFile(final, []byte("do not replace"), 0600); err != nil {
 						t.Fatal(err)
 					}
@@ -1481,7 +1565,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 			switch tc.scenario {
 			case "unscoped", "guard", "symlink", "parent-symlink":
 				expectedPosts = 0
-			case "race", "crash":
+			case "crash":
 				expectedPosts = 2
 			}
 			if posts.Load() != expectedPosts || revokes.Load() != 0 {
@@ -1498,7 +1582,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 				text := command("create", args...)
 				text.Args = append(text.Args[:5], text.Args[6:]...) // Drop --json.
 				raw, err := text.CombinedOutput()
-				if err == nil || !bytes.Contains(raw, []byte("credential_name_conflict")) || bytes.Contains(raw, []byte(id)) != (tc.scenario == "conflict") || bytes.Contains(raw, []byte(value)) {
+				if err == nil || !bytes.Contains(raw, []byte("name already in use")) || bytes.Contains(raw, []byte("credential_name_conflict")) || bytes.Contains(raw, []byte(id)) != (tc.scenario == "conflict") || bytes.Contains(raw, []byte(value)) {
 					t.Fatal("text did not report only safe conflict data", err)
 				}
 			}

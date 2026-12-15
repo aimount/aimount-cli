@@ -63,6 +63,8 @@ func TestHelpAndParseErrorsUseOneJSONEnvelope(t *testing.T) {
 		{[]string{"auth", "--help", "--json"}, true},
 		{[]string{"help", "apply", "--json"}, true},
 		{[]string{"plan", "--unsupported", "--json"}, false},
+		{[]string{"plan", "--unsupported=synthetic-private", "--json=1"}, false},
+		{[]string{"--json=false", "--invalid", "--json=True", "--", "--json=0"}, false},
 		{[]string{"--https://synthetic-private@example.test", "--json"}, false},
 		{[]string{"auth", "synthetic-private", "--json"}, false},
 		{[]string{"app", "info", "synthetic-private", "--json"}, false},
@@ -172,6 +174,20 @@ func TestUnknownRootCommandKeepsValidationCode(t *testing.T) {
 	}
 }
 
+func TestNextCommandRetainsExplicitStackDirectory(t *testing.T) {
+	o, err := parseOptions([]string{"link", "store", "-d", "/tmp/operator's stack", "--api-url", "https://api.example.test"}, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	printText(&out, Result{Command: "link", Value: object{"project": object{"id": "prj_0123456789ABCDEF"}}}, o)
+	for _, next := range []string{"apply", "pull"} {
+		if !strings.Contains(out.String(), "aimount "+next+` --project id:prj_0123456789ABCDEF --api-url 'https://api.example.test' --dir '/tmp/operator'\''s stack'`) {
+			t.Errorf("lost target in %s hint: %s", next, &out)
+		}
+	}
+}
+
 func TestAllHumanSummaries(t *testing.T) {
 	target := object{"api": "https://api.example.test", "project": object{"id": "prj_0123456789ABCDEF", "name": "Pet Care"}}
 	for _, tc := range []struct {
@@ -184,12 +200,12 @@ func TestAllHumanSummaries(t *testing.T) {
 		{Result{Command: "status", Value: object{"api": "https://api.example.test"}}, "No Project selected"},
 		{Result{Command: "project list", Value: object{"items": []any{}}}, "No active Projects"},
 		{Result{Command: "pull", Value: object{"files": []string{"tools/pets/tool.yaml"}}}, "Pulled 1 managed files"},
-		{Result{Command: "apply", Value: object{"target": target, "changed": true, "resources": []any{object{"operation": "CREATE", "kind": "tool", "id": "tol_0123456789ABCDEF"}}}}, "CREATE tool tol_0123456789ABCDEF"},
-		{Result{Command: "apply", Value: object{"target": target, "changed": false}}, "No changes applied"},
+		{Result{Command: "apply", Value: object{"target": target, "changed": true, "resources": []any{object{"operation": "CREATE", "kind": "tool", "id": "tol_0123456789ABCDEF"}}}}, "Stack applied."},
+		{Result{Command: "apply", Value: object{"target": target, "changed": false}}, "Everything is up to date."},
 		{Result{Command: "plan", Value: object{"target": target, "plan": object{"changes": []any{}}}}, "Pet Care"},
 	} {
 		var out bytes.Buffer
-		printText(&out, tc.result)
+		printText(&out, tc.result, Options{})
 		if !strings.Contains(out.String(), tc.want) || strings.HasPrefix(out.String(), "{") {
 			t.Errorf("%s: %s", tc.result.Command, &out)
 		}
@@ -200,10 +216,17 @@ func TestAllHumanSummaries(t *testing.T) {
 }
 
 func TestTextErrorsAreReadableAndSafe(t *testing.T) {
-	var out, stderr bytes.Buffer
-	exit := Main(context.Background(), []string{"status", "--unsupported"}, nil, os.Stdin, &out, &stderr)
-	if exit != 1 || out.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") || strings.HasPrefix(stderr.String(), `"`) {
-		t.Fatalf("exit=%d stdout=%s stderr=%s", exit, &out, &stderr)
+	for _, args := range [][]string{
+		{"status", "--unsupported"},
+		{"plan", "--", "--json"},
+		{"--json", "--json=false", "--invalid"},
+		{"--json", "--invalid=synthetic-private", "--json=0"},
+	} {
+		var out, stderr bytes.Buffer
+		exit := Main(t.Context(), args, nil, os.Stdin, &out, &stderr)
+		if exit != 1 || out.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") || strings.Contains(stderr.String(), "synthetic-private") {
+			t.Errorf("args=%q exit=%d stdout=%s stderr=%s", args, exit, &out, &stderr)
+		}
 	}
 }
 
@@ -220,6 +243,38 @@ func TestCompletionProtocolKeepsDirectiveLast(t *testing.T) {
 	exit := Main(context.Background(), []string{"__complete", "auth", ""}, nil, os.Stdin, &out, &stderr)
 	if exit != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "login\t") || !strings.HasSuffix(out.String(), ":4\n") {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", exit, &out, &stderr)
+	}
+}
+
+func TestCompletionShorthands(t *testing.T) {
+	// Cobra also sends completion errors directly to stderr and its debug file.
+	debug := filepath.Join(t.TempDir(), "completion-debug")
+	t.Setenv("BASH_COMP_DEBUG_FILE", debug)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"plan", "-d", ""}, ":0\n"},
+		{[]string{"plan", "-dstack", ""}, ":0\n"},
+		{[]string{"app", "connect", "store", "-o", ""}, ":0\n"},
+		{[]string{"app", "connect", "store", "-o.env", ""}, ":0\n"},
+		{[]string{"apply", "-y", ""}, ":0\n"},
+		{[]string{"apply", "-ydstack", ""}, ":0\n"},
+		{[]string{"plan", "-o", ""}, ":1\n"},
+		{[]string{"plan", "-osynthetic-private", ""}, ":1\n"},
+		{[]string{"plan", "-dstack", "-dsynthetic-private", ""}, ":1\n"},
+		{[]string{"plan", "-synthetic-private", ""}, ":1\n"},
+	} {
+		var out, stderr bytes.Buffer
+		exit := Main(t.Context(), append([]string{"__complete"}, tc.args...), nil, os.Stdin, &out, &stderr)
+		if exit != 0 || stderr.Len() != 0 || out.String() != tc.want {
+			t.Errorf("args=%q exit=%d stdout=%q stderr=%q", tc.args, exit, &out, &stderr)
+		}
+	}
+	if data, err := os.ReadFile(debug); err == nil && len(data) != 0 {
+		t.Error("unexpected Cobra completion diagnostics")
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }
 
@@ -299,6 +354,69 @@ func TestResolveAppOutput(t *testing.T) {
 				}
 			} else if exit != 1 || envelope["ok"] != false || obj(envelope["error"])["code"] != tc.wantError {
 				t.Fatalf("exit=%d stdout=%q want error %s", exit, &out, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestLinkProjectChoices(t *testing.T) {
+	const org = "org_0123456789ABCDEF"
+	const id = "prj_0123456789ABCDEF"
+	const project = `{"id":"` + id + `","slug":"store","name":"My Store\n\u001b","status":"active"}`
+	for _, tc := range []struct {
+		name, grant, items, input, wantError string
+		create                               bool
+	}{
+		{"token without grant", "", project, "1\n", "", false},
+		{"numeric choice with grant", `,"project_create":true`, project, "1\n", "", true},
+		{"no default", `,"project_create":true`, project, "\n", "cancelled", true},
+		{"empty without grant", "", "", "1\n", "project_create_required", false},
+		{"first declined", `,"project_create":true`, "", "n\n", "cancelled", true},
+		{"first EOF", `,"project_create":true`, "", "", "cancelled", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case "GET /v0/auth/identity":
+					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+tc.grant+`}}`)
+				case "GET /v0/organizations/" + org + "/projects":
+					io.WriteString(w, `{"items":[`+tc.items+`],"next_cursor":null}`)
+				case "GET /v0/projects/" + id:
+					io.WriteString(w, project)
+				default:
+					t.Error("unexpected request", req.Method, req.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			dir, err := globalDirectory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := atomicJSON(filepath.Join(dir, "config.json"), object{"contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": org}}}); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			r := runner{ctx: t.Context(), in: strings.NewReader(tc.input), errOut: &stderr, env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}}
+			result, err := r.run(Options{Command: "link", Root: t.TempDir(), API: server.URL})
+			if tc.wantError != "" {
+				if ce, ok := err.(*CommandError); !ok || ce.Code != tc.wantError {
+					t.Fatal("expected", tc.wantError, err)
+				}
+			} else if err != nil || obj(obj(result.Value)["project"])["id"] != id {
+				t.Fatal("wrong selection", err, result)
+			}
+			prompt := stderr.String()
+			if tc.items == "" {
+				if strings.Contains(prompt, "Create your first Project? [Y/n]") != tc.create || strings.Contains(prompt, "Project name") || strings.Contains(prompt, "Create Project") {
+					t.Fatalf("unexpected first Project prompt: %q", prompt)
+				}
+				return
+			}
+			if !strings.Contains(prompt, `1. My Store\u000a\u001b (store)`) || strings.Contains(prompt, id) || strings.Contains(prompt, "\x1b") || strings.Contains(prompt, "Create Project") != tc.create || strings.Contains(prompt, `"new"`) {
+				t.Fatalf("unexpected choices: %q", prompt)
 			}
 		})
 	}
@@ -473,6 +591,11 @@ func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
 	if result["organization_id"] != selectedOrg || obj(result["project"])["organization_id"] != projectOrg {
 		t.Fatal("wrong Organization identities", result)
 	}
+	out.Reset()
+	if Main(t.Context(), args[:len(args)-1], map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr) != 0 ||
+		!strings.Contains(out.String(), "Project organization: "+projectOrg) || !strings.Contains(out.String(), "Browsing organization: "+selectedOrg) {
+		t.Errorf("different organizations must be explicit: %s %s", &out, &stderr)
+	}
 	for _, key := range []string{"project_organization_slug", "stack_empty"} {
 		if _, present := result[key]; present {
 			t.Fatalf("ordinary status returned %s: %v", key, result)
@@ -506,7 +629,7 @@ func TestHumanOutputFromCommands(t *testing.T) {
 		{[]string{"auth", "login"}, []string{"App credentials: false", "AIMOUNT_ACCESS_TOKEN"}},
 		{[]string{"status"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_ACCESS_TOKEN"}},
 		{[]string{"org", "switch", "id:org_0123456789ABCDEF"}, []string{"Organization", "Demo"}},
-		{[]string{"project", "list"}, []string{"ID", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},
+		{[]string{"project", "list"}, []string{"SLUG", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},
 		{[]string{"status", "--project", "id:prj_0123456789ABCDEF"}, []string{"API", "Project", "Pet Care"}},
 		{[]string{"unlink", "--dir", t.TempDir()}, []string{"already unlinked"}},
 	} {

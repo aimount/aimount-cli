@@ -115,12 +115,10 @@ func (d *destination) prepare(path string, dotenv bool) error {
 	if err != nil || !os.SameFile(d.dirInfo, pinned) || !credentialDirectorySafe(pinned) {
 		return unavailable
 	}
-	if dotenv {
-		// Serialize CLI read/issue/replace across renames, including a missing target.
-		d.lock, err = d.root.Open(".")
-		if err != nil || unix.Flock(int(d.lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-			return unavailable
-		}
+	// Lock before checking even a missing file: issuance cannot be undone.
+	d.lock, err = d.root.Open(".")
+	if err != nil || unix.Flock(int(d.lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return unavailable
 	}
 	d.original, err = d.root.Lstat(d.final)
 	if err == nil {
@@ -248,6 +246,11 @@ func (r *runner) deliver(o Options, d *destination, data, fallback string) strin
 			return "clipboard"
 		}
 		return "file"
+	}
+	// The fallback may be a different file in the same directory.
+	if d.lock != nil {
+		d.lock.Close()
+		d.lock = nil
 	}
 	if !o.NonInteractive && r.confirm("Delivery unconfirmed. Send the same value to another destination now?", o, false) == nil {
 		o.SecretFile = ""

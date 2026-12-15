@@ -21,7 +21,7 @@ func validProjectSelector(s string) bool {
 	}
 	return validSelector(s, "prj")
 }
-func (c *Client) orgID(ctx context.Context, selector string) (string, error) {
+func (c *Client) orgID(ctx context.Context, o Options, selector string) (string, error) {
 	if id, ok := strings.CutPrefix(selector, "id:"); ok && idValid(id, "org") {
 		return id, nil
 	}
@@ -34,43 +34,58 @@ func (c *Client) orgID(ctx context.Context, selector string) (string, error) {
 			return str(item["id"]), nil
 		}
 	}
-	return "", commandError("organization_not_found", "Organization not found. Run 'aimount org list'.", 1)
+	return "", commandError("organization_not_found", "Organization not found. Run: "+o.suggest("org list", ""), 1)
 }
-func (c *Client) projectID(ctx context.Context, selector, organization string) (string, error) {
+
+func (c *Client) projects(ctx context.Context, o Options, organization string) ([]any, error) {
+	items, err := c.pages(ctx, "/v0/organizations/"+organization+"/projects")
+	if a, ok := err.(*APIError); ok && (a.Status == 403 || a.Status == 404) {
+		return nil, fmt.Errorf("%w. Check access to %s with %s or run %s", a, organization, o.suggest("org list", ""), o.suggest("org switch", ""))
+	}
+	return items, err
+}
+
+// An ID or directory binding alone says nothing about the owning Organization.
+type projectTarget struct {
+	id, organization string
+}
+
+func (c *Client) resolveProject(ctx context.Context, o Options, organization string) (projectTarget, error) {
+	selector := o.Project
 	if id, ok := strings.CutPrefix(selector, "id:"); ok && idValid(id, "prj") {
-		return id, nil
+		return projectTarget{id: id}, nil
 	}
 	if org, slug, pair := strings.Cut(selector, "/"); pair {
-		id, err := c.orgID(ctx, org)
+		id, err := c.orgID(ctx, o, org)
 		if err != nil {
-			return "", err
+			return projectTarget{}, err
 		}
 		organization, selector = id, slug
 	}
 	if organization == "" {
-		return "", commandError("organization_required", "Run 'aimount org switch' or specify org/project", 1)
+		return projectTarget{}, commandError("organization_required", "Specify org/project or run: "+o.suggest("org switch", ""), 1)
 	}
-	items, err := c.pages(ctx, "/v0/organizations/"+organization+"/projects")
+	items, err := c.projects(ctx, o, organization)
 	if err != nil {
-		return "", err
+		return projectTarget{}, err
 	}
 	for _, item := range objects(items) {
 		if item["slug"] == selector {
-			return str(item["id"]), nil
+			return projectTarget{id: str(item["id"]), organization: organization}, nil
 		}
 	}
-	return "", commandError("project_not_found", "Project not found in "+organization+". Run 'aimount project list --org id:"+organization+"'.", 1)
+	return projectTarget{}, commandError("project_not_found", "Project "+selector+" not found or unavailable in "+organization+". Run: "+o.suggest("project list --org id:"+organization, ""), 1)
 }
 
 func (r *runner) createProject(c *Client, identity object, org string, o Options) (object, error) {
 	if !idValid(org, "org") {
-		return nil, commandError("organization_required", "Run 'aimount org switch' or specify --org", 1)
+		return nil, commandError("organization_required", "Specify --org or run: "+o.suggest("org switch", ""), 1)
 	}
 	if obj(identity["authentication"])["project_create"] != true {
 		if _, explicit := r.env["AIMOUNT_ACCESS_TOKEN"]; explicit {
-			return nil, commandError("project_create_required", "AIMOUNT_ACCESS_TOKEN cannot create Projects. Use a token with project_create or unset it and run 'aimount auth login'.", 1)
+			return nil, commandError("project_create_required", "AIMOUNT_ACCESS_TOKEN cannot create Projects. Use a token with project_create or unset it and run: "+o.suggest("auth login", ""), 1)
 		}
-		return nil, commandError("project_create_required", "Run 'aimount auth login' to approve Project creation", 1)
+		return nil, commandError("project_create_required", "To approve Project creation, run: "+o.suggest("auth login", ""), 1)
 	}
 	name, slug := o.ProjectName, o.ProjectSlug
 	if o.NonInteractive && (name == "" || slug == "") {
@@ -104,19 +119,20 @@ func (r *runner) createProject(c *Client, identity object, org string, o Options
 			}
 			err = &APIError{Status: 201, Code: "invalid_response", Unknown: true}
 		}
+		list := o.suggest("project list --org id:"+org, "")
 		a, ok := err.(*APIError)
 		if !retried && (!ok || !a.Unknown) {
 			if ok && a.Code == "permission_denied" {
-				return nil, commandError(a.Code, "Cannot create a Project in "+org+". Check your Owner or Administrator role with 'aimount org list'.", 1)
+				return nil, commandError(a.Code, "Cannot create a Project in "+org+". Check your Owner or Administrator role with: "+o.suggest("org list", ""), 1)
 			}
 			if ok && a.Code == "slug_conflict" {
-				return nil, commandError(a.Code, "Project slug already in use in "+org+". Check 'aimount project list --org id:"+org+"' or choose another slug.", 2)
+				return nil, commandError(a.Code, "Project slug already in use in "+org+". Choose another slug or check: "+list, 2)
 			}
 			return nil, err
 		}
 		// A refusal of a retry does not establish the first request's outcome.
 		if !ok || !a.Unknown || o.NonInteractive || r.confirmRetry(o, a) != nil {
-			return nil, &CommandError{Code: "project_create_unknown", Message: "Project creation outcome unknown. Check 'aimount project list --org id:" + org + "' before trying again.", Exit: 1, Details: object{"unknown": true, "organization_id": org, "slug": slug}}
+			return nil, &CommandError{Code: "project_create_unknown", Message: "Project creation outcome unknown. Check before trying again: " + list, Exit: 1, Details: object{"unknown": true, "organization_id": org, "slug": slug}}
 		}
 	}
 }
@@ -141,7 +157,7 @@ func (r *runner) reviewPull(o Options, api string, project object, before map[st
 		}
 	}
 	if len(changes) > 0 && o.Output != "json" {
-		fmt.Fprintf(r.errOut, "API: %s\nProject: %s (%s)\nDirectory: %s\n", textValue(api), textValue(str(project["name"])), textValue(str(project["id"])), textValue(o.Root))
+		fmt.Fprintf(r.errOut, "API: %s\nProject: %s (%s)\nDirectory: %s\n", textValue(api), textValue(str(project["name"])), textValue(str(project["id"])), displayPath(o.Root))
 		for _, path := range slices.Sorted(maps.Keys(changes)) {
 			fmt.Fprintln(r.errOut, changes[path], textValue(path))
 		}

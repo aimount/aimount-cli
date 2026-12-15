@@ -652,6 +652,23 @@ type inventory struct {
 	tools, agents []packageFiles
 }
 
+// Status checks definition names only. Validation and secret resolution belong to plan/apply.
+func stackPresent(root string) (bool, error) {
+	if _, err := os.Stat(root); err != nil {
+		return false, err
+	}
+	var files inventory
+	if err := caught(func() { files = discover(root) }); err != nil {
+		return false, err
+	}
+	for _, file := range files.managed {
+		if file.kind != "" && file.kind != "tool_contract" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func discover(root string) inventory {
 	var i inventory
 	var instructions []managedFile

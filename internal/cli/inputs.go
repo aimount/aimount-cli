@@ -24,7 +24,8 @@ func (r *runner) planStack(o Options, client *Client, path string, g graph, proj
 					model := g.Models[i]
 					connections := objects(obj(model["spec"])["connections"])
 					if j >= 0 && j < len(connections) {
-						return nil, commandError("credential_revoked", fmt.Sprintf("Provider key revoked. Run 'aimount model replace-key %s --connection %s' to replace it explicitly.", model["slug"], connections[j]["slug"]), 1)
+						next := o.suggest("model replace-key "+str(model["slug"])+" --connection "+str(connections[j]["slug"]), str(project["id"]))
+						return nil, commandError("credential_revoked", "Provider key revoked. To replace it explicitly, run: "+next, 1)
 					}
 				}
 			}

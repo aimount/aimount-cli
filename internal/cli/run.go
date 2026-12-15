@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -40,13 +41,20 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 					fmt.Fprintln(out)
 				}
 			} else {
-				printText(out, result)
+				// After link, the directory selects the new ID unless the shell overrides it.
+				if _, override := env["AIMOUNT_PROJECT"]; result.Command == "link" && !override {
+					o.Project = ""
+				}
+				printText(out, result, o)
 			}
 			for _, w := range result.Warnings {
 				fmt.Fprintln(errOut, "Warning: "+textValue(w))
 			}
 		}
 		return 0
+	}
+	if result.Project != nil && o.Output != "json" {
+		fmt.Fprintln(errOut, "Project:", projectLabel(result.Project, o.Verbose))
 	}
 	return printFailure(o, selected, args, e, out, errOut)
 }
@@ -88,9 +96,17 @@ func printFailure(o Options, selected bool, args []string, e error, out, errOut 
 	}
 	jsonMode := o.Output == "json"
 	if !selected {
+		// pflag can stop at an invalid option before reaching the last --json.
 		for _, arg := range args {
-			if arg == "--json" || arg == "--json=true" {
+			if arg == "--" {
+				break
+			}
+			if arg == "--json" {
 				jsonMode = true
+			} else if value, ok := strings.CutPrefix(arg, "--json="); ok {
+				if enabled, err := strconv.ParseBool(value); err == nil {
+					jsonMode = enabled
+				}
 			}
 		}
 	}
@@ -107,16 +123,20 @@ func printFailure(o Options, selected bool, args []string, e error, out, errOut 
 		fmt.Fprintln(errOut, "Error: "+textValue(e.Error()))
 		if o.Verbose {
 			fmt.Fprintln(errOut, "Code:", textValue(code), "Exit:", exit)
+			if status, ok := details["status"].(int); ok && status > 0 {
+				fmt.Fprintln(errOut, "HTTP:", status)
+			}
 		}
-		if code == "invalid_credential" {
-			fmt.Fprintln(errOut, "Check AIMOUNT_ACCESS_TOKEN or run 'aimount auth login'.")
-		}
-		if code == "transport_unavailable" {
-			fmt.Fprintln(errOut, "Check the API address, network and TLS configuration.")
+		if code == "invalid_credential" || code == "unauthorized" {
+			fmt.Fprintln(errOut, "Check AIMOUNT_ACCESS_TOKEN or run:", o.suggest("auth login", ""))
 		}
 		if ae != nil {
 			for _, field := range ae.Fields {
-				fmt.Fprintf(errOut, "  %s: %s\n", field.Path, field.Code)
+				reason := field.Code
+				if !o.Verbose {
+					reason = strings.ReplaceAll(reason, "_", " ")
+				}
+				fmt.Fprintf(errOut, "  %s: %s\n", field.Path, reason)
 			}
 		}
 	}

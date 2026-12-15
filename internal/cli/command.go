@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -15,13 +16,12 @@ import (
 type stringOption struct {
 	target *string
 	set    bool
-	replay bool
 }
 
 func (v *stringOption) String() string { return *v.target }
 func (v *stringOption) Type() string   { return "string" }
 func (v *stringOption) Set(value string) error {
-	if v.set && !v.replay || value == "" || strings.HasPrefix(value, "--") {
+	if v.set || value == "" || strings.HasPrefix(value, "--") {
 		return errors.New("provide one nonempty value")
 	}
 	v.set = true
@@ -42,7 +42,6 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	}
 	root.SetOut(&output)
 	root.SetErr(io.Discard)
-	root.SetArgs(append([]string{}, args...))
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		var invalid *pflag.InvalidValueError
 		var missing *pflag.ValueRequiredError
@@ -134,11 +133,10 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	link.Use = "link [project]"
 	link.Args = cobra.MaximumNArgs(1)
 	leaf(root, "unlink", "Remove the local Project binding", "")
-	leaf(root, "status", "Show sign-in, permissions, directory and Project context", "")
+	leaf(root, "status", "Check sign-in, Project and local Stack; show the next step", "")
 	model := group("model", "Inspect remote Model connections and manage provider keys")
 	for _, action := range []struct{ name, help string }{
-		{"info", "Describe the saved provider connections without testing them"},
-		{"status", "Show provider key versions and dependent active Runs"},
+		{"info", "Show Connections, provider key state and dependent Runs without a provider request"},
 		{"test", "Send a potentially billable test using the saved connection"},
 		{"replace-key", "Replace one saved API key without applying the Stack"},
 	} {
@@ -204,24 +202,21 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		completion.AddCommand(cmd)
 	}
 	// Cobra's completion errors bypass SetErr and print raw arguments globally.
-	// Validate once with pflag before allowing its internal repeat parsing.
-	request := &cobra.Command{Use: cobra.ShellCompRequestCmd, Aliases: []string{cobra.ShellCompNoDescRequestCmd}, Hidden: true, DisableFlagParsing: true}
-	root.AddCommand(request)
+	request := &cobra.Command{Use: cobra.ShellCompRequestCmd, Hidden: true, DisableFlagParsing: true}
+	noDesc := &cobra.Command{Use: cobra.ShellCompNoDescRequestCmd, Hidden: true, DisableFlagParsing: true}
+	root.AddCommand(request, noDesc)
 	selected, requestArgs, _ := root.Find(args)
-	root.RemoveCommand(request)
-	completing := selected == request
+	root.RemoveCommand(request, noDesc)
+	completing := selected == request || selected == noDesc
 	if completing {
-		o.Command, o.Output = "completion", "text"
-		valid := validCompletion(root, requestArgs)
-		o.Output = "text"
-		if !valid {
+		o.Command = "completion"
+		args = completionArgs(root, selected.Name(), requestArgs)
+		if args == nil {
 			o.Help = fmt.Sprintf(":%d\n", cobra.ShellCompDirectiveError)
 			return o, nil
 		}
-		for _, input := range inputs {
-			input.replay = true
-		}
 	}
+	root.SetArgs(append([]string{}, args...))
 	_, err := root.ExecuteC()
 	if jsonOutput && !completing {
 		o.Output = "json"
@@ -267,41 +262,39 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	return resolveOptions(o, explicit, env, tty)
 }
 
-func validCompletion(root *cobra.Command, args []string) bool {
+func completionArgs(root *cobra.Command, request string, args []string) []string {
 	if len(args) == 0 {
-		return false
-	}
-	cmd, remaining, err := root.Find(args[:len(args)-1])
-	if err != nil {
-		return false
-	}
-	cmd.InitDefaultHelpFlag()
-	cmd.LocalFlags() // Merge inherited flags before looking up a value being completed.
-	lookup := func(arg string) *pflag.Flag {
-		if strings.HasPrefix(arg, "--") {
-			return cmd.Flags().Lookup(strings.TrimPrefix(arg, "--"))
-		}
-		if arg == "-h" {
-			return cmd.Flags().ShorthandLookup("h")
-		}
 		return nil
 	}
 	last := args[len(args)-1]
-	if strings.HasPrefix(last, "-") {
-		if name, _, equal := strings.Cut(last, "="); equal && lookup(name) == nil {
-			return false
+	cmd, remaining, err := root.Find(args[:len(args)-1])
+	if err != nil {
+		return nil
+	}
+	cmd.InitDefaultHelpFlag()
+	// Keep parsed flags on the command. Replaying them would make Cobra
+	// mistake the last byte of an attached value for another shorthand.
+	err = cmd.ParseFlags(remaining)
+	var missing *pflag.ValueRequiredError
+	if err != nil {
+		if !errors.As(err, &missing) || strings.HasPrefix(last, "-") || missing.GetFlag().Changed {
+			return nil
 		}
-	} else if len(remaining) > 0 {
-		previous := remaining[len(remaining)-1]
-		if strings.HasPrefix(previous, "-") && !strings.Contains(previous, "=") && previous != "--" {
-			flag := lookup(previous)
-			if flag == nil {
-				return false
+		last = "--" + missing.GetFlag().Name + "=" + last
+	} else if name, _, equal := strings.Cut(last, "="); equal && strings.HasPrefix(name, "-") {
+		if strings.HasPrefix(name, "--") {
+			if cmd.Flags().Lookup(name[2:]) == nil {
+				return nil
 			}
-			if flag.NoOptDefVal == "" {
-				remaining = remaining[:len(remaining)-1]
-			}
+		} else if len(name) != 2 || cmd.Flags().ShorthandLookup(name[1:]) == nil {
+			return nil
 		}
 	}
-	return cmd.ParseFlags(remaining) == nil
+	path := strings.Fields(cmd.CommandPath())
+	path[0] = request
+	positional := cmd.Flags().Args()
+	if dash := cmd.ArgsLenAtDash(); dash >= 0 {
+		positional = slices.Insert(positional, dash, "--")
+	}
+	return append(append(path, positional...), last)
 }

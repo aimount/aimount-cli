@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -100,7 +101,7 @@ func (d dotenvFile) merge(settings map[string]string) string {
 	return before + extra.String()
 }
 
-func (r *runner) connectApp(c *Client, o Options, base, app string) (object, error) {
+func (r *runner) connectApp(c *Client, o Options, project, app string) (object, error) {
 	d, err := r.destination(o, true)
 	if err != nil {
 		return nil, err
@@ -111,8 +112,19 @@ func (r *runner) connectApp(c *Client, o Options, base, app string) (object, err
 		return nil, err
 	}
 	if d.copyCommand != nil {
-		if err := r.confirmClipboardKey(c, o, base, app); err != nil {
+		if err := r.confirmClipboardKey(c, o, project, app); err != nil {
 			return nil, err
+		}
+	} else if o.Output != "json" {
+		fmt.Fprintln(r.errOut, "File:", displayPath(filepath.Join(d.dir, d.final)))
+		for _, field := range []struct{ key, label, present string }{
+			{appIDVar, "App ID", "matches"}, {apiKeyVar, "API key", "already set"}, {webhookVar, "Webhook signing secret", "already set"},
+		} {
+			state := "not configured"
+			if file.values[field.key] != "" {
+				state = field.present
+			}
+			fmt.Fprintf(r.errOut, "%s: %s\n", field.label, state)
 		}
 	}
 	settings := map[string]string{}
@@ -156,7 +168,7 @@ func (r *runner) connectApp(c *Client, o Options, base, app string) (object, err
 	}
 	settings[appIDVar] = app
 	if needKey {
-		meta, value, err := r.issue(c, o, base+"/runtime-credentials", app, o.CredentialName, true)
+		meta, value, err := r.issue(c, o, project, app, o.CredentialName, true)
 		if err != nil {
 			return nil, err
 		}
@@ -165,7 +177,7 @@ func (r *runner) connectApp(c *Client, o Options, base, app string) (object, err
 	}
 	var webhookErr error
 	if needWebhook {
-		meta, value, issueErr := r.issue(c, o, base+"/tool-secrets", app, o.WebhookName, false)
+		meta, value, issueErr := r.issue(c, o, project, app, o.WebhookName, false)
 		if issueErr != nil {
 			if !needKey {
 				return nil, issueErr
@@ -228,8 +240,8 @@ func connectionFailure(result object, webhookErr error) error {
 	return ce
 }
 
-func (r *runner) confirmClipboardKey(c *Client, o Options, base, app string) error {
-	items, err := listAppCredentials(r.ctx, c, base+"/runtime-credentials", app, true)
+func (r *runner) confirmClipboardKey(c *Client, o Options, project, app string) error {
+	items, err := listAppCredentials(r.ctx, c, credentialPath(project, app, true), app, true)
 	if err != nil {
 		return err
 	}

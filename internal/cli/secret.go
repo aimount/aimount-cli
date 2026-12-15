@@ -7,11 +7,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"golang.org/x/net/http/httpguts"
 	"golang.org/x/sys/unix"
 )
 
 func validSecret(value string) bool {
-	return len(value) > 0 && len(value) <= 16384 && utf8.ValidString(value) && !strings.ContainsRune(value, 0)
+	return len(value) <= 16384 && utf8.ValidString(value) && strings.TrimSpace(value) != "" && httpguts.ValidHeaderFieldValue(value)
 }
 
 // Keep the normal cancellable reader. Restore echo even if the context cancels a pending read.

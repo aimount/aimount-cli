@@ -92,7 +92,8 @@ func differences(before, after any, path string) []string {
 	}
 	return []string{literal(path) + ": " + wire(before) + " → " + wire(after)}
 }
-func semantic(plan object) string {
+
+func semantic(plan object, verbose bool) string {
 	ordered := objects(plan["changes"])
 	rank := map[string]int{"model": 0, "tool": 1, "agent": 2, "app": 3}
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -106,16 +107,33 @@ func semantic(plan object) string {
 		return str(a["operation"]) < str(b["operation"])
 	})
 	lines := []string{}
+	counts := map[string]int{}
 	for _, group := range []struct{ kind, field, label string }{{"model", "connections", "Connection"}, {"tool", "contracts", "Tool Contract"}, {"agent", "", ""}, {"app", "", ""}} {
 		changes := []object{}
 		for _, c := range ordered {
-			if c["kind"] == group.kind && c["operation"] != "ROTATE" {
-				changes = append(changes, c)
+			if c["kind"] != group.kind {
+				continue
 			}
-		}
-		for _, c := range changes {
-			line := literal(c["operation"]) + " " + literal(c["kind"]) + " " + literal(c["slug"])
-			if c["operation"] == "DELETE" {
+			op := str(c["operation"])
+			counts[op]++
+			before, after := obj(c["before"]), obj(c["after"])
+			resource := group.kind + " " + literal(c["slug"])
+			line := literal(op) + " " + resource
+			switch op {
+			case "CREATE":
+				line = "+ " + resource
+				if name := str(after["name"]); name != "" && name != c["slug"] {
+					line += " (" + literal(name) + ")"
+				}
+				if c["archived"] == true {
+					line += " [archived]"
+				}
+			case "UPDATE":
+				line = "~ " + resource
+			case "ARCHIVE", "RESTORE", "ROTATE":
+				line = "~ " + resource + " (" + strings.ToLower(op) + ")"
+			case "DELETE":
+				line = "- " + resource
 				switch c["kind"] {
 				case "app":
 					line += " — IRREVERSIBLE App-owned Users/conversations/Files/configuration erasure intent (physical cleanup asynchronous; shared Agents/Models/Tools preserved)"
@@ -127,14 +145,15 @@ func semantic(plan object) string {
 			if c["env_endpoint_changed"] == true {
 				lines = append(lines, "  tool_endpoint: effective env-backed address changed (addresses redacted)")
 			}
-			if c["operation"] == "CREATE" {
-				lifecycle := "active"
-				if c["archived"] == true {
-					lifecycle = "archived"
-				}
-				lines = append(lines, "  initial lifecycle: "+lifecycle)
+			// ROTATE carries the whole Model as context, not as a configuration diff.
+			if op == "ROTATE" {
+				continue
 			}
-			before, after := obj(c["before"]), obj(c["after"])
+			if op == "CREATE" && !verbose {
+				lines = append(lines, creationDetails(after)...)
+				continue
+			}
+			changes = append(changes, c)
 			names := object{}
 			for k := range before {
 				names[k] = true
@@ -238,15 +257,58 @@ func semantic(plan object) string {
 		return ka < kb
 	})
 	for _, v := range reviews {
+		// New Model keys already appear under Required secrets; zero means no prior key.
+		if !verbose && v.c["operation"] == "CREATE" && v.r["action"] == "replace" && numberIs(v.r["expected_version"], 0) {
+			continue
+		}
 		lines = append(lines, "credential "+literal(v.r["action"])+" "+literal(v.c["kind"])+" "+literal(v.c["slug"])+"/"+literal(v.r["target"])+" (expected version "+literal(v.r["expected_version"])+")")
 	}
-	for _, item := range objects(plan["required_secrets"]) {
-		lines = append(lines, fmt.Sprintf("  %s (%s) -> %s/%s [%s, %s]", item["var"], item["source"], item["model"], item["connection"], item["provider"], item["origin"]))
+	if len(ordered) > 0 {
+		lines = append(lines, planTotals(counts))
+	}
+	if needed := objects(plan["required_secrets"]); len(needed) > 0 {
+		lines = append(lines, "Required secrets:")
+		for _, item := range needed {
+			lines = append(lines, fmt.Sprintf("  %s (%s) -> %s/%s [%s, %s]", item["var"], item["source"], item["model"], item["connection"], item["provider"], item["origin"]))
+		}
 	}
 	for _, app := range list(plan["missing_tool_endpoints"]) {
-		lines = append(lines, "  Optional webhook not configured for "+str(app))
+		lines = append(lines, "Optional webhook not configured for "+literal(app))
+	}
+	if len(lines) == 0 {
+		return ""
 	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// On first creation, keep destinations, access and routing visible without
+// printing whole instructions, schemas or a diff against null.
+func creationDetails(spec object) []string {
+	var lines []string
+	for _, key := range []string{"enabled", "current_contract", "tools", "tool_endpoint", "models", "default_model", "agents", "plans", "default_plan"} {
+		if value := wire(spec[key]); value != "null" && value != "{}" && value != "[]" {
+			lines = append(lines, "  "+key+": "+value)
+		}
+	}
+	for _, c := range objects(spec["connections"]) {
+		lines = append(lines, "  Connection "+literal(c["slug"])+": "+wire(fields(c, "provider", "model", "api", "base_url", "enabled", "route_weight", "credentials")))
+	}
+	for _, c := range objects(spec["contracts"]) {
+		lines = append(lines, "  Tool Contract "+literal(c["name"])+": "+literal(c["type"]))
+	}
+	return lines
+}
+
+func planTotals(counts map[string]int) string {
+	summary := fmt.Sprintf("Plan: %d to create, %d to update, %d to delete", counts["CREATE"], counts["UPDATE"], counts["DELETE"])
+	for _, op := range slices.Sorted(maps.Keys(counts)) {
+		switch op {
+		case "CREATE", "UPDATE", "DELETE":
+			continue
+		}
+		summary += fmt.Sprintf(", %d to %s", counts[op], strings.ToLower(literal(op)))
+	}
+	return summary + "."
 }
 
 // inheritedModels shows effective Model set changes of local Agents that inherit spec.models.

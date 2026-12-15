@@ -34,8 +34,10 @@ func TestNamedInputSafety(t *testing.T) {
 	if !errors.As(checkRequired(needed, nil, true), &ce) || len(list(ce.Details["inputs"])) != 2 {
 		t.Fatal("missing targets not aggregated")
 	}
-	if checkRequired(needed, map[string]string{"OPENAI_TEST": ""}, false) == nil {
-		t.Fatal("empty value was treated as interactive input")
+	for _, value := range []string{"", " \t", "key\n", "\rkey", "key\x00", "key\x1b", "key\x7f", "\xff", strings.Repeat("a", 16385)} {
+		if checkRequired(needed, map[string]string{"OPENAI_TEST": value}, false) == nil {
+			t.Error("invalid provider key accepted")
+		}
 	}
 	if err := (&runner{env: env}).fillSecrets(needed, Options{NonInteractive: true}, "operator-token"); err != nil || strings.Count(wire(g), "synthetic-only") != 2 {
 		t.Fatal("approved targets not filled", err)
@@ -47,6 +49,38 @@ func TestNamedInputSafety(t *testing.T) {
 	writeFiles(t, root, map[string]string{"models/fast.yaml": second, "apps/store.yaml": appYAML + "  tool_endpoint: {var: OPENAI_TEST}\n"})
 	if _, err := load(root, env, false); err == nil || !strings.Contains(err.Error(), "distinct variables") {
 		t.Fatal("mixed input purposes not rejected")
+	}
+}
+
+func TestRevokedKeyHintUsesResolvedTarget(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"models/smart.yaml": modelYAML, ".aimount/project.json": `{"project_id":"prj_0000000000000001"}`})
+	const id = "prj_0000000000000002"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+		case "/v0/projects/" + id:
+			io.WriteString(w, `{"id":"`+id+`","slug":"store","name":"Store","status":"active"}`)
+		case "/v0/projects/" + id + "/stack/plan":
+			w.WriteHeader(400)
+			io.WriteString(w, `{"error":{"code":"validation_failed","details":{"fields":[{"code":"credential_revoked","path":"graph.models[0].spec.connections[0]"}]}}}`)
+		default:
+			t.Error("unexpected target", req.URL.Path)
+		}
+	}))
+	defer s.Close()
+	r := runner{ctx: t.Context(), errOut: io.Discard, env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}}
+	o, err := parseOptions([]string{"plan", "--project", "id:" + id, "--api-url", s.URL, "--dir", root}, r.env, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.run(o)
+	want := "aimount model replace-key smart --connection primary --project id:" + id + " --api-url '" + s.URL + "' --dir '" + root + "'"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("lost target: %v", err)
 	}
 }
 
