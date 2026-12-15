@@ -27,7 +27,7 @@ func TestExecutableEnvelopesAndNoRuntime(t *testing.T) {
 		args []string
 		code int
 		ok   bool
-	}{{[]string{"help", "--output", "json"}, 0, true}, {[]string{"auth", "status", "--output", "json"}, 1, false}, {[]string{"plan", "--unsupported", "--output", "json"}, 1, false}, {[]string{"unlink", "--output", "json", "--root", t.TempDir()}, 0, true}} {
+	}{{[]string{"help", "--json"}, 0, true}, {[]string{"status", "--json"}, 1, false}, {[]string{"plan", "--unsupported", "--json"}, 1, false}, {[]string{"unlink", "--json", "--dir", t.TempDir()}, 0, true}} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c := exec.CommandContext(ctx, bin, tc.args...)
 		c.Env = []string{"HOME=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir(), "PATH=/nonexistent"}
@@ -100,10 +100,10 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 			t.Run(command+"/"+tc.code, func(t *testing.T) {
 				home := t.TempDir()
 				root := filepath.Join(home, "stack")
-				if err := os.MkdirAll(filepath.Join(root, "applications"), 0700); err != nil {
+				if err := os.MkdirAll(filepath.Join(root, "apps"), 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(root, "applications/product.yaml"), []byte("version: 1\nkind: application\nslug: product\nspec:\n  name: Product\n  models: {}\n  agents: {}\n"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Product\n  models: []\n  agents: []\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,8 +123,8 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 				defer server.Close()
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				cmd := exec.CommandContext(ctx, bin, command, "--root", root, "--api-url", server.URL, "--project", "prj_0123456789ABCDEF", "--output=json")
-				cmd.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic")
+				cmd := exec.CommandContext(ctx, bin, command, "--dir", root, "--api-url", server.URL, "--project", "id:prj_0123456789ABCDEF", "--json")
+				cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 				out, err := cmd.Output()
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != tc.exit {
@@ -164,16 +164,16 @@ func TestExecutableCompletionDoesNotExposeArguments(t *testing.T) {
 	bin := buildBinary(t)
 	for _, args := range [][]string{
 		{"__complete", "--api-url=https://synthetic-private.example.test", "auth", ""},
-		{"__complete", "auth", "--root", "synthetic-private", ""},
-		{"__complete", "--output=json", "auth", ""},
-		{"--output=json", "__complete", "auth", ""},
+		{"__complete", "auth", "--dir", "synthetic-private", ""},
+		{"__complete", "--json", "auth", ""},
+		{"--json", "__complete", "auth", ""},
 		{"__completeNoDesc", "auth", ""},
 		{"__complete", "--unsupported=synthetic-private\x1b[31m", "auth", ""},
 		{"__complete", "auth", "--output=synthetic-private", ""},
 		{"__complete", "auth", "--api-url", ""},
-		{"__complete", "auth", "--root=a", "--root=b", ""},
-		{"__complete", "auth", "--output=json", "--unsupported=synthetic-private", ""},
-		{"__complete", "auth", "--output=json", "--root=a", "--root=b", ""},
+		{"__complete", "auth", "--dir=a", "--dir=b", ""},
+		{"__complete", "auth", "--json", "--unsupported=synthetic-private", ""},
+		{"__complete", "auth", "--json", "--dir=a", "--dir=b", ""},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		home := t.TempDir()
@@ -195,7 +195,7 @@ func TestExecutableCompletionDoesNotExposeArguments(t *testing.T) {
 		if args[1] == "--api-url=https://synthetic-private.example.test" && !strings.Contains(text, "login\t") {
 			t.Fatalf("completed flag blocks subcommand completion: %q", out)
 		}
-		if len(args) > 3 && args[2] == "--output=json" && text != ":1\n" {
+		if len(args) > 3 && args[2] == "--json" && text != ":1\n" {
 			t.Fatalf("invalid hidden completion must remain a raw error directive: %q", out)
 		}
 		if data, err := os.ReadFile(debug); err == nil && (bytes.Contains(data, []byte("synthetic-private")) || bytes.ContainsRune(data, '\x1b')) {
@@ -215,17 +215,28 @@ func ttyCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/usr/bin/script", "-qefc", strings.Join(parts, " "), "/dev/null")
 }
 func isolatedEnv(home string, extra ...string) []string {
-	return append([]string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "PATH=" + os.Getenv("PATH")}, extra...)
+	env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "PATH=" + os.Getenv("PATH")}
+	for _, v := range extra {
+		if strings.HasPrefix(v, "PATH=") {
+			env[2] = v
+		} else {
+			env = append(env, v)
+		}
+	}
+	return env
 }
 
 func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	bin := buildBinary(t)
 	home := t.TempDir()
 	root := filepath.Join(home, "stack")
-	if err := os.MkdirAll(filepath.Join(root, "applications"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "apps"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "applications/product.yaml"), []byte("version: 1\nkind: application\nslug: product\nspec:\n  name: Reviewed application\n  models: {}\n  agents: {}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: []\n  agents: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "apps/past.yaml"), []byte("version: 1\nkind: app\nslug: past\narchived: true\nspec:\n  name: Past app\n  models: []\n  agents: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	const readSet = `{"resources":[],"bindings":[],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[]}`
@@ -237,7 +248,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 		case "GET /v0/projects/prj_0123456789ABCDEF":
 			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
 		case "POST /v0/projects/prj_0123456789ABCDEF/stack/plan":
-			io.WriteString(w, `{"version":1,"read_set":`+readSet+`,"changes":[{"kind":"application","slug":"product","operation":"CREATE","after":{"name":"Reviewed application","models":{},"agents":{}}}]}`)
+			io.WriteString(w, `{"version":1,"read_set":`+readSet+`,"changes":[{"kind":"app","slug":"past","operation":"CREATE","archived":true,"after":{"name":"Past app","models":{},"agents":{}}},{"kind":"app","slug":"product","operation":"CREATE","after":{"name":"Reviewed app","models":{},"agents":{}}}]}`)
 		case "POST /v0/projects/prj_0123456789ABCDEF/stack/apply":
 			writes.Add(1)
 			var input struct {
@@ -256,7 +267,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 			if !bytes.Equal(actualWire, expectedWire) || input.Prune == nil || *input.Prune || !strings.HasPrefix(r.Header.Get("Idempotency-Key"), "s1.") {
 				t.Error("apply did not carry the approved read set, non-prune mode and idempotency key")
 			}
-			io.WriteString(w, `{"version":1,"changed":true,"resources":[{"kind":"application","id":"app_0123456789ABCDEF","etag":"new-etag","version":1,"revision":1,"operation":"CREATE","changed":true}]}`)
+			io.WriteString(w, `{"version":1,"changed":true,"resources":[{"kind":"app","id":"app_0123456789ABCDEG","etag":"past-etag","version":1,"revision":1,"operation":"CREATE","changed":true},{"kind":"app","id":"app_0123456789ABCDEF","etag":"new-etag","version":1,"revision":1,"operation":"CREATE","changed":true}]}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -265,9 +276,9 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	args := []string{"apply", "--require-empty", "--root", root, "--api-url", server.URL, "--project", "prj_0123456789ABCDEF"}
-	cmd := ttyCommand(ctx, bin, append(args, "--output=json")...)
-	cmd.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic")
+	args := []string{"apply", "--require-empty", "--dir", root, "--api-url", server.URL, "--project", "id:prj_0123456789ABCDEF"}
+	cmd := ttyCommand(ctx, bin, append(args, "--json")...)
+	cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 3 || !bytes.Contains(out, []byte(`"code":"confirmation_required"`)) || bytes.Contains(out, []byte("[y/N] ")) || writes.Load() != 0 {
@@ -281,7 +292,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd = ttyCommand(ctx, wrapper, append([]string{bin}, args...)...)
-	cmd.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic", "AIMOUNT_TEST_RECEIPT="+receipt)
+	cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_TEST_RECEIPT="+receipt)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -306,12 +317,165 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("approved apply failed: %v %s", err, output.String())
 	}
-	if !strings.Contains(preview, "CREATE application product") || !strings.Contains(preview, "Reviewed application") || writesBefore != 0 || writes.Load() != 1 {
+	if !strings.Contains(preview, "+ app product (Reviewed app)") || !strings.Contains(preview, "+ app past (Past app) [archived]") || !strings.Contains(preview, "Plan: 2 to create, 0 to update, 0 to delete.") || !strings.Contains(preview, "prj_0123456789ABCDEF") || writesBefore != 0 || writes.Load() != 1 {
 		t.Fatalf("missing plan or premature mutation: %q, writes %d before/%d after", preview, writesBefore, writes.Load())
 	}
 	data, err := os.ReadFile(receipt)
-	if err != nil || !strings.HasSuffix(string(data), "\n  CREATE application app_0123456789ABCDEF\n") || bytes.Contains(data, []byte("[y/N]")) {
+	want := "\nStack applied.\nNext: aimount app connect product --project id:prj_0123456789ABCDEF --api-url '" + server.URL + "' --dir '" + root + "'\n"
+	if err != nil || !strings.HasSuffix(string(data), want) || bytes.Contains(data, []byte("[y/N]")) {
 		t.Fatalf("invalid stdout receipt: %v %q", err, data)
+	}
+}
+
+func TestExecutableLinkPicker(t *testing.T) {
+	bin, home := buildBinary(t), t.TempDir()
+	const org = "org_0123456789ABCDEF"
+	const id = "prj_0123456789ABCDEF"
+	const project = `{"id":"` + id + `","slug":"store","name":"My Store","status":"active"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","project_create":true}}`)
+		case "GET /v0/organizations/" + org:
+			io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
+		case "GET /v0/organizations/" + org + "/projects":
+			io.WriteString(w, `{"items":[`+project+`],"next_cursor":null}`)
+		case "GET /v0/projects/" + id:
+			io.WriteString(w, project)
+		default:
+			t.Error("unexpected request", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	env := isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+server.URL, "TERM=xterm")
+	selectOrg := exec.CommandContext(ctx, bin, "org", "switch", "id:"+org)
+	selectOrg.Dir, selectOrg.Env = home, env
+	if out, err := selectOrg.CombinedOutput(); err != nil {
+		t.Fatalf("select Organization: %v %s", err, out)
+	}
+	for _, tc := range []struct{ name, keys string }{{"cancel", "\n"}, {"interrupt", "\x03"}, {"numeric", "1\n"}, {"arrows", "\x1b[A\x1b[B"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cmd := ttyCommand(ctx, bin, "link")
+			cmd.Dir, cmd.Env = root, env
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			out := &processOutput{notify: make(chan struct{}, 1)}
+			cmd.Stdout, cmd.Stderr = out, out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waitFor := func(prompt string) {
+				t.Helper()
+				for !strings.Contains(out.String(), prompt) {
+					select {
+					case <-out.notify:
+					case <-ctx.Done():
+						cmd.Wait()
+						t.Fatal("missing picker prompt", prompt, out.String())
+					}
+				}
+			}
+			waitFor("2. Create Project")
+			io.WriteString(in, tc.keys)
+			if tc.name == "arrows" {
+				waitFor("> 2. Create Project")
+				waitFor("> 1. My Store (store)")
+				io.WriteString(in, "\n")
+			}
+			err = cmd.Wait()
+			data, readErr := os.ReadFile(filepath.Join(root, ".aimount", "project.json"))
+			if tc.name == "cancel" || tc.name == "interrupt" {
+				if !os.IsNotExist(readErr) || !strings.Contains(out.String(), "cancelled") {
+					t.Fatal("expected cancellation", err, out.String())
+				}
+			} else if err != nil || readErr != nil || strings.TrimSpace(string(data)) != `{"project_id":"`+id+`"}` {
+				t.Fatal("wrong selection", err, readErr, out.String())
+			}
+		})
+	}
+}
+
+func TestExecutableLinkCreateExactRetry(t *testing.T) {
+	bin := buildBinary(t)
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	const org = "org_0123456789ABCDEF"
+	const id = "prj_0123456789ABCDEF"
+	const project = `{"id":"` + id + `","organization_id":"` + org + `","slug":"store","name":"My Store","status":"active","unknown":"private-field"}`
+	type attempt struct{ body, key string }
+	var attempts []attempt
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","project_create":true}}`)
+		case "GET /v0/organizations/" + org:
+			io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
+		case "GET /v0/organizations/" + org + "/projects":
+			io.WriteString(w, `{"items":[],"next_cursor":null}`)
+		case "POST /v0/organizations/" + org + "/projects":
+			body, _ := io.ReadAll(r.Body)
+			attempts = append(attempts, attempt{string(body), r.Header.Get("Idempotency-Key")})
+			if len(attempts) == 1 {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(201)
+			io.WriteString(w, project)
+		case "GET /v0/projects/" + id:
+			io.WriteString(w, project)
+		default:
+			t.Error("unexpected request", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	env := isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+server.URL)
+	selectOrg := exec.CommandContext(ctx, bin, "org", "switch", "id:"+org)
+	selectOrg.Dir, selectOrg.Env = home, env
+	if out, err := selectOrg.CombinedOutput(); err != nil {
+		t.Fatalf("select Organization: %v %s", err, out)
+	}
+	cmd := ttyCommand(ctx, bin, "link")
+	cmd.Dir, cmd.Env = home, env
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out := &processOutput{notify: make(chan struct{}, 1)}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	binding := filepath.Join(home, ".aimount", "project.json")
+	for _, step := range []struct{ prompt, answer string }{{"Create your first Project? [Y/n]", ""}, {"Project name", "My Store"}, {"Project slug", "store"}, {"Retry the identical request", "y"}} {
+		for !strings.Contains(out.String(), step.prompt) {
+			select {
+			case <-out.notify:
+			case <-ctx.Done():
+				cmd.Wait()
+				t.Fatal("missing prompt", step.prompt, out.String())
+			}
+		}
+		if _, err := os.Stat(binding); !os.IsNotExist(err) {
+			t.Error("binding published before confirmed creation")
+		}
+		io.WriteString(in, step.answer+"\n")
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err, out.String())
+	}
+	server.Close()
+	data, err := os.ReadFile(binding)
+	if err != nil || strings.TrimSpace(string(data)) != `{"project_id":"`+id+`"}` || len(attempts) != 2 || attempts[0] != attempts[1] || attempts[0].key == "" || attempts[0].body != `{"name":"My Store","slug":"store"}` || strings.Contains(out.String(), "private-field") || strings.Contains(out.String(), "Choose active Project") {
+		t.Fatal("creation did not preserve request and binding", err, out.String())
 	}
 }
 
@@ -320,7 +484,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "stack")
 	os.MkdirAll(filepath.Join(root, "models"), 0700)
-	os.WriteFile(filepath.Join(root, "models/smart.yaml"), []byte("version: 1\nkind: model\nslug: smart\nspec:\n  name: Smart\n  limits: {context_window_tokens: 8192, max_output_tokens: 1024}\n  capabilities: {input_modalities: [text], output_modalities: [text]}\n  nodes:\n    - name: primary\n      display_name: Primary\n      provider: openai_compatible\n      api: responses\n      base_url: https://provider.example/v1\n      model: test\n      credentials: {none: {}}\n"), 0600)
+	os.WriteFile(filepath.Join(root, "models/smart.yaml"), []byte("version: 1\nkind: model\nslug: smart\nspec:\n  name: Smart\n  limits: {context_window_tokens: 8192, max_output_tokens: 1024}\n  capabilities: {input_modalities: [text], output_modalities: [text]}\n  connections:\n    - slug: primary\n      name: Primary\n      provider: openai_compatible\n      api: responses\n      base_url: https://provider.example/v1\n      model: test\n      credentials: {none: {}}\n"), 0600)
 	if err := os.MkdirAll(filepath.Join(root, "agents/support"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -333,9 +497,9 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 		}
 	}
 	const agentIntent = `"agents":[{"archived":false,"slug":"support","spec":{"instruction":"Help\n","name":"Support Assistant","tools":[{"contract":"v1","slug":"lookup"}]}}]`
-	os.MkdirAll(filepath.Join(root, "applications"), 0700)
-	appPath := filepath.Join(root, "applications/renamed.yaml")
-	os.WriteFile(appPath, []byte("version: 1\nkind: application\nslug: product\nspec:\n  name: Reviewed application\n  models: {}\n  agents: {}\n"), 0600)
+	os.MkdirAll(filepath.Join(root, "apps"), 0700)
+	appPath := filepath.Join(root, "apps/renamed.yaml")
+	os.WriteFile(appPath, []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: []\n  agents: []\n"), 0600)
 	plans := 0
 	type captured struct{ path, body, key string }
 	writes := []captured{}
@@ -346,17 +510,17 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 		case r.URL.Path == "/v0/projects/prj_0123456789ABCDEF":
 			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
 		case strings.HasSuffix(r.URL.Path, "/stack/bindings"):
-			io.WriteString(w, `{"version":1,"bindings":[{"kind":"application","slug":"product","id":"app_0123456789ABCDEF"}]}`)
+			io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/stack/plan"):
 			plans++
 			body, _ := io.ReadAll(r.Body)
 			if !strings.Contains(string(body), agentIntent) {
 				t.Error("plan lost Agent/Tool slug references")
 			}
-			if !strings.Contains(string(body), `"applications":[{"archived":false,"slug":"product","spec":{"agents":{},"models":{},"name":"Reviewed application"}}]`) {
-				t.Error("plan lost complete Application graph")
+			if !strings.Contains(string(body), `"apps":[{"archived":false,"slug":"product","spec":{"agents":{},"models":{},"name":"Reviewed app"}}]`) {
+				t.Error("plan lost complete App graph")
 			}
-			io.WriteString(w, `{"version":1,"read_set":{"resources":[{"kind":"application","id":"app_0123456789ABCDEF","etag":"original-application-etag"}],"bindings":[{"kind":"application","slug":"product","id":"app_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[],"future_secret":"synthetic-private"},"changes":[{"kind":"model","slug":"smart","operation":"CREATE"},{"kind":"application","slug":"product","operation":"UPDATE","before":{"name":"Saved application","models":{},"agents":{}},"after":{"name":"Reviewed application","models":{},"agents":{}}}]}`)
+			io.WriteString(w, `{"version":1,"read_set":{"resources":[{"kind":"app","id":"app_0123456789ABCDEF","etag":"original-app-etag"}],"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[],"future_secret":"synthetic-private"},"changes":[{"kind":"model","slug":"smart","operation":"CREATE"},{"kind":"app","slug":"product","operation":"UPDATE","before":{"name":"Saved app","models":{},"agents":{}},"after":{"name":"Reviewed app","models":{},"agents":{}}}]}`)
 		case strings.HasSuffix(r.URL.Path, "/stack/apply"):
 			b, _ := io.ReadAll(r.Body)
 			writes = append(writes, captured{r.URL.Path, string(b), r.Header.Get("Idempotency-Key")})
@@ -365,10 +529,10 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 				w.WriteHeader(503)
 				io.WriteString(w, `{"error":{"code":"service_unavailable"}}`)
 			} else {
-				io.WriteString(w, `{"version":1,"changed":true,"resources":[{"kind":"application","id":"app_0123456789ABCDEF","etag":"new-etag","version":2,"revision":2,"operation":"UPDATE","changed":true}]}`)
+				io.WriteString(w, `{"version":1,"changed":true,"resources":[{"kind":"app","id":"app_0123456789ABCDEF","etag":"new-etag","version":2,"revision":2,"operation":"UPDATE","changed":true}]}`)
 			}
 		case strings.HasSuffix(r.URL.Path, "/stack"):
-			io.WriteString(w, `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","spec":{"name":"Saved application","models":{},"agents":{}}}]}`)
+			io.WriteString(w, `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Saved app","models":{},"agents":{}}}]}`)
 		default:
 			w.WriteHeader(404)
 		}
@@ -376,8 +540,8 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := ttyCommand(ctx, bin, "apply", "--auto-approve", "--root", root, "--api-url", s.URL, "--project", "prj_0123456789ABCDEF")
-	c.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic")
+	c := ttyCommand(ctx, bin, "apply", "--yes", "--dir", root, "--api-url", s.URL, "--project", "id:prj_0123456789ABCDEF")
+	c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 	stdin, e := c.StdinPipe()
 	if e != nil {
 		t.Fatal(e)
@@ -407,8 +571,8 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	if plans != 1 || len(writes) != 2 || writes[0] != writes[1] || !strings.Contains(writes[0].body, `"membership_incarnation":"00000000-0000-4000-8000-000000000001"`) || strings.Contains(writes[0].body, "synthetic-private") || strings.Contains(output.String(), "synthetic-private") {
 		t.Fatal("original operation not retained", plans, len(writes))
 	}
-	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, `"name":"Reviewed application"`) || !strings.Contains(writes[0].body, `"etag":"original-application-etag"`) || !strings.Contains(output.String(), "UPDATE application product") {
-		t.Fatal("Application graph/read-set/review not retained")
+	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, `"name":"Reviewed app"`) || !strings.Contains(writes[0].body, `"etag":"original-app-etag"`) || !strings.Contains(output.String(), "~ app product") || !strings.Contains(output.String(), `name: "Saved app" → "Reviewed app"`) {
+		t.Fatal("App graph/read-set/review not retained")
 	}
 }
 
@@ -429,7 +593,7 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 		case "/v0/projects/prj_0123456789ABCDEF":
 			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
 		case "/v0/projects/prj_0123456789ABCDEF/stack":
-			io.WriteString(w, `{"version":1,"models":[],"tools":[],"agents":[],"applications":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{}}}]}`)
+			io.WriteString(w, `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{}}}]}`)
 		case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
 			io.WriteString(w, `{"version":1,"read_set":{"resources":[],"bindings":[],"credentials":[],"membership_incarnation":"synthetic","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"changes":[]}`)
 		case "/v0/projects/prj_0123456789ABCDEF/stack/apply":
@@ -441,9 +605,9 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, "/bin/sh", "-ec", `"$1" link --project prj_0123456789ABCDEF; "$1" pull; test -f applications/product.yaml; "$1" plan; "$1" apply; "$1" pull --force; "$1" plan; test -f applications/product.yaml; test "$(cat notes.txt)" = untouched`, "--", bin)
+	c := exec.CommandContext(ctx, "/bin/sh", "-ec", `"$1" link --project id:prj_0123456789ABCDEF; "$1" pull; test -f apps/product.yaml; "$1" plan; "$1" apply; "$1" pull --yes; "$1" plan; test -f apps/product.yaml; test "$(cat notes.txt)" = untouched`, "--", bin)
 	c.Dir = root
-	c.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic", "AIMOUNT_API_URL="+s.URL)
+	c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+s.URL)
 	out, e := c.CombinedOutput()
 	if e != nil {
 		t.Fatal(e, string(out))
@@ -458,21 +622,21 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 	}
 }
 
-func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
+func TestExecutableAppPullAtomicPublication(t *testing.T) {
 	bin := buildBinary(t)
 	for _, mode := range []string{"canonical", "connected", "missing-agent", "previous-format", "managed-symlink", "local-edit", "legacy-root-name", "legacy-spec-display-name", "malformed-managed-yaml"} {
 		t.Run(mode, func(t *testing.T) {
 			publish := mode == "canonical" || mode == "connected" || mode == "local-edit"
 			home := t.TempDir()
 			root := filepath.Join(home, "stack")
-			if err := os.MkdirAll(filepath.Join(root, "applications/examples"), 0750); err != nil {
+			if err := os.MkdirAll(filepath.Join(root, "apps/examples"), 0750); err != nil {
 				t.Fatal(err)
 			}
-			original := "version: 1\nkind: application\nslug: old\nspec: {name: Old, models: {}, agents: {}}\n"
+			original := "version: 1\nkind: app\nslug: old\nspec: {name: Old, models: [], agents: []}\n"
 			legacy := mode == "legacy-root-name" || mode == "legacy-spec-display-name"
 			malformed := mode == "malformed-managed-yaml"
 			if legacy || malformed {
-				original = strings.Replace(original, "agents: {}}", "agents: {}, tool_endpoint: {from_env: CUSTOM_TOOLS_URL}}", 1)
+				original = strings.Replace(original, "agents: []}", "agents: [], tool_endpoint: {var: CUSTOM_TOOLS_URL}}", 1)
 				if mode == "legacy-root-name" {
 					original = strings.Replace(original, "slug: old", "name: old", 1)
 				} else if malformed {
@@ -481,10 +645,10 @@ func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
 					original = strings.Replace(original, "{name: Old", "{display_name: Old", 1)
 				}
 			}
-			if err := os.WriteFile(filepath.Join(root, "applications/old.yaml"), []byte(original), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, "apps/old.yaml"), []byte(original), 0600); err != nil {
 				t.Fatal(err)
 			}
-			for path, contents := range map[string]string{"notes.txt": "unmanaged\n", "project.yaml": "unmanaged project\n", "applications/examples/deeper.yaml": "unmanaged example\n", "applications/ignored.yml": "unmanaged extension\n"} {
+			for path, contents := range map[string]string{"notes.txt": "unmanaged\n", "project.yaml": "unmanaged project\n", "apps/examples/deeper.yaml": "unmanaged example\n", "apps/ignored.yml": "unmanaged extension\n"} {
 				if err := os.WriteFile(filepath.Join(root, path), []byte(contents), 0640); err != nil {
 					t.Fatal(err)
 				}
@@ -493,7 +657,7 @@ func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "managed-symlink" {
-				if err := os.Symlink("old.yaml", filepath.Join(root, "applications/product.yaml")); err != nil {
+				if err := os.Symlink("old.yaml", filepath.Join(root, "apps/product.yaml")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -508,12 +672,12 @@ func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
 				case "/v0/projects/prj_0123456789ABCDEF":
 					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
 				case "/v0/projects/prj_0123456789ABCDEF/stack/bindings":
-					io.WriteString(w, `{"version":1,"bindings":[{"kind":"application","slug":"product","id":"app_0123456789ABCDEF"},{"kind":"application","slug":"old","id":"app_0123456789ABCDEF"}]}`)
+					io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"},{"kind":"app","slug":"old","id":"app_0123456789ABCDEF"}]}`)
 				case "/v0/projects/prj_0123456789ABCDEF/stack":
 					app, models, tools, agents := `"models":{},"agents":{}`, "[]", "[]", "[]"
 					if mode == "connected" {
 						app = `"models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF","slug":"smart"}}},"agents":{"main":{"agent":{"id":"agt_0123456789ABCDEF","slug":"zulu"}},"helper":{"agent":{"slug":"zulu"}},"form":{"agent":{"slug":"alpha"},"models":["fast"],"storages":[{"id":"sto_0123456789ABCDEF","slug":"docs"}],"memory":"read_write"}},"plans":{"plus":{"display_name":"Plus","agents":{"main":{"input":false},"form":{"memory":"read"}},"limits":[{"agents":["helper","form"],"requests":5,"period":"1h"}],"users":["never-output"]}}`
-						models = `[{"slug":"smart","spec":{"name":"Smart","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"nodes":[{"name":"primary","display_name":"Primary","provider":"openai_compatible","api":"responses","base_url":"https://provider.example/v1","model":"test","credentials":{"mode":"none"}}]}}]`
+						models = `[{"slug":"smart","spec":{"name":"Smart","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"connections":[{"slug":"primary","name":"Primary","provider":"openai_compatible","api":"responses","base_url":"https://provider.example/v1","model":"test","credentials":{"mode":"none"}}]}}]`
 						tools = `[{"slug":"lookup","spec":{"name":"Lookup Tool","enabled":true,"current_contract":"v1","contracts":[{"name":"v1","description":"Lookup","type":"client","input_schema":{"type":"object","additionalProperties":false},"output_schema":{}}]}}]`
 						agents = `[{"slug":"zulu","spec":{"name":"Zulu Assistant","instruction":"Help","tools":[{"slug":"lookup","contract":"v1","id":"tol_0123456789ABCDEF"}]}},{"slug":"alpha","spec":{"name":"Alpha","instruction":"Help","tools":[{"slug":"lookup"}]}}]`
 					}
@@ -531,7 +695,7 @@ func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
 							t.Error(err)
 						}
 					}
-					io.WriteString(w, `{"version":1,"models":`+models+`,"tools":`+tools+`,"agents":`+agents+`,"applications":[{"slug":"product","archived":true,"spec":{"name":"Product",`+app+`},"users":["never-output"],"runtime_key":"never-output"}]}`)
+					io.WriteString(w, `{"version":1,"models":`+models+`,"tools":`+tools+`,"agents":`+agents+`,"apps":[{"slug":"product","archived":true,"spec":{"name":"Product",`+app+`},"users":["never-output"],"runtime_key":"never-output"}]}`)
 				default:
 					t.Error("unexpected request", r.URL.Path)
 					w.WriteHeader(404)
@@ -540,23 +704,23 @@ func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
 			defer s.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			c := exec.CommandContext(ctx, bin, "pull", "--force", "--root", root, "--api-url", s.URL, "--project", "prj_0123456789ABCDEF", "--output", "json")
-			c.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic")
+			c := exec.CommandContext(ctx, bin, "pull", "--yes", "--dir", root, "--api-url", s.URL, "--project", "id:prj_0123456789ABCDEF", "--json")
+			c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 			out, err := c.CombinedOutput()
 			if legacy {
 				var exit *exec.ExitError
-				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "applications/old.yaml") || !strings.Contains(string(out), "root name to slug") || !strings.Contains(string(out), "spec.display_name to spec.name") || !strings.Contains(string(out), "from_env") {
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "apps/old.yaml") || !strings.Contains(string(out), "root name to slug") || !strings.Contains(string(out), "spec.display_name to spec.name") || !strings.Contains(string(out), "var") {
 					t.Fatal("expected manual rename diagnostic", err, string(out))
 				}
 			}
 			if malformed {
 				var exit *exec.ExitError
-				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "applications/old.yaml: invalid YAML") {
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "apps/old.yaml: invalid YAML") {
 					t.Fatal("expected managed YAML diagnostic", err, string(out))
 				}
 			}
 			if legacy || malformed {
-				for _, path := range []string{"applications/product.yaml", ".aimount/pull"} {
+				for _, path := range []string{"apps/product.yaml", ".aimount/pull"} {
 					if _, err := os.Lstat(filepath.Join(root, path)); !os.IsNotExist(err) {
 						t.Fatal("refused pull published", path, err)
 					}
@@ -570,13 +734,13 @@ func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
 				t.Fatal("root inode changed", err)
 			}
 			if publish {
-				data, err := os.ReadFile(filepath.Join(root, "applications/product.yaml"))
-				want := "version: 1\nkind: application\nslug: product\narchived: true\nspec:\n  name: Product\n  models: {}\n  agents: {}\n"
+				data, err := os.ReadFile(filepath.Join(root, "apps/product.yaml"))
+				want := "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models: []\n  agents: []\n"
 				if mode == "connected" {
-					want = "version: 1\nkind: application\nslug: product\narchived: true\nspec:\n  name: Product\n  models:\n    fast:\n      model: smart\n  agents:\n    form:\n      agent: alpha\n      models:\n        - fast\n      storages:\n        - docs\n      memory: read_write\n    helper:\n      agent: zulu\n    main:\n      agent: zulu\n  plans:\n    plus:\n      display_name: Plus\n      agents:\n        form:\n          memory: read\n        main:\n          input: false\n      limits:\n        - agents:\n            - form\n            - helper\n          requests: 5\n          period: 1h\n"
+					want = "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models:\n    - model: smart\n      as: fast\n  agents:\n    - agent: alpha\n      as: form\n      models:\n        - fast\n      storages:\n        - docs\n      memory: read_write\n    - agent: zulu\n      as: helper\n    - agent: zulu\n      as: main\n  plans:\n    plus:\n      display_name: Plus\n      agents:\n        form:\n          memory: read\n        main:\n          input: false\n      limits:\n        - agents:\n            - form\n            - helper\n          requests: 5\n          period: 1h\n"
 				}
 				if err != nil || string(data) != want {
-					t.Fatal("noncanonical Application published", err, string(data))
+					t.Fatal("noncanonical App published", err, string(data))
 				}
 				if mode == "connected" {
 					for file, want := range map[string]string{
@@ -589,17 +753,17 @@ func TestExecutableApplicationPullAtomicPublication(t *testing.T) {
 						}
 					}
 				}
-				if _, err := os.Stat(filepath.Join(root, "applications/old.yaml")); !os.IsNotExist(err) {
-					t.Fatal("old managed Application retained", err)
+				if _, err := os.Stat(filepath.Join(root, "apps/old.yaml")); !os.IsNotExist(err) {
+					t.Fatal("old managed App retained", err)
 				}
-			} else if data, err := os.ReadFile(filepath.Join(root, "applications/old.yaml")); err != nil || string(data) != original {
-				t.Fatal("failed pull lost original Application", err)
+			} else if data, err := os.ReadFile(filepath.Join(root, "apps/old.yaml")); err != nil || string(data) != original {
+				t.Fatal("failed pull lost original App", err)
 			}
 			notes := "unmanaged\n"
 			if mode == "local-edit" {
 				notes = "edited during pull\n"
 			}
-			for path, contents := range map[string]string{"notes.txt": notes, "project.yaml": "unmanaged project\n", "applications/examples/deeper.yaml": "unmanaged example\n", "applications/ignored.yml": "unmanaged extension\n"} {
+			for path, contents := range map[string]string{"notes.txt": notes, "project.yaml": "unmanaged project\n", "apps/examples/deeper.yaml": "unmanaged example\n", "apps/ignored.yml": "unmanaged extension\n"} {
 				data, err := os.ReadFile(filepath.Join(root, path))
 				if err != nil || string(data) != contents {
 					t.Fatal("unmanaged path changed", path, err)
@@ -638,7 +802,7 @@ func TestExecutableLogoutCanonicalHostPreservesForeignPAT(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				args := []string{"auth", "logout", "--output", "json"}
+				args := []string{"auth", "logout", "--json"}
 				env := isolatedEnv(home)
 				switch selection {
 				case "flag":
@@ -739,7 +903,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 						}
 						return
 					}
-					io.WriteString(w, `{"token_type":"Bearer","expires_in":3600,"access_token":"`+token+`"}`)
+					io.WriteString(w, `{"token_type":"Bearer","scope":"app_credentials model_credentials project_create","expires_in":3600,"access_token":"`+token+`"}`)
 				case "/v0/oauth/device/cancel":
 					cancels++
 					io.WriteString(w, `{}`)
@@ -753,7 +917,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 					if r.Header.Get("Authorization") != "Bearer "+token {
 						t.Error("wrong PAT checked")
 					}
-					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","app_credentials":true,"model_credentials":true,"project_create":true}}`)
 				case "/v0/organizations":
 					io.WriteString(w, `{"items":[],"next_cursor":null}`)
 				default:
@@ -823,7 +987,11 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 					t.Fatal("new PAT did not replace any old PAT", e)
 				}
 				for _, action := range []string{"status", "logout"} {
-					p := exec.CommandContext(ctx, bin, "auth", action, "--api-url", s.URL, "--output", "json")
+					args := []string{action, "--api-url", s.URL, "--json"}
+					if action == "logout" {
+						args = append([]string{"auth"}, args...)
+					}
+					p := exec.CommandContext(ctx, bin, args...)
 					p.Env = c.Env
 					raw, e := p.Output()
 					if e != nil {
@@ -876,8 +1044,8 @@ func TestExecutableAuthLoginPreservesPATOnUnconfirmedRejection(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			for _, auth := range [][]string{{"status"}, {"login"}, {"login", "--application-credentials"}} {
-				cmd := exec.CommandContext(ctx, bin, append([]string{"auth", "--api-url", s.URL, "--output=json"}, auth...)...)
+			for _, auth := range [][]string{{"status"}, {"auth", "login"}} {
+				cmd := exec.CommandContext(ctx, bin, append([]string{"--api-url", s.URL, "--json"}, auth...)...)
 				cmd.Env = isolatedEnv(home)
 				out, err := cmd.Output()
 				var envelope struct {
@@ -898,9 +1066,9 @@ func TestExecutableAuthLoginPreservesPATOnUnconfirmedRejection(t *testing.T) {
 	}
 }
 
-func TestExecutableScopedDeviceLogin(t *testing.T) {
+func TestExecutableDefaultDeviceConsent(t *testing.T) {
 	bin := buildBinary(t)
-	for _, scenario := range []string{"missing-grant", "same-user", "different-user", "first-login", "expired", "logout", "other-login"} {
+	for _, scenario := range []string{"denied", "missing-grant", "missing-identity-grant", "same-user", "different-user", "first-login", "expired", "logout", "other-login"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
@@ -927,15 +1095,19 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 						if scenario != "other-login" {
 							t.Error("unexpected concurrent PAT")
 						}
-						scope = `,"application_credentials":true`
+						scope = `,"app_credentials":true,"model_credentials":true,"project_create":true`
 					case "Bearer " + oldPAT:
+						scope = `,"app_credentials":true`
 						if scenario == "expired" {
 							w.WriteHeader(401)
 							io.WriteString(w, `{"error":{"code":"invalid_credential"}}`)
 							return
 						}
 					case "Bearer " + newPAT:
-						scope = `,"application_credentials":true,"unknown":"` + newPAT + `"`
+						scope = `,"app_credentials":true,"model_credentials":true,"project_create":true,"unknown":"` + newPAT + `"`
+						if scenario == "missing-identity-grant" {
+							scope = `,"app_credentials":true,"model_credentials":true`
+						}
 						if scenario == "different-user" {
 							user = "usr_0000000000000001"
 						}
@@ -943,9 +1115,15 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 						t.Error("wrong PAT checked")
 					}
 					io.WriteString(w, `{"principal":{"type":"user","user_id":"`+user+`"},"authentication":{"method":"pat"`+scope+`}}`)
+				case "/v0/organizations":
+					if scenario == "first-login" {
+						io.WriteString(w, `{"items":[{"id":"org_0123456789ABCDEF","slug":"store","name":"Demo Store"}],"next_cursor":null}`)
+					} else {
+						io.WriteString(w, `{"items":[{"id":"org_0000000000000001","slug":"another","name":"Other"},{"id":"org_0123456789ABCDEF","slug":"store","name":"Demo Store"}],"next_cursor":null}`)
+					}
 				case "/v0/oauth/device/authorization":
 					n := authorizations.Add(1)
-					if r.FormValue("scope") != "application_credentials" || r.FormValue("client_id") != "aimount-app-cli" {
+					if r.FormValue("scope") != "app_credentials model_credentials project_create" || r.FormValue("client_id") != "aimount-app-cli" {
 						t.Error("scope not requested with Device authorization")
 					}
 					code := strings.Repeat("b", 43)
@@ -956,6 +1134,11 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 				case "/v0/oauth/token":
 					if r.FormValue("scope") != "" || r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" {
 						t.Error("wrong token polling parameters")
+					}
+					if scenario == "denied" {
+						w.WriteHeader(http.StatusBadRequest)
+						io.WriteString(w, `{"error":"access_denied"}`)
+						return
 					}
 					pat := newPAT
 					if scenario == "other-login" && r.FormValue("device_code") == strings.Repeat("c", 43) {
@@ -970,7 +1153,7 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 					}
 					scope := ""
 					if scenario != "missing-grant" {
-						scope = `,"scope":"application_credentials"`
+						scope = `,"scope":"app_credentials model_credentials project_create"`
 					}
 					io.WriteString(w, `{"token_type":"Bearer","expires_in":3600,"access_token":"`+pat+`"`+scope+`}`)
 				default:
@@ -1005,24 +1188,24 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 			defer cancel()
 			env := isolatedEnv(home, "PATH="+fake+":"+os.Getenv("PATH"), "SSL_CERT_FILE="+ca)
 			if scenario == "same-user" {
-				plain := exec.CommandContext(ctx, bin, "auth", "login", "--api-url", s.URL, "--output=json")
+				plain := exec.CommandContext(ctx, bin, "auth", "login", "--api-url", s.URL, "--json")
 				plain.Env = env
 				if _, err := plain.CombinedOutput(); err != nil || authorizations.Load() != 0 {
-					t.Fatal("plain login started new authorization despite a saved PAT", err)
+					t.Fatal("non-interactive login started new authorization despite a saved PAT", err)
 				}
 			}
-			scopedLogin := func(ctx context.Context) *exec.Cmd {
-				cmd := ttyCommand(ctx, bin, "auth", "login", "--application-credentials", "--api-url", s.URL)
+			interactiveLogin := func(ctx context.Context) *exec.Cmd {
+				cmd := ttyCommand(ctx, bin, "auth", "login", "--api-url", s.URL)
 				cmd.Env = env
 				return cmd
 			}
-			optIn := scopedLogin(ctx)
+			attempt := interactiveLogin(ctx)
 			var output bytes.Buffer
-			optIn.Stdout, optIn.Stderr = &output, &output
-			if err := optIn.Start(); err != nil {
+			attempt.Stdout, attempt.Stderr = &output, &output
+			if err := attempt.Start(); err != nil {
 				t.Fatal(err)
 			}
-			defer optIn.Wait()
+			defer attempt.Wait()
 			wantAuthorizations := int32(1)
 			if scenario == "logout" || scenario == "other-login" {
 				select {
@@ -1039,25 +1222,28 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 					}
 				} else {
 					wantAuthorizations++
-					if out, err := scopedLogin(ctx).CombinedOutput(); err != nil || bytes.Contains(out, []byte(otherPAT)) {
+					if out, err := interactiveLogin(ctx).CombinedOutput(); err != nil || bytes.Contains(out, []byte(otherPAT)) {
 						close(release)
 						t.Fatal("concurrent login failed or disclosed PAT", err)
 					}
 				}
 				close(release)
 			}
-			err := optIn.Wait()
+			err := attempt.Wait()
 			out := output.Bytes()
 			if authorizations.Load() != wantAuthorizations || bytes.Contains(out, []byte(newPAT)) || bytes.Contains(out, []byte(oldPAT)) || bytes.Contains(out, []byte("Choose Organization")) {
 				t.Fatal("unexpected scoped authorization count/prompt or disclosed a PAT")
 			}
 			configAfter, configErr := os.ReadFile(config)
-			if scenario == "first-login" {
-				if !os.IsNotExist(configErr) {
-					t.Fatal("scoped first login created Organization context", configErr)
+			if err == nil || scenario == "other-login" {
+				if configErr != nil || !bytes.Contains(configAfter, []byte("org_0123456789ABCDEF")) || !bytes.Contains(configAfter, []byte("usr_0123456789ABCDEF")) {
+					t.Fatal("login did not select or retain the Organization", configErr)
+				}
+				if err == nil && (!bytes.Contains(out, []byte("Demo Store")) || !bytes.Contains(out, []byte("App credentials: true"))) {
+					t.Fatal("login did not show Organization and credential permission")
 				}
 			} else if configErr != nil || !bytes.Equal(configAfter, configBefore) {
-				t.Fatal("scoped login changed Organization context", configErr)
+				t.Fatal("failed login changed Organization context", configErr)
 			}
 			after, readErr := os.ReadFile(path)
 			var auth struct{ Tokens map[string]string }
@@ -1066,8 +1252,10 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 			}
 			wantToken, wantError := newPAT, ""
 			switch scenario {
-			case "missing-grant":
-				wantToken, wantError = oldPAT, "did not grant Application credential consent"
+			case "denied":
+				wantToken, wantError = oldPAT, "Device consent denied"
+			case "missing-grant", "missing-identity-grant":
+				wantToken, wantError = oldPAT, "did not grant all requested permissions"
 			case "different-user":
 				wantToken, wantError = oldPAT, "different account"
 			case "logout":
@@ -1081,17 +1269,20 @@ func TestExecutableScopedDeviceLogin(t *testing.T) {
 			if err != nil {
 				return
 			}
-			status := exec.CommandContext(ctx, bin, "auth", "status", "--api-url", s.URL, "--output=json")
+			if _, err := interactiveLogin(ctx).CombinedOutput(); err != nil || authorizations.Load() != wantAuthorizations {
+				t.Fatal("repeat login requested consent twice", err)
+			}
+			status := exec.CommandContext(ctx, bin, "status", "--api-url", s.URL, "--json")
 			status.Env = env
 			out, err = status.CombinedOutput()
-			if err != nil || !bytes.Contains(out, []byte(`"application_credentials":true`)) || bytes.Contains(out, []byte(newPAT)) {
-				t.Fatal("status did not safely project opt-in", err)
+			if err != nil || !bytes.Contains(out, []byte(`"project_create":true`)) || !bytes.Contains(out, []byte(`"model_credentials":true`)) || !bytes.Contains(out, []byte(`"app_credentials":true`)) || bytes.Contains(out, []byte(newPAT)) {
+				t.Fatal("status did not safely project consent", err)
 			}
 		})
 	}
 }
 
-func TestExecutableApplicationCredentials(t *testing.T) {
+func TestExecutableAppCredentials(t *testing.T) {
 	bin := buildBinary(t)
 	const project = "prj_0123456789ABCDEF"
 	const app = "app_0123456789ABCDEF"
@@ -1102,24 +1293,24 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name, group, scenario, expectedCode string
 	}{
-		{"runtime", "runtime-keys", "success", ""},
-		{"webhook", "webhook-secrets", "success", ""},
-		{"scope", "runtime-keys", "unscoped", "application_credentials_required"},
-		{"app-guard", "runtime-keys", "guard", "application_changed"},
-		{"symlink", "runtime-keys", "symlink", "credential_file_exists"},
-		{"parent-symlink", "runtime-keys", "parent-symlink", "credential_file_unavailable"},
-		{"refusal", "webhook-secrets", "refusal", "tool_secret_limit"},
-		{"conflict", "runtime-keys", "conflict", "credential_name_conflict"},
-		{"unsafe-conflict-id", "webhook-secrets", "unsafe-conflict-id", "credential_name_conflict"},
-		{"server-error", "webhook-secrets", "server-error", "credential_create_unknown"},
-		{"lost-response", "webhook-secrets", "lost-response", "credential_create_unknown"},
-		{"crash", "runtime-keys", "crash", ""},
-		{"wrong-target", "runtime-keys", "wrong-target", "credential_create_unknown"},
-		{"wrong-token-id", "runtime-keys", "wrong-token-id", "credential_create_unknown"},
-		{"wrong-name", "webhook-secrets", "wrong-name", "credential_create_unknown"},
-		{"malformed-value", "webhook-secrets", "malformed-value", "credential_file_unconfirmed"},
-		{"race", "webhook-secrets", "race", "credential_file_unconfirmed"},
-		{"lost-stage", "runtime-keys", "lost-stage", "credential_file_unconfirmed"},
+		{"runtime", "api-key", "success", ""},
+		{"webhook", "webhook-secret", "success", ""},
+		{"scope", "api-key", "unscoped", "app_credentials_required"},
+		{"app-guard", "api-key", "guard", "app_not_found"},
+		{"symlink", "api-key", "symlink", "credential_file_exists"},
+		{"parent-symlink", "api-key", "parent-symlink", "credential_file_unavailable"},
+		{"refusal", "webhook-secret", "refusal", "tool_secret_limit"},
+		{"conflict", "api-key", "conflict", "credential_name_conflict"},
+		{"unsafe-conflict-id", "webhook-secret", "unsafe-conflict-id", "credential_name_conflict"},
+		{"server-error", "webhook-secret", "server-error", "credential_create_unknown"},
+		{"lost-response", "webhook-secret", "lost-response", "credential_create_unknown"},
+		{"crash", "api-key", "crash", ""},
+		{"wrong-target", "api-key", "wrong-target", "credential_create_unknown"},
+		{"wrong-token-id", "api-key", "wrong-token-id", "credential_create_unknown"},
+		{"wrong-name", "webhook-secret", "wrong-name", "credential_create_unknown"},
+		{"malformed-value", "webhook-secret", "malformed-value", "credential_file_unconfirmed"},
+		{"race", "webhook-secret", "race", "credential_file_unconfirmed"},
+		{"lost-stage", "api-key", "lost-stage", "credential_file_unconfirmed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -1136,22 +1327,22 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				}
 				final = filepath.Join(link, "secret")
 			}
-			route := base + "/applications/" + app + "/tool-secrets"
+			route := base + "/apps/" + app + "/tool-secrets"
 			value := "whsec_" + secret
-			runtimeKey := tc.group == "runtime-keys"
+			runtimeKey := tc.group == "api-key"
 			if runtimeKey {
-				route = base + "/applications/" + app + "/runtime-credentials"
+				route = base + "/apps/" + app + "/runtime-credentials"
 				tokenID := id
 				if tc.scenario == "wrong-token-id" {
 					tokenID = "0000000000000004"
 				}
 				value = "aim_runtime_" + tokenID + "_" + secret
 			}
-			meta := `{"id":"` + id + `","created_at":"` + stamp + `","application_id":"` + app + `","name":"local_backend","future_hash":"` + value + `"}`
+			meta := `{"id":"` + id + `","created_at":"` + stamp + `","app_id":"` + app + `","name":"Production backend","future_hash":"` + value + `"}`
 			if tc.scenario == "wrong-target" {
 				meta = strings.Replace(meta, app, "app_0000000000000001", 1)
 			} else if tc.scenario == "wrong-name" {
-				meta = strings.Replace(meta, "local_backend", "wrong_name", 1)
+				meta = strings.Replace(meta, "Production backend", "wrong_name", 1)
 			}
 			var posts atomic.Int32
 			var lists atomic.Int32
@@ -1163,7 +1354,7 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				}
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v0/auth/identity":
-					scope := `,"application_credentials":true`
+					scope := `,"app_credentials":true`
 					if tc.scenario == "unscoped" {
 						scope = ""
 					}
@@ -1171,11 +1362,11 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				case "GET " + base:
 					io.WriteString(w, `{"id":"`+project+`","slug":"example","name":"Example","status":"active"}`)
 				case "GET " + base + "/stack/bindings":
-					io.WriteString(w, `{"version":1,"bindings":[{"kind":"application","slug":"paperdesk","id":"`+app+`"}]}`)
+					io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"paperdesk","id":"`+app+`"}]}`)
 				case "POST " + route:
 					attempt := posts.Add(1)
 					body, _ := io.ReadAll(r.Body)
-					if string(body) != `{"name":"local_backend"}` || r.Header.Get("Content-Type") != "application/json" {
+					if string(body) != `{"name":"Production backend"}` || r.Header.Get("Content-Type") != "application/json" {
 						t.Error("wrong credential create wire body")
 					}
 					entries, err := filepath.Glob(filepath.Join(home, ".aimount-credential-*"))
@@ -1282,14 +1473,14 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			expected := app
+			expected := "paperdesk"
 			if tc.scenario == "guard" {
-				expected = "app_0000000000000001"
+				expected = "id:app_0000000000000001"
 			}
 			command := func(action string, extra ...string) *exec.Cmd {
-				args := append([]string{tc.group, action, "--output=json", "--api-url", s.URL, "--project", project, "--application", "paperdesk", "--expect-application-id", expected}, extra...)
+				args := append([]string{"app", tc.group, action, expected, "--json", "--api-url", s.URL, "--project", "id:" + project}, extra...)
 				cmd := exec.CommandContext(ctx, bin, args...)
-				cmd.Env = isolatedEnv(home, "AIMOUNT_TOKEN=synthetic-PAT")
+				cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic-PAT")
 				return cmd
 			}
 			parse := func(raw []byte, err error, action, expectedCode string) map[string]any {
@@ -1305,15 +1496,19 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				if bytes.Contains(bytes.ToLower(raw), []byte(strings.ToLower(value))) || bytes.Contains(raw, []byte("future_hash")) || bytes.Contains(raw, []byte("synthetic-PAT")) {
 					t.Fatal("credential leaked in process output")
 				}
-				if json.Unmarshal(raw, &envelope) != nil || envelope.Command != tc.group+" "+action || envelope.Error.Code != expectedCode || (err != nil) != (expectedCode != "") {
+				if json.Unmarshal(raw, &envelope) != nil || envelope.Command != "app "+tc.group+" "+action || envelope.Error.Code != expectedCode || (err != nil) != (expectedCode != "") {
 					t.Fatalf("wrong %s envelope: %s, %v", action, raw, err)
 				}
 				switch expectedCode {
 				case "credential_file_unconfirmed":
-					if len(envelope.Error.Details) != 2 || envelope.Error.Details["id"] != id || envelope.Error.Details["application_id"] != app || !strings.Contains(envelope.Error.Message, id) || !strings.Contains(envelope.Error.Message, app) {
+					if len(envelope.Error.Details) != 2 || envelope.Error.Details["id"] != id || envelope.Error.Details["app_id"] != app || !strings.Contains(envelope.Error.Message, id) || !strings.Contains(envelope.Error.Message, app) {
 						t.Fatal("known issuance did not report exact safe IDs")
 					}
 				case "credential_create_unknown":
+					want := "aimount app " + tc.group + " list id:" + app + " --project id:" + project + " --api-url '" + s.URL + "'"
+					if !strings.Contains(envelope.Error.Message, want) {
+						t.Fatal("credential recovery lost its target")
+					}
 					if len(envelope.Error.Details) != 0 || strings.Contains(envelope.Error.Message, id) {
 						t.Fatal("unknown issuance claimed a credential ID")
 					}
@@ -1326,7 +1521,7 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				}
 				return envelope.Result
 			}
-			args := []string{"--secret-file", final, "--name", "local_backend"}
+			args := []string{"--out", final, "--name", "Production backend"}
 			cmd := command("create", args...)
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
@@ -1350,10 +1545,11 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 					if err := cmd.Wait(); err == nil {
 						t.Fatal("process did not stop")
 					}
-				}
-				raw, err := command("create", args...).CombinedOutput()
-				parse(raw, err, "create", "credential_name_conflict")
-				if tc.scenario == "race" {
+					raw, err := command("create", args...).CombinedOutput()
+					parse(raw, err, "create", "credential_name_conflict")
+				} else {
+					raw, err := command("create", "--out", final, "--name", "Other backend").CombinedOutput()
+					parse(raw, err, "create", "credential_file_unavailable")
 					if err := os.WriteFile(final, []byte("do not replace"), 0600); err != nil {
 						t.Fatal(err)
 					}
@@ -1369,7 +1565,7 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 			switch tc.scenario {
 			case "unscoped", "guard", "symlink", "parent-symlink":
 				expectedPosts = 0
-			case "race", "crash":
+			case "crash":
 				expectedPosts = 2
 			}
 			if posts.Load() != expectedPosts || revokes.Load() != 0 {
@@ -1384,9 +1580,9 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 			}
 			if tc.expectedCode == "credential_name_conflict" {
 				text := command("create", args...)
-				text.Args = append(text.Args[:3], text.Args[4:]...) // Drop --output=json.
+				text.Args = append(text.Args[:5], text.Args[6:]...) // Drop --json.
 				raw, err := text.CombinedOutput()
-				if err == nil || !bytes.Contains(raw, []byte("credential_name_conflict")) || bytes.Contains(raw, []byte(id)) != (tc.scenario == "conflict") || bytes.Contains(raw, []byte(value)) {
+				if err == nil || !bytes.Contains(raw, []byte("name already in use")) || bytes.Contains(raw, []byte("credential_name_conflict")) || bytes.Contains(raw, []byte(id)) != (tc.scenario == "conflict") || bytes.Contains(raw, []byte(value)) {
 					t.Fatal("text did not report only safe conflict data", err)
 				}
 			}
@@ -1418,7 +1614,7 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				if err != nil || statErr != nil || string(b) != value || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
 					t.Fatal("secret file missing, wrong, or not owner-only", err, statErr)
 				}
-				if result["id"] != id || result["application_id"] != app || result["name"] != "local_backend" {
+				if result["id"] != id || result["app_id"] != app || result["name"] != "Production backend" {
 					t.Fatal("create metadata missing")
 				}
 				raw, err := command("list").CombinedOutput()
@@ -1427,18 +1623,18 @@ func TestExecutableApplicationCredentials(t *testing.T) {
 				if runtimeKey {
 					pages = 2
 				}
-				if len(items) != int(pages) || items[len(items)-1].(map[string]any)["id"] != id || items[len(items)-1].(map[string]any)["name"] != "local_backend" || lists.Load() != pages {
+				if len(items) != int(pages) || items[len(items)-1].(map[string]any)["id"] != id || items[len(items)-1].(map[string]any)["name"] != "Production backend" || lists.Load() != pages {
 					t.Fatal("wrong list results")
 				}
-				raw, err = command("revoke", id).CombinedOutput()
+				raw, err = command("revoke", id, "--yes").CombinedOutput()
 				result = parse(raw, err, "revoke", "")
-				if result["id"] != id || result["revoked"] != true || revokes.Load() != 1 || lists.Load() != pages {
-					t.Fatal("exact-ID revoke did not bypass listing")
+				if result["id"] != id || result["revoked"] != true || revokes.Load() != 1 || lists.Load() != 2*pages {
+					t.Fatal("exact-ID revoke did not inspect the selected ID")
 				}
-				raw, err = command("revoke", "--name", "local_backend").CombinedOutput()
+				raw, err = command("revoke", "id:"+id, "-y").CombinedOutput()
 				result = parse(raw, err, "revoke", "")
-				if result["id"] != id || result["revoked"] != true || revokes.Load() != 2 || lists.Load() != 2*pages {
-					t.Fatal("revoke by name did not delete the exact unrevoked ID after all pages")
+				if result["id"] != id || result["revoked"] != true || revokes.Load() != 2 || lists.Load() != 3*pages {
+					t.Fatal("prefixed ID did not delete the exact unrevoked ID after all pages")
 				}
 			}
 		})

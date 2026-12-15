@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,15 +21,18 @@ import (
 )
 
 type Options struct {
-	Command                                    string
-	Help                                       string
-	Args                                       []string
-	Root, API, Project, Organization, Output   string
-	NonInteractive, Prune, Force, Approve, Yes bool
-	Recover, RequireEmpty                      bool
-	ApplicationCredentials                     bool
-	Application, ExpectedApplicationID         string
-	SecretFile, CredentialName                 string
+	ProjectName, ProjectSlug                     string
+	Command                                      string
+	Help                                         string
+	Args                                         []string
+	Root, API, Project, Organization, Output     string
+	NonInteractive, Prune, Yes, NoColor, Verbose bool
+	Recover, RequireEmpty                        bool
+	ExplicitDir                                  string
+	App                                          string
+	SecretFile, CredentialName, WebhookName      string
+	Connection, FromEnv                          string
+	TestKey                                      bool
 }
 
 func normalizeAPI(value string) (string, error) {
@@ -133,18 +137,37 @@ func normalizeAPI(value string) (string, error) {
 
 func resolveOptions(o Options, explicit map[string]bool, env map[string]string, tty bool) (Options, error) {
 	if !slices.Contains([]string{"text", "json"}, o.Output) {
-		return o, errors.New("invalid --output")
+		return o, errors.New("invalid output format")
 	}
 	o.NonInteractive = o.NonInteractive || o.Output == "json" || env["CI"] == "true" || !tty
+	if err := validateCredentialOptions(o); err != nil {
+		return o, err
+	}
 	var err error
 	o.Root, err = filepath.Abs(o.Root)
 	if err != nil {
 		return o, errors.New("invalid root")
 	}
-	if o.Recover {
-		if o.Force {
-			return o, errors.New("--recover cannot be combined with --force")
+	create := o.Command == "project" && len(o.Args) > 0 && o.Args[0] == "create"
+	if create && explicit["project"] {
+		return o, errors.New("Use --org, --name and --slug to create a Project, not --project")
+	}
+	if explicit["dir"] {
+		o.ExplicitDir = o.Root
+	} else if !create && o.Command != "auth" && o.Command != "org" {
+		candidate := filepath.Join(o.Root, "aimount")
+		if st, e := os.Lstat(candidate); e == nil {
+			if st.Mode()&os.ModeSymlink != 0 {
+				return o, errors.New("Refusing symlinked aimount directory; choose --dir explicitly")
+			}
+			if st.IsDir() {
+				o.Root = candidate
+			}
+		} else if !os.IsNotExist(e) {
+			return o, errors.New("Cannot inspect aimount directory")
 		}
+	}
+	if o.Recover || o.Command == "unlink" {
 		return o, nil // Offline recovery needs common local options, not a remote target.
 	}
 	if explicit["api-url"] {
@@ -158,17 +181,18 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if err != nil {
 		return o, err
 	}
-	if v, ok := env["AIMOUNT_PROJECT"]; ok && !explicit["project"] {
+	usesProject := o.Command != "auth" && o.Command != "org" && o.Command != "project"
+	if v, ok := env["AIMOUNT_PROJECT"]; ok && usesProject && !explicit["project"] {
 		if strings.TrimSpace(v) == "" {
 			return o, errors.New("AIMOUNT_PROJECT is empty")
 		}
 		o.Project = v
 	}
-	if o.Project != "" && !idValid(o.Project, "prj") {
-		return o, errors.New("invalid Project ID")
+	if o.Project != "" && !validProjectSelector(o.Project) {
+		return o, errors.New("expected a Project slug, org/project or id:prj_…")
 	}
-	if o.Organization != "" && !idValid(o.Organization, "org") {
-		return o, errors.New("invalid Organization ID")
+	if o.Organization != "" && !validSelector(o.Organization, "org") {
+		return o, errors.New("expected an Organization slug or id:org_…")
 	}
 	return o, nil
 }
@@ -206,7 +230,7 @@ func validStackFieldPath(path string) bool {
 		name, index, indexed := strings.Cut(part, "[")
 		if indexed {
 			switch name {
-			case "models", "tools", "agents", "applications", "nodes", "contracts", "credential_changes", "input_modalities", "output_modalities", "resources", "bindings", "credentials":
+			case "models", "tools", "agents", "apps", "connections", "contracts", "credential_changes", "input_modalities", "output_modalities", "resources", "bindings", "credentials":
 				if !fieldIndex.MatchString(index) {
 					return false
 				}
@@ -215,9 +239,9 @@ func validStackFieldPath(path string) bool {
 			}
 		}
 		switch name {
-		case "graph", "read_set", "version", "models", "tools", "agents", "applications", "slug", "archived", "spec",
+		case "graph", "read_set", "version", "models", "tools", "agents", "apps", "slug", "archived", "spec",
 			"name", "description", "instruction", "enabled", "current_contract", "contracts", "type", "input_schema", "output_schema", "webhook", "invocation_name", "timeout_seconds", "contract",
-			"nodes", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities",
+			"connections", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities",
 			"default_model", "default_plan", "plans", "tool_endpoint", "url", "url_source",
 			"credential_changes", "credentials", "mode", "target", "action", "value",
 			"resources", "bindings", "kind", "id", "etag", "membership_incarnation", "membership_version", "membership_access_epoch", "project_lifecycle_epoch", "storage_dependency_digest":
@@ -235,7 +259,7 @@ func stackErrorFields(body object) []validationField {
 		field := obj(v)
 		path, code := str(field["path"]), str(field["code"])
 		if validStackFieldPath(path) && slices.Contains([]string{
-			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference", "root_keyword_not_allowed",
+			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference", "root_keyword_not_allowed", "credential_revoked",
 		}, code) {
 			safe = append(safe, validationField{path, code})
 		}
@@ -247,11 +271,44 @@ func (e *APIError) Error() string {
 	if e.Unknown {
 		return "apply outcome unknown; preserve the original request and key"
 	}
-	message := "API " + strconv.Itoa(e.Status) + ": " + e.Code
-	if e.CredentialID != "" {
-		message += " (credential ID " + e.CredentialID + ")"
+	switch e.Code {
+	case "credential_name_conflict":
+		message := "Credential name already in use. Check the list before choosing another name."
+		if e.CredentialID != "" {
+			message += " Credential ID: " + e.CredentialID
+		}
+		return message
+	case "tool_secret_limit":
+		return "Two webhook secrets are already active. Verify the switch before revoking one."
+	case "invalid_credential", "unauthorized":
+		return "The API did not accept your credentials."
+	case "permission_denied":
+		return "You don't have permission for this action. Check your role and token permissions."
+	case "not_found":
+		return "Resource not found or unavailable. Check the selected target."
+	case "transport_unavailable":
+		return "Cannot reach the API. Check the address, network and TLS configuration."
+	case "invalid_response":
+		return "Unexpected API response. Check the API address and CLI version."
+	case "slug_reserved":
+		return "This slug is reserved. Choose another slug."
+	case "validation_failed":
+		return "The API rejected the input. Check the supplied fields."
+	case "payload_too_large":
+		return "The request or plan is too large. Reduce its size and review again."
+	case "stack_prune_required":
+		return "The Stack would delete resources. Review the plan before allowing deletion with --prune."
+	case "stack_read_set_conflict", "stack_credential_conflict", "precondition_failed":
+		return "The saved state changed. Review the current configuration before retrying."
+	case "provider_test_failed":
+		return "Provider test failed. Check the Connection and provider credentials."
+	case "app_archived":
+		return "This App is archived. Restore it before managing credentials."
 	}
-	return message
+	if e.Status == http.StatusTooManyRequests {
+		return "Too many requests. Wait before trying again."
+	}
+	return "The API could not complete the request. Use --verbose for details."
 }
 
 type Client struct {
@@ -277,11 +334,17 @@ func (c *Client) serverTime() (int64, error) {
 	return c.date.Add(time.Since(c.observed)).UnixMilli(), nil
 }
 func (c *Client) request(ctx context.Context, method, path, body, key string) (object, error) {
+	return c.requestWithTag(ctx, method, path, body, key, "")
+}
+func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, tag string) (object, error) {
+	connection := strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
+	replace := connection && method == "POST" && strings.HasSuffix(path, "/replace-key")
 	credential := credentialCollection(path)
-	mutation := method == "POST" && strings.HasSuffix(path, "/stack/apply")
+	creatingProject := method == "POST" && strings.HasPrefix(path, "/v0/organizations/") && strings.HasSuffix(path, "/projects")
+	mutation := creatingProject || method == "POST" && strings.HasSuffix(path, "/stack/apply")
 	planning := method == "POST" && strings.HasSuffix(path, "/stack/plan")
 	bad := func(status int, code string) (object, error) {
-		return nil, &APIError{Status: status, Code: code, Unknown: mutation}
+		return nil, &APIError{Status: status, Code: code, Unknown: mutation || replace}
 	}
 	r, err := http.NewRequestWithContext(ctx, method, c.API+path, strings.NewReader(body))
 	if err != nil {
@@ -300,7 +363,10 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		r.Header.Set("Idempotency-Key", key)
 	}
 	h := c.http
-	if credential != "" && method == "POST" {
+	if tag != "" {
+		r.Header.Set("If-Match", tag)
+	}
+	if (credential != "" || connection) && method == "POST" {
 		// Use a fresh HTTP/1 connection: neither connection reuse nor protocol retries can replay issuance.
 		h = boundedHTTP()
 		t := h.Transport.(*http.Transport)
@@ -330,7 +396,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 			return bad(s, "invalid_response")
 		}
 		// Reject ambiguous credential identities, names and conflict details.
-		strict := credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
+		strict := creatingProject || connection || credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
 		v, err = decodeJSON(raw, strict)
 		if err != nil {
 			return bad(s, "invalid_response")
@@ -344,7 +410,13 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		problem := obj(m["error"])
 		code := str(problem["code"])
 		var credentialID string
-		if credential != "" {
+		if connection {
+			switch code {
+			case "permission_denied", "invalid_credential", "not_found", "validation_failed", "precondition_failed", "model_credential_conflict", "provider_test_failed", "idempotency_conflict", "idempotency_in_progress", "idempotency_key_expired":
+			default:
+				code = "request_failed"
+			}
+		} else if credential != "" {
 			code = safeCredentialError(s, code)
 			if code == "credential_name_conflict" {
 				if id := str(obj(problem["details"])["credential_id"]); credentialIDValid(id) {
@@ -365,11 +437,36 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 			}
 		}
 		// A body timeout may occur before the server resolves an earlier attempt's receipt.
-		apiErr := &APIError{Status: s, Code: code, RetryAfter: retry, Unknown: mutation && (s >= 500 || s == http.StatusRequestTimeout || code == "request_timeout" || code == "idempotency_in_progress"), CredentialID: credentialID}
-		if (planning || mutation) && s == http.StatusBadRequest && code == "validation_failed" {
+		unknown := (mutation || replace) && (s >= 500 || s == http.StatusRequestTimeout || code == "request_timeout" || code == "idempotency_in_progress")
+		if replace && (s == http.StatusGone || code == "request_failed") {
+			unknown = true
+		}
+		apiErr := &APIError{Status: s, Code: code, RetryAfter: retry, Unknown: unknown, CredentialID: credentialID}
+		if !creatingProject && (planning || mutation) && s == http.StatusBadRequest && code == "validation_failed" {
 			apiErr.Fields = stackErrorFields(problem)
 		}
 		return nil, apiErr
+	}
+	if connection {
+		if s != 200 {
+			return bad(s, "invalid_response")
+		}
+		if method == "GET" {
+			if len(response.Header.Values("ETag")) != 1 {
+				return bad(s, "invalid_response")
+			}
+			return connectionSnapshot(m, response.Header.Get("ETag"))
+		}
+		if replace {
+			if !idValid(str(m["model_id"]), "mdl") || m["credentials_changed"] != true || m["configuration_changed"] != false {
+				return bad(s, "invalid_response")
+			}
+			return fields(m, "model_id"), nil
+		}
+		if m["ok"] != true {
+			return bad(s, "invalid_response")
+		}
+		return object{"ok": true}, nil
 	}
 	if credential != "" {
 		want := map[string]int{"GET": 200, "POST": 201, "DELETE": 204}[method]
@@ -382,6 +479,12 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 			}
 		}
 	}
+	if creatingProject {
+		if s != http.StatusCreated || validateDiscoveryResource(m, "prj") != nil || m["status"] != "active" || path != "/v0/organizations/"+str(m["organization_id"])+"/projects" {
+			return bad(s, "invalid_response")
+		}
+		return fields(m, "id", "organization_id", "slug", "name", "status"), nil
+	}
 	if mutation {
 		rs, ok := m["resources"].([]any)
 		_, changed := m["changed"].(bool)
@@ -391,7 +494,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		out := []any{}
 		for _, v := range rs {
 			r := obj(v)
-			if r == nil || !slices.Contains([]string{"model", "tool", "agent", "application"}, str(r["kind"])) {
+			if r == nil || !slices.Contains([]string{"model", "tool", "agent", "app"}, str(r["kind"])) {
 				return bad(s, "invalid_response")
 			}
 			for _, k := range []string{"id", "etag", "operation"} {
@@ -430,10 +533,12 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 				}
 			}
 		}
-		if v, present := a[applicationCredentialsScope]; present && v != true {
-			return bad(s, "invalid_response")
+		for _, field := range []string{appCredentialsScope, "model_credentials", "project_create"} {
+			if v, present := a[field]; present && v != true {
+				return bad(s, "invalid_response")
+			}
 		}
-		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", applicationCredentialsScope)}, nil
+		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", appCredentialsScope, "model_credentials", "project_create")}, nil
 	}
 	if method == "GET" && strings.HasSuffix(path, "/stack/bindings") {
 		bindings := projectBindings(m["bindings"], false)
@@ -454,13 +559,13 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 		out := []any{}
 		for _, v := range changes {
 			r := obj(v)
-			if r == nil || !slices.Contains([]string{"model", "tool", "agent", "application"}, str(r["kind"])) || !nameRE.MatchString(str(r["slug"])) || str(r["operation"]) == "" {
+			if r == nil || !slices.Contains([]string{"model", "tool", "agent", "app"}, str(r["kind"])) || !nameRE.MatchString(str(r["slug"])) || str(r["operation"]) == "" {
 				return bad(s, "invalid_response")
 			}
 			projected := fields(r, "kind", "slug", "id", "operation", "archived", "runtime_cascade")
 			if v, present := r["env_endpoint_changed"]; present {
 				changed, ok := v.(bool)
-				if !ok || (changed && (r["kind"] != "application" || (r["operation"] != "UPDATE" && r["operation"] != "CREATE"))) {
+				if !ok || (changed && (r["kind"] != "app" || (r["operation"] != "UPDATE" && r["operation"] != "CREATE"))) {
 					return bad(s, "invalid_response")
 				}
 				projected["env_endpoint_changed"] = changed
@@ -508,7 +613,20 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 			}
 			out = append(out, projected)
 		}
-		return object{"version": 1, "read_set": readSet, "changes": out}, nil
+		plan := object{"version": 1, "read_set": readSet, "changes": out}
+		if raw, present := m["missing_tool_endpoints"]; present {
+			items, ok := raw.([]any)
+			if !ok || len(items) > 100000 {
+				return bad(s, "invalid_response")
+			}
+			for _, item := range items {
+				if !nameRE.MatchString(str(item)) {
+					return bad(s, "invalid_response")
+				}
+			}
+			plan["missing_tool_endpoints"] = items
+		}
+		return plan, nil
 	}
 	if method == "GET" && regexp.MustCompile(`^/v0/projects/prj_[0-9A-HJKMNP-TV-Z]{16}$`).MatchString(path) {
 		if !idValid(str(m["id"]), "prj") || str(m["id"]) != strings.TrimPrefix(path, "/v0/projects/") || str(m["status"]) == "" {
@@ -561,7 +679,7 @@ func (c *Client) stack(ctx context.Context, projectID string) (graph, error) {
 	if !numberIs(m["version"], 1) {
 		return g, &APIError{Status: 200, Code: "invalid_response"}
 	}
-	for _, kind := range []string{"model", "tool", "agent", "application"} {
+	for _, kind := range []string{"model", "tool", "agent", "app"} {
 		a, ok := m[kind+"s"].([]any)
 		if !ok {
 			return g, &APIError{Status: 200, Code: "invalid_response"}
@@ -573,7 +691,7 @@ func (c *Client) stack(ctx context.Context, projectID string) (graph, error) {
 			if r == nil || !nameRE.MatchString(str(r["slug"])) || obj(r["spec"]) == nil {
 				return g, &APIError{Status: 200, Code: "invalid_response"}
 			}
-			if kind == "application" && seen[str(r["slug"])] {
+			if kind == "app" && seen[str(r["slug"])] {
 				return g, &APIError{Status: 200, Code: "invalid_response"}
 			}
 			seen[str(r["slug"])] = true
@@ -597,14 +715,14 @@ func (c *Client) stack(ctx context.Context, projectID string) (graph, error) {
 			g.Tools = out
 		case "agent":
 			g.Agents = out
-		case "application":
-			g.Applications = out
+		case "app":
+			g.Apps = out
 		}
 	}
 	return g, nil
 }
 
-// Validate Application identities and uniqueness for discovery without tightening pull's legacy locator reads.
+// Validate App identities and uniqueness for discovery without tightening pull's legacy locator reads.
 func (c *Client) discoveryBindings(ctx context.Context, path string) ([]object, error) {
 	m, err := c.request(ctx, "GET", path, "", "")
 	if err != nil {
@@ -615,7 +733,7 @@ func (c *Client) discoveryBindings(ctx context.Context, path string) ([]object, 
 	for _, b := range bindings {
 		kind, slug := str(b["kind"]), str(b["slug"])
 		key := [2]string{kind, slug}
-		if seen[key] || kind == "application" && !idValid(str(b["id"]), "app") {
+		if seen[key] || kind == "app" && !idValid(str(b["id"]), "app") {
 			return nil, &APIError{Status: 200, Code: "invalid_response"}
 		}
 		seen[key] = true
@@ -623,7 +741,7 @@ func (c *Client) discoveryBindings(ctx context.Context, path string) ([]object, 
 	return bindings, nil
 }
 
-var stackResourcePrefixes = map[string]string{"model": "mdl", "tool": "tol", "agent": "agt", "application": "app"}
+var stackResourcePrefixes = map[string]string{"model": "mdl", "tool": "tol", "agent": "agt", "app": "app"}
 
 func projectBindings(value any, readSet bool) []any {
 	bindings, ok := value.([]any)
@@ -715,7 +833,10 @@ func projectReadSet(m object) (object, error) {
 				if _, ok := exactInt(r["version"], math.MaxInt64, 0); !ok {
 					return bad()
 				}
-				safe = append(safe, fields(r, "kind", "id", "slug", "target", "version"))
+				if digest, present := r["destination_digest"]; present && !storageDependencyDigestRE.MatchString(str(digest)) {
+					return bad()
+				}
+				safe = append(safe, fields(r, "kind", "id", "slug", "target", "version", "destination_digest"))
 			}
 		}
 		out[field] = safe

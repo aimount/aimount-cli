@@ -17,28 +17,32 @@ import (
 
 type object = map[string]any
 type graph struct {
-	Version      int      `json:"version"`
-	Models       []object `json:"models"`
-	Tools        []object `json:"tools"`
-	Agents       []object `json:"agents"`
-	Applications []object `json:"applications"`
+	inputs  []stackInput
+	Version int      `json:"version"`
+	Models  []object `json:"models"`
+	Tools   []object `json:"tools"`
+	Agents  []object `json:"agents"`
+	Apps    []object `json:"apps"`
 }
 
-func emptyGraph() graph { return graph{1, []object{}, []object{}, []object{}, []object{}} }
+func emptyGraph() graph {
+	return graph{Version: 1, Models: []object{}, Tools: []object{}, Agents: []object{}, Apps: []object{}}
+}
 func (g graph) group(kind string) []object {
 	switch kind {
 	case "model":
 		return g.Models
 	case "tool":
 		return g.Tools
-	case "application":
-		return g.Applications
+	case "app":
+		return g.Apps
 	default:
 		return g.Agents
 	}
 }
 
 type Diagnostic struct {
+	Code     string `json:"code"`
 	Category string `json:"category"`
 	File     string `json:"file"`
 	Message  string `json:"message"`
@@ -72,7 +76,7 @@ func fail(path, reason string, category ...string) {
 	if len(category) > 0 {
 		c = category[0]
 	}
-	panic(&FileError{Diagnostic{c, path, reason}})
+	panic(&FileError{Diagnostic{"invalid_" + c, c, path, reason}})
 }
 func collect(errs *[]error, f func()) {
 	if err := caught(f); err != nil {

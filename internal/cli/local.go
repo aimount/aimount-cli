@@ -5,11 +5,15 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func globalDirectory() (string, error) {
@@ -45,6 +49,10 @@ func readState(path, kind string) (object, error) {
 	if e != nil {
 		return bad()
 	}
+	return decodeState(b, path, kind)
+}
+func decodeState(b []byte, path, kind string) (object, error) {
+	bad := func() (object, error) { return nil, errors.New(path + ": invalid or unreadable " + kind + " file") }
 	v, e := decodeJSON(b, true)
 	m := obj(v)
 	if e != nil || m == nil {
@@ -115,30 +123,176 @@ func atomicJSONContext(ctx context.Context, path string, data any) error {
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return errors.New("cannot create local state directory")
 	}
-	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+uuid())
-	defer os.Remove(tmp)
-	f, e := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if e != nil {
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return errors.New("cannot open local state directory")
+	}
+	defer dir.Close()
+	return atomicJSONAt(ctx, dir, filepath.Base(path), data)
+}
+
+func atomicJSONAt(ctx context.Context, dir *os.File, name string, data any) error {
+	tmp := "." + name + "." + uuid()
+	fd := int(dir.Fd())
+	raw, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
+	if err != nil {
 		return errors.New("cannot create local state file")
 	}
-	defer f.Close()
-	if _, e = f.WriteString(wire(data) + "\n"); e != nil {
+	defer unix.Unlinkat(fd, tmp, 0)
+	f := os.NewFile(uintptr(raw), tmp)
+	_, err = f.WriteString(wire(data) + "\n")
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err != nil || closeErr != nil {
 		return errors.New("cannot write local state file")
-	}
-	if e = f.Sync(); e != nil {
-		return errors.New("cannot sync local state file")
-	}
-	if e = f.Close(); e != nil {
-		return errors.New("cannot close local state file")
 	}
 	if ctx.Err() != nil {
 		return commandError("validation_failed", "Device login cancelled; no local publication", 3)
 	}
-	if e = os.Rename(tmp, path); e != nil {
+	if unix.Renameat(fd, tmp, fd, name) != nil {
 		return errors.New("cannot publish local state file")
 	}
 	return nil
 }
+
+// Pin each component separately: os.Root alone follows symlinks within the tree.
+func bindingDir(root *os.File, create bool) (*os.File, error) {
+	fd := int(root.Fd())
+	if create {
+		if err := unix.Mkdirat(fd, ".aimount", 0700); err != nil && !errors.Is(err, unix.EEXIST) {
+			return nil, errors.New("cannot create .aimount directory")
+		}
+	}
+	raw, err := unix.Openat(fd, ".aimount", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if !create && errors.Is(err, unix.ENOENT) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.New("invalid .aimount directory; use a real directory, not a symlink")
+	}
+	return os.NewFile(uintptr(raw), ".aimount"), nil
+}
+
+func readBinding(dir *os.File) (object, error) {
+	if dir == nil {
+		return object{}, nil
+	}
+	raw, err := unix.Openat(int(dir.Fd()), "project.json", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return object{}, nil
+	}
+	invalid := errors.New(".aimount/project.json: invalid or unreadable binding file")
+	if err != nil {
+		return nil, invalid
+	}
+	f := os.NewFile(uintptr(raw), "project.json")
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return nil, invalid
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil || len(data) > 1<<20 {
+		return nil, invalid
+	}
+	return decodeState(data, ".aimount/project.json", "binding")
+}
+
+func openStackDirectory(path string) (*os.File, error) {
+	root, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY, 0)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.New("cannot open Stack directory")
+	}
+	return root, nil
+}
+
+func currentBinding(root *os.File) (object, error) {
+	if root == nil {
+		return object{}, nil
+	}
+	dir, err := bindingDir(root, false)
+	if err != nil {
+		return nil, err
+	}
+	if dir != nil {
+		defer dir.Close()
+	}
+	return readBinding(dir)
+}
+
+// Re-read under a short lock after target selection and approval, never during a prompt.
+func updateBinding(root *os.File, expected, next string) (bool, error) {
+	dir, err := bindingDir(root, next != "")
+	if err != nil || dir == nil {
+		return false, err
+	}
+	defer dir.Close()
+	if unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return false, commandError("binding_locked", "Another command is updating the Project binding; retry explicitly", 2)
+	}
+	binding, err := readBinding(dir)
+	if err != nil {
+		return false, err
+	}
+	id := str(binding["project_id"])
+	if next == "" {
+		if id == "" {
+			return false, nil
+		}
+		if unix.Unlinkat(int(dir.Fd()), "project.json", 0) != nil {
+			return false, errors.New("cannot remove Project binding")
+		}
+		return true, nil
+	}
+	if expected != id {
+		return false, commandError("binding_changed", "Project binding changed; check the selected directory's binding before linking again", 2)
+	}
+	if err := atomicJSONAt(context.Background(), dir, "project.json", object{"project_id": next}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func ignoreBinding(root *os.File) (err error) {
+	const flags = unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+	raw, err := unix.Openat(int(root.Fd()), ".gitignore", unix.O_RDWR|unix.O_APPEND|unix.O_CREAT|flags, 0644)
+	// A read-only file may already contain the rule. Never create it on fallback.
+	writeErr := err
+	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EROFS) || errors.Is(err, unix.EPERM) {
+		raw, err = unix.Openat(int(root.Fd()), ".gitignore", unix.O_RDONLY|flags, 0)
+	}
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(raw), ".gitignore")
+	defer func() { err = errors.Join(err, f.Close()) }()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return errors.New("unsafe .gitignore")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil || len(data) > 1<<20 {
+		return errors.New("unreadable .gitignore")
+	}
+	contents := string(data)
+	if slices.Contains(strings.Split(strings.ReplaceAll(contents, "\r\n", "\n"), "\n"), ".aimount/") {
+		return nil
+	}
+	if writeErr != nil {
+		return writeErr
+	}
+	line := ".aimount/\n"
+	if contents != "" && !strings.HasSuffix(contents, "\n") {
+		line = "\n" + line
+	}
+	_, err = f.WriteString(line)
+	return err
+}
+
 func updateAuth(path, api, token string, remove bool) error {
 	return updateAuthContext(context.Background(), path, api, token, remove, nil)
 }

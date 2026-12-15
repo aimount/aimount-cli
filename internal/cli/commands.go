@@ -3,7 +3,6 @@ package cli
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -20,6 +19,8 @@ type Result struct {
 	Command  string
 	Value    any
 	Warnings []string
+	Next     string
+	Project  object // Resolved context for human output, never part of the JSON envelope.
 }
 type runner struct {
 	ctx    context.Context
@@ -30,6 +31,14 @@ type runner struct {
 }
 
 func (r *runner) ask(message string, o Options) (string, error) {
+	s, err := r.readLine(message, o)
+	if err == io.EOF {
+		return s, nil
+	}
+	return s, err
+}
+
+func (r *runner) readLine(message string, o Options) (string, error) {
 	if o.NonInteractive {
 		return "", commandError("confirmation_required", message, 3)
 	}
@@ -57,7 +66,7 @@ func (r *runner) ask(message string, o Options) (string, error) {
 	if r.ctx.Err() != nil {
 		return "", commandError("cancelled", "Cancelled", 3)
 	}
-	return strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r"), nil
+	return strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r"), e
 }
 func (r *runner) confirm(message string, o Options, approved bool) error {
 	if approved {
@@ -122,7 +131,7 @@ func validateExportGraph(desired graph) error {
 		}
 		return nil
 	}
-	for _, kind := range []string{"model", "tool", "agent", "application"} {
+	for _, kind := range []string{"model", "tool", "agent", "app"} {
 		seen := map[string]bool{}
 		for _, r := range desired.group(kind) {
 			slug := str(r["slug"])
@@ -132,16 +141,16 @@ func validateExportGraph(desired graph) error {
 			seen[slug] = true
 		}
 	}
-	for _, a := range desired.Applications {
+	for _, a := range desired.Apps {
 		s := obj(a["spec"])
 		usable := func(kind, slug string) (object, error) {
 			r := included(kind, slug)
 			label := strings.ToUpper(kind[:1]) + kind[1:] + " " + slug
 			if r == nil {
-				return nil, commandError("incomplete_graph", "Application "+str(a["slug"])+": "+label+" missing locally", 1)
+				return nil, commandError("incomplete_graph", "App "+str(a["slug"])+": "+label+" missing locally", 1)
 			}
 			if a["archived"] != true && r["archived"] == true {
-				return nil, commandError("invalid_lifecycle", "Application "+str(a["slug"])+": active Application requires active "+label, 1)
+				return nil, commandError("invalid_lifecycle", "App "+str(a["slug"])+": active App requires active "+label, 1)
 			}
 			return r, nil
 		}
@@ -163,7 +172,7 @@ func validateExportGraph(desired graph) error {
 			for _, k := range slices.Sorted(maps.Keys(rules)) {
 				for _, t := range objects(obj(obj(rules[k])["tools"])["allowed"]) {
 					if !slices.ContainsFunc(objects(obj(agents[k]["spec"])["tools"]), func(r object) bool { return r["slug"] == t["slug"] }) {
-						return commandError("incomplete_graph", "Application "+str(a["slug"])+": Plan "+p+" Tool "+str(t["slug"])+" is not a Tool of local Agent "+k, 1)
+						return commandError("incomplete_graph", "App "+str(a["slug"])+": Plan "+p+" Tool "+str(t["slug"])+" is not a Tool of local Agent "+k, 1)
 					}
 				}
 			}
@@ -257,15 +266,31 @@ func (r *runner) run(o Options) (Result, error) {
 			return finish("pull", object{"recovered": true, "files": []string{}})
 		}
 		if err := noPendingPull(o.Root); err != nil {
-			return result, err
+			if o.NonInteractive {
+				return result, err
+			}
+			if e := r.confirm("Interrupted pull in "+textValue(o.Root)+". Recover local files before continuing?", o, false); e != nil {
+				return result, e
+			}
+			if e := recoverPull(root); e != nil {
+				return result, e
+			}
 		}
 	}
 	if o.Command == "unlink" {
-		e := os.Remove(filepath.Join(o.Root, ".aimount/project.json"))
-		if e != nil && !os.IsNotExist(e) {
-			return result, errors.New("cannot remove Project binding")
+		root, err := openStackDirectory(o.Root)
+		if err != nil {
+			return result, err
 		}
-		return finish("unlink", object{"unlinked": true})
+		if root == nil {
+			return finish("unlink", object{"unlinked": false})
+		}
+		defer root.Close()
+		removed, err := updateBinding(root, "", "")
+		if err != nil {
+			return result, err
+		}
+		return finish("unlink", object{"unlinked": removed})
 	}
 	directory, e := globalDirectory()
 	if e != nil {
@@ -273,7 +298,7 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	configPath, authPath := filepath.Join(directory, "config.json"), filepath.Join(directory, "auth.json")
 	config := object{}
-	if !(o.API != "" && !slices.Contains([]string{"auth", "switch", "projects", "status", "link"}, o.Command)) {
+	if o.API == "" || o.Project != "" && nameRE.MatchString(o.Project) || slices.Contains([]string{"auth", "org", "project", "status", "link"}, o.Command) {
 		config, e = readState(configPath, "config")
 		if e != nil {
 			return result, e
@@ -290,7 +315,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 	}
-	_, explicitToken := r.env["AIMOUNT_TOKEN"]
+	_, explicitToken := r.env["AIMOUNT_ACCESS_TOKEN"]
 	auth := object{"tokens": object{}}
 	logout := o.Command == "auth" && o.Args[0] == "logout"
 	if !explicitToken || logout {
@@ -304,7 +329,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if explicitToken {
-			result.Warnings = append(result.Warnings, "AIMOUNT_TOKEN remains selected; logout removed saved authorization only")
+			result.Warnings = append(result.Warnings, "AIMOUNT_ACCESS_TOKEN remains selected; logout removed saved authorization only")
 		}
 		return finish("auth logout", object{"api": api, "logged_out": true})
 	}
@@ -312,10 +337,10 @@ func (r *runner) run(o Options) (Result, error) {
 	savedToken := str(obj(auth["tokens"])[api])
 	token := savedToken
 	if explicitToken {
-		source = "AIMOUNT_TOKEN"
-		token = r.env["AIMOUNT_TOKEN"]
+		source = "AIMOUNT_ACCESS_TOKEN"
+		token = r.env["AIMOUNT_ACCESS_TOKEN"]
 		if strings.TrimSpace(token) == "" {
-			return bad("credential_invalid", "AIMOUNT_TOKEN is empty")
+			return bad("credential_invalid", "AIMOUNT_ACCESS_TOKEN is empty")
 		}
 	}
 	client := newClient(api, token)
@@ -332,18 +357,14 @@ func (r *runner) run(o Options) (Result, error) {
 			token = ""
 		}
 	}
-	if login && o.ApplicationCredentials && !hasApplicationCredentials(identity) && explicitToken {
-		return bad("application_credentials_required", "AIMOUNT_TOKEN lacks Application credential consent; unset it before running auth login --application-credentials")
-	}
-	if login && (token == "" || o.ApplicationCredentials && !hasApplicationCredentials(identity)) {
+	// Environment tokens and non-interactive login only verify existing authority.
+	needsConsent := !explicitToken && !o.NonInteractive && !hasCLIGrants(identity)
+	if login && (token == "" || needsConsent) {
 		if o.NonInteractive {
-			if o.ApplicationCredentials {
-				return bad("interactive_login_required", "Run auth login --application-credentials interactively or supply an opted-in AIMOUNT_TOKEN")
-			}
-			return bad("interactive_login_required", "Run auth login interactively or supply AIMOUNT_TOKEN")
+			return bad("interactive_login_required", "Supply AIMOUNT_ACCESS_TOKEN or run in an interactive terminal: "+o.suggest("auth login", ""))
 		}
 		previousUser := str(obj(identity["principal"])["user_id"])
-		token, e = deviceLogin(r.ctx, api, r.errOut, o.ApplicationCredentials)
+		token, e = deviceLogin(r.ctx, api, r.errOut)
 		if e != nil {
 			return result, e
 		}
@@ -359,19 +380,13 @@ func (r *runner) run(o Options) (Result, error) {
 		if r.ctx.Err() != nil {
 			return result, commandError("cancelled", "Device login cancelled; no local publication", 3)
 		}
-		if o.ApplicationCredentials {
-			if !hasApplicationCredentials(identity) {
-				return bad("application_credentials_required", "Device login did not grant Application credential consent; saved authorization was not replaced")
-			}
-			if previousUser != "" && previousUser != obj(identity["principal"])["user_id"] {
-				return bad("account_changed", "Device consent came from a different account; saved authorization was not replaced")
-			}
-			if e = updateAuthContext(r.ctx, authPath, api, token, false, &savedToken); e != nil {
-				return result, e
-			}
-			return finish("auth login", object{"api": api, "identity": identity, "authenticated": true})
+		if !hasCLIGrants(identity) {
+			return bad("device_consent_required", "Device login did not grant all requested permissions; saved authorization was not replaced")
 		}
-		if e = updateAuthContext(r.ctx, authPath, api, token, false, nil); e != nil {
+		if previousUser != "" && previousUser != obj(identity["principal"])["user_id"] {
+			return bad("account_changed", "Device consent came from a different account; saved authorization was not replaced")
+		}
+		if e = updateAuthContext(r.ctx, authPath, api, token, false, &savedToken); e != nil {
 			return result, e
 		}
 		prior := obj(obj(config["contexts"])[api])
@@ -408,25 +423,43 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if chosen == nil {
-			result.Warnings = append(result.Warnings, "Create an Organization or obtain access in Console, then run switch")
+			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in Aimount Cloud, then run "+o.suggest("org switch", ""))
+		} else {
+			result.Next = o.suggest("link", "")
 		}
-		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true})
+		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "organization": chosen})
 	}
 	if token == "" || str(obj(identity["principal"])["user_id"]) == "" {
-		return bad("authentication_required", "Run auth login or supply AIMOUNT_TOKEN")
-	}
-	if o.Command == "auth" {
-		return finish("auth "+o.Args[0], object{"api": api, "identity": identity, "credential_source": source})
+		return bad("authentication_required", "Supply AIMOUNT_ACCESS_TOKEN or run: "+o.suggest("auth login", ""))
 	}
 	organization := ""
 	context := obj(obj(config["contexts"])[api])
 	if context["user_id"] == obj(identity["principal"])["user_id"] {
 		organization = str(context["organization_id"])
 	}
-	if o.Command == "switch" {
+	if login {
+		if organization != "" {
+			result.Next = o.suggest("link", "")
+		}
+		return finish("auth login", object{"api": api, "identity": identity, "credential_source": source})
+	}
+	if o.Command == "org" && o.Args[0] == "list" {
+		items, err := client.pages(r.ctx, "/v0/organizations")
+		if err != nil {
+			return result, err
+		}
+		return finish("org list", object{"api": api, "organization_id": nullable(organization), "items": items})
+	}
+	if o.Organization != "" {
+		organization, e = client.orgID(r.ctx, o, o.Organization)
+		if e != nil {
+			return result, e
+		}
+	}
+	if o.Command == "org" && o.Args[0] == "switch" {
 		var chosen object
 		if o.Organization != "" {
-			chosen, e = client.request(r.ctx, "GET", "/v0/organizations/"+o.Organization, "", "")
+			chosen, e = client.request(r.ctx, "GET", "/v0/organizations/"+organization, "", "")
 		} else {
 			var items []any
 			items, e = client.pages(r.ctx, "/v0/organizations")
@@ -438,7 +471,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 		if chosen == nil {
-			return bad("organization_required", "Create an Organization or obtain access in Console")
+			return bad("organization_required", "Obtain Organization access in Aimount Cloud, then run: "+o.suggest("org switch", ""))
 		}
 		if !idValid(str(chosen["id"]), "org") {
 			return result, &APIError{Status: 200, Code: "invalid_response"}
@@ -453,106 +486,151 @@ func (r *runner) run(o Options) (Result, error) {
 		if e = atomicJSON(configPath, config); e != nil {
 			return result, e
 		}
-		return finish("switch", object{"api": api, "organization": chosen})
+		return finish("org switch", object{"api": api, "organization": chosen})
 	}
-	if o.Command == "projects" {
-		if organization == "" {
-			return bad("organization_required", "Run switch, then projects list")
+	if o.Command == "project" && o.Args[0] == "create" {
+		project, err := r.createProject(client, identity, organization, o)
+		if err != nil {
+			return result, err
 		}
-		items, e := client.pages(r.ctx, "/v0/organizations/"+organization+"/projects")
-		if e != nil {
-			return result, e
-		}
-		return finish("projects list", object{"api": api, "organization_id": organization, "items": items})
+		return finish("project create", object{"api": api, "organization_id": organization, "project": project})
 	}
-	bindingPath := filepath.Join(o.Root, ".aimount/project.json")
+	var bindingRoot *os.File
 	binding := object{}
-	if !(o.Project != "" && !slices.Contains([]string{"status", "link"}, o.Command)) {
-		binding, e = readState(bindingPath, "binding")
+	if !(o.Project != "" && !slices.Contains([]string{"status", "link", "project"}, o.Command)) {
+		bindingRoot, e = openStackDirectory(o.Root)
+		if e != nil {
+			return result, e
+		}
+		if bindingRoot != nil {
+			defer bindingRoot.Close()
+		}
+		binding, e = currentBinding(bindingRoot)
 		if e != nil {
 			return result, e
 		}
 	}
-	projectID := o.Project
-	if projectID == "" {
-		projectID = str(binding["project_id"])
-	}
-	if o.Command == "link" && o.Project == "" {
+	if o.Command == "project" {
 		if organization == "" {
-			return bad("organization_required", "Run switch or link --project <id>")
+			return bad("organization_required", "Specify --org or run: "+o.suggest("org switch", ""))
 		}
-		items, e := client.pages(r.ctx, "/v0/organizations/"+organization+"/projects")
+		items, e := client.projects(r.ctx, o, organization)
 		if e != nil {
 			return result, e
 		}
-		chosen, e := r.selectItem(items, "Choose active Project", o, false)
+		return finish("project list", object{"api": api, "organization_id": organization, "items": items, "saved_project": binding["project_id"]})
+	}
+	selected := projectTarget{id: str(binding["project_id"])}
+	if o.Project != "" {
+		selected, e = client.resolveProject(r.ctx, o, organization)
+		if e != nil {
+			return result, e
+		}
+	} else if o.Command == "link" {
+		if organization == "" {
+			return bad("organization_required", "Specify org/project or run: "+o.suggest("org switch", ""))
+		}
+		items, e := client.projects(r.ctx, o, organization)
+		if e != nil {
+			return result, e
+		}
+		chosen, e := r.pickProject(items, obj(identity["authentication"])["project_create"] == true, organization, o)
 		if e != nil {
 			return result, e
 		}
 		if chosen == nil {
-			return bad("project_required", "Create a Project in Console")
+			chosen, e = r.createProject(client, identity, organization, o)
+			if e != nil {
+				return result, e
+			}
+			fmt.Fprintf(r.errOut, "Created Project %s. If linking does not complete, run: %s\n", chosen["id"], o.suggest("link id:"+str(chosen["id"]), ""))
 		}
-		projectID = str(chosen["id"])
+		selected = projectTarget{id: str(chosen["id"]), organization: organization}
 	}
+	projectID := selected.id
 	if projectID == "" {
 		if o.Command == "status" {
-			return finish("status", object{"api": api, "identity": identity, "organization_id": nullable(organization), "saved_project": binding["project_id"], "project": nil})
+			return finish("status", object{"api": api, "identity": identity, "credential_source": source, "dir": o.Root, "organization_id": nullable(organization), "saved_project": binding["project_id"], "project": nil})
 		}
-		return bad("project_required", "Use --project, AIMOUNT_PROJECT or link")
+		return bad("project_required", "No Project selected. Specify --project or run: "+o.suggest("link", ""))
 	}
 	if !idValid(projectID, "prj") {
 		return result, &APIError{Status: 200, Code: "invalid_response"}
 	}
 	project, e := client.request(r.ctx, "GET", "/v0/projects/"+projectID, "", "")
 	if e != nil {
+		if failure, ok := e.(*APIError); ok && (failure.Status == 403 || failure.Status == 404) {
+			next := "org list"
+			if selected.organization != "" {
+				next = "project list --org id:" + selected.organization
+			}
+			return result, fmt.Errorf("Project %s: %w Check access with: %s", projectID, failure, o.suggest(next, ""))
+		}
 		return result, e
 	}
 	if project["status"] != "active" {
 		return bad("project_unavailable", "Target Project is inactive")
 	}
+	result.Project = project
 	projectSource := "local binding"
 	if o.Project != "" {
 		projectSource = "--project/AIMOUNT_PROJECT"
+	} else if o.Command == "link" {
+		projectSource = "interactive"
 	}
 	target := object{"api": api, "project": project, "prune": o.Prune, "project_source": projectSource, "credential_source": source}
 	path := "/v0/projects/" + projectID + "/stack"
 	if o.Command == "status" {
 		v := maps.Clone(target)
 		v["identity"] = identity
+		v["dir"] = o.Root
 		v["organization_id"] = nullable(organization)
 		v["saved_project"] = binding["project_id"]
 		return finish("status", v)
 	}
-	if o.Command == "resolve" || o.Command == "runtime-keys" || o.Command == "webhook-secrets" {
-		slug := o.Application
-		if o.Command == "resolve" {
+	if o.Command == "model" {
+		if obj(identity["authentication"])["model_credentials"] != true {
+			return bad("model_credentials_required", "Use a token granted Model credential management or unset AIMOUNT_ACCESS_TOKEN and run: "+o.suggest("auth login", ""))
+		}
+		v, err := r.model(client, o, projectID)
+		if err != nil {
+			return result, err
+		}
+		return finish("model "+o.Args[0], v)
+	}
+	if o.Command == "app" || o.Command == apiKeys || o.Command == webhookSecrets || o.Command == connect {
+		slug := o.App
+		if o.Command == "app" {
 			slug = o.Args[1]
-		} else if !hasApplicationCredentials(identity) {
-			return bad("application_credentials_required", "The selected PAT lacks Application credential consent; use auth login --application-credentials or an opted-in AIMOUNT_TOKEN")
+		} else if !hasAppCredentials(identity) {
+			if explicitToken {
+				return bad("app_credentials_required", "AIMOUNT_ACCESS_TOKEN cannot manage App credentials; unset it and run in a terminal: "+o.suggest("auth login", ""))
+			}
+			return bad("app_credentials_required", "To approve App credential management, run in a terminal: "+o.suggest("auth login", ""))
 		}
 		bindings, e := client.discoveryBindings(r.ctx, path+"/bindings")
 		if e != nil {
 			return result, e
 		}
-		var application string
+		var app string
 		for _, binding := range bindings {
-			if binding["kind"] == "application" && binding["slug"] == slug {
-				application = str(binding["id"])
+			if binding["kind"] == "app" && (binding["slug"] == slug || "id:"+str(binding["id"]) == slug) {
+				app = str(binding["id"])
 				break
 			}
 		}
-		if application == "" {
-			return bad("application_not_found", "No Application has that slug or alias in the target Project")
+		if app == "" {
+			return bad("app_not_found", "App "+slug+" not found in this Project. Check the App selector and target: "+o.suggest("status", projectID))
 		}
-		if o.Command == "resolve" {
-			return finish("resolve application", object{"application_id": application})
+		if o.Command == "app" {
+			return finish("app info", object{"app_id": app, "selector": slug, "project": project, "api": api})
 		}
-		if o.ExpectedApplicationID != "" && o.ExpectedApplicationID != application {
-			return result, commandError("application_changed", "The Application slug no longer resolves to the expected ID", 2)
-		}
-		v, e := manageApplicationCredentials(r.ctx, client, o, projectID, application)
+		v, e := r.manageAppCredentials(client, o, projectID, app)
 		if e != nil {
 			return result, e
+		}
+		if o.Command == connect {
+			return finish(connect, v)
 		}
 		return finish(o.Command+" "+o.Args[0], v)
 	}
@@ -563,31 +641,20 @@ func (r *runner) run(o Options) (Result, error) {
 					return result, e
 				}
 			}
-			if e = atomicJSON(bindingPath, object{"project_id": projectID}); e != nil {
+			if bindingRoot == nil {
+				if e = os.MkdirAll(o.Root, 0700); e != nil {
+					return bad("binding_unavailable", "Cannot create Stack directory")
+				}
+				bindingRoot, e = openStackDirectory(o.Root)
+				if e != nil || bindingRoot == nil {
+					return bad("binding_unavailable", "Cannot open Stack directory")
+				}
+				defer bindingRoot.Close()
+			}
+			if _, e = updateBinding(bindingRoot, str(binding["project_id"]), projectID); e != nil {
 				return result, e
 			}
-			ignore := filepath.Join(o.Root, ".gitignore")
-			b, e := os.ReadFile(ignore)
-			if e == nil || os.IsNotExist(e) {
-				contents := string(b)
-				if !slices.Contains(strings.Split(strings.ReplaceAll(contents, "\r\n", "\n"), "\n"), ".aimount/") {
-					prefix := ""
-					if contents != "" && !strings.HasSuffix(contents, "\n") {
-						prefix = "\n"
-					}
-					f, err := os.OpenFile(ignore, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0644)
-					if err == nil {
-						_, e = f.WriteString(prefix + ".aimount/\n")
-						ce := f.Close()
-						if e == nil {
-							e = ce
-						}
-					} else {
-						e = err
-					}
-				}
-			}
-			if e != nil && !os.IsNotExist(e) {
+			if ignoreBinding(bindingRoot) != nil {
 				result.Warnings = append(result.Warnings, ".gitignore could not be updated; binding was saved")
 			}
 		}
@@ -596,11 +663,9 @@ func (r *runner) run(o Options) (Result, error) {
 	if o.Command == "pull" {
 		var baseline object
 		files, e := replaceRoot(r.ctx, o.Root, func(local pullSnapshot) (map[string]string, error) {
-			if len(local.files) > 0 && !o.Force {
-				return nil, commandError("force_required", "Existing managed files require --force", 1)
-			}
+
 			if local.legacyPath != "" {
-				return nil, &FileError{Diagnostic{"schema", local.legacyPath, "Legacy Stack YAML; manually rename root name to slug and spec.display_name to spec.name where present, keep from_env unchanged, then retry pull"}}
+				return nil, &FileError{Diagnostic{"legacy_fields", "schema", local.legacyPath, "Legacy Stack YAML; manually rename root name to slug and spec.display_name to spec.name where present, keep var unchanged, then retry pull"}}
 			}
 			if len(local.locators) > 0 {
 				var err error
@@ -620,7 +685,14 @@ func (r *runner) run(o Options) (Result, error) {
 					return nil, e
 				}
 			}
-			return render(g, locs)
+			files, err := render(g, locs)
+			if err != nil {
+				return nil, err
+			}
+			if err := r.reviewPull(o, api, project, local.files, files); err != nil {
+				return nil, err
+			}
+			return files, nil
 		}, func(stage string) error {
 			staged, e := load(stage, nil, true)
 			if e != nil {
@@ -652,8 +724,11 @@ func (r *runner) run(o Options) (Result, error) {
 	if e != nil {
 		return result, e
 	}
-	input := object{"graph": loaded, "prune": o.Prune}
-	plan, e := client.request(r.ctx, "POST", path+"/plan", wire(input), "")
+	plan, e := r.planStack(o, client, path, loaded, project)
+	if e != nil {
+		return result, e
+	}
+	needed, e := requiredInputs(loaded, plan, r.env)
 	if e != nil {
 		return result, e
 	}
@@ -662,6 +737,17 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	if o.Command != "apply" {
 		return bad("command_invalid", "Unsupported command")
+	}
+	if !o.Prune {
+		var deletions []string
+		for _, change := range objects(plan["changes"]) {
+			if change["operation"] == "DELETE" {
+				deletions = append(deletions, str(change["kind"])+"/"+str(change["slug"]))
+			}
+		}
+		if len(deletions) > 0 {
+			return result, commandError("stack_prune_required", "Would delete "+strings.Join(deletions, ", ")+". Review with "+o.suggest("plan", projectID)+". Only if intended, run: "+o.suggest("apply --prune", projectID), 1)
+		}
 	}
 	if o.RequireEmpty {
 		readSet := obj(plan["read_set"])
@@ -674,12 +760,24 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	if o.Output == "text" {
-		fmt.Fprintf(r.errOut, "API: %s\nProject: %s (%s)\nWhole Project; prune=%t. Partial nonempty roots can remove remote resources.\n%s", textValue(api), textValue(str(project["id"])), textValue(str(project["name"])), o.Prune, semantic(plan))
+		if preview := semantic(plan, o.Verbose); preview != "" {
+			fmt.Fprintf(r.errOut, "API: %s\nProject: %s\n", textValue(api), projectLabel(project, true))
+			if o.Prune {
+				fmt.Fprintln(r.errOut, "Whole Project: --prune allows irreversible deletion of omitted resources, even from a partial directory.")
+			}
+			fmt.Fprint(r.errOut, preview)
+		}
+	}
+	if e = checkRequired(needed, r.env, o.NonInteractive); e != nil {
+		return result, e
 	}
 	if len(list(plan["changes"])) > 0 {
-		if e = r.confirm("Apply this complete Project plan?", o, o.Approve); e != nil {
+		if e = r.confirm("Apply this complete Project plan?", o, o.Yes); e != nil {
 			return result, e
 		}
+	}
+	if e = r.fillSecrets(needed, o, client.token); e != nil {
+		return result, e
 	}
 	serverTime, e := client.serverTime()
 	if e != nil {
@@ -687,6 +785,9 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	key := "s1." + strconv.FormatInt(serverTime, 10) + "." + uuid()
 	body := wire(object{"graph": loaded, "prune": o.Prune, "read_set": plan["read_set"]})
+	if len(body) > 16<<20 {
+		return bad("payload_too_large", "Stack with supplied credentials exceeds 16 MiB")
+	}
 	for {
 		ack, e := client.request(r.ctx, "POST", path+"/apply", body, key)
 		if e == nil {
@@ -695,27 +796,56 @@ func (r *runner) run(o Options) (Result, error) {
 			for k, v := range ack {
 				out[k] = v
 			}
+			if ack["changed"] == true {
+				if slug := createdActiveApp(loaded.Apps, objects(plan["changes"])); slug != "" {
+					result.Next = o.suggest("app connect "+slug, projectID)
+				}
+			}
 			return finish("apply", out)
 		}
 		a, ok := e.(*APIError)
 		if !ok || !a.Unknown || o.NonInteractive {
 			return result, e
 		}
-		fmt.Fprintln(r.errOut, "Outcome unknown. Leaving loses memory-only exact retry material; it does not cancel or roll back server effects.")
-		if a.RetryAfter > 0 {
-			d := time.Duration(a.RetryAfter * float64(time.Second))
-			if d < 0 {
-				d = time.Duration(1<<63 - 1)
-			}
-			if e = waitContext(r.ctx, d); e != nil {
-				return result, commandError("cancelled", "Cancelled; apply outcome remains unknown", 3)
-			}
-		}
-		if e = r.confirm("Retry the identical request/key/preconditions?", o, false); e != nil {
-			return result, e
+		if err := r.confirmRetry(o, a); err != nil {
+			return result, err
 		}
 	}
 }
+
+func createdActiveApp(apps, changes []object) string {
+	var slug string
+	for _, app := range apps {
+		if app["archived"] == true {
+			continue
+		}
+		if slug != "" {
+			return ""
+		}
+		slug = str(app["slug"])
+	}
+	for _, change := range changes {
+		if change["kind"] == "app" && change["operation"] == "CREATE" && change["slug"] == slug && change["archived"] != true {
+			return slug
+		}
+	}
+	return ""
+}
+
+func (r *runner) confirmRetry(o Options, a *APIError) error {
+	fmt.Fprintln(r.errOut, "Outcome unknown. Leaving loses memory-only exact retry material; it does not cancel or roll back server effects.")
+	if a.RetryAfter > 0 {
+		d := time.Duration(a.RetryAfter * float64(time.Second))
+		if d < 0 {
+			d = time.Duration(1<<63 - 1)
+		}
+		if e := waitContext(r.ctx, d); e != nil {
+			return commandError("cancelled", "Cancelled; outcome remains unknown", 3)
+		}
+	}
+	return r.confirm("Retry the identical request/key/preconditions?", o, false)
+}
+
 func nullable(s string) any {
 	if s == "" {
 		return nil

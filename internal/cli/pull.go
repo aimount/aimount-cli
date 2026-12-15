@@ -57,7 +57,7 @@ func publicationLock(root string) (*os.File, error) {
 
 func noPendingPull(root string) error {
 	if _, err := os.Lstat(filepath.Join(root, pullJournal)); !os.IsNotExist(err) {
-		return commandError("pull_recovery_required", "Unfinished local pull; run 'aimount pull --recover' for this root before continuing", 1)
+		return commandError("pull_recovery_required", "Unfinished local pull. Before continuing, run: "+Options{ExplicitDir: root}.suggest("pull --recover", ""), 1)
 	}
 	return nil
 }
@@ -73,7 +73,7 @@ func pullPath(path string) bool {
 		}
 	}
 	switch {
-	case len(p) == 2 && (p[0] == "models" || p[0] == "applications"):
+	case len(p) == 2 && (p[0] == "models" || p[0] == "apps"):
 		return strings.HasSuffix(p[1], ".yaml")
 	case len(p) == 3 && p[0] == "tools":
 		return p[2] == "tool.yaml"
@@ -491,7 +491,7 @@ func publishPull(ctx context.Context, path string, s pullState) (err error) {
 	defer func() {
 		if err != nil {
 			if rollback := recoverPull(path); rollback != nil {
-				err = fmt.Errorf("pull interrupted; run 'aimount pull --recover': %w", errors.Join(err, rollback))
+				err = fmt.Errorf("pull interrupted: %w. Run: %s", errors.Join(err, rollback), Options{ExplicitDir: path}.suggest("pull --recover", ""))
 			}
 		}
 	}()

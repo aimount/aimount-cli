@@ -23,12 +23,12 @@ spec:
   name: Smart
   limits: {context_window_tokens: 8192, max_output_tokens: 1024}
   capabilities: {input_modalities: [text], output_modalities: [text]}
-  nodes:
-    - name: primary
-      display_name: Primary
+  connections:
+    - slug: primary
+      name: Primary
       provider: openai
       model: test
-      credentials: {api_key: {from_env: OPENAI_TEST}}
+      credentials: {api_key: {var: OPENAI_TEST}}
 `
 
 func writeFiles(t *testing.T, root string, files map[string]string) {
@@ -78,8 +78,8 @@ func TestCompleteLoadBeforeSecretsAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(wire(g), "synthetic-secret") {
-		t.Fatal("request credential missing")
+	if strings.Contains(wire(g), "synthetic-secret") || len(g.inputs) != 1 || g.inputs[0].locator != "OPENAI_TEST" {
+		t.Fatal("planning must separate inputs from the declarative graph")
 	}
 	inv, err := inspect(root)
 	if err != nil {
@@ -146,6 +146,37 @@ func TestDiscoveryAggregatesAndPreservesOrphans(t *testing.T) {
 	}
 }
 
+func TestPullReservesExistingVariables(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{}
+	for _, slug := range []string{"a", "b", "c"} {
+		files["models/"+slug+".yaml"] = strings.Replace(modelYAML, "slug: smart", "slug: "+slug, 1)
+	}
+	writeFiles(t, root, files)
+	g, err := load(root, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "AIMOUNT_MODEL_1_B_7_PRIMARY_KEY"
+	locs := map[string]string{"model/a/primary/key": base, "model/c/primary/key": base + "_2"}
+	rendered, err := render(g, locs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, rendered)
+	snap, err := inspect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.locators["model/b/primary/key"] != base+"_3" || snap.locators["model/a/primary/key"] != base || snap.locators["model/c/primary/key"] != base+"_2" {
+		t.Fatal("unexpected locator reuse", snap.locators)
+	}
+	again, err := render(g, snap.locators)
+	if err != nil || !maps.Equal(again, rendered) {
+		t.Fatal("unstable pull", err)
+	}
+}
+
 func TestCanonicalPullModel(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"models/smart.yaml": modelYAML})
@@ -170,16 +201,16 @@ spec:
       - text
     output_modalities:
       - text
-  nodes:
-    - name: primary
-      display_name: Primary
+  connections:
+    - slug: primary
+      name: Primary
       enabled: true
       route_weight: 1
       provider: openai
       model: test
       credentials:
         api_key:
-          from_env: AIMOUNT_MODEL_5_SMART_7_PRIMARY_KEY
+          var: AIMOUNT_MODEL_5_SMART_7_PRIMARY_KEY
 `
 	if f["models/smart.yaml"] != want {
 		t.Fatalf("canonical model differs:\n%s", f["models/smart.yaml"])
@@ -195,7 +226,7 @@ func TestAuthoredModelRejectsToolCallingOverride(t *testing.T) {
 	}
 }
 
-func TestAuthoredModelNodeProviderOptions(t *testing.T) {
+func TestAuthoredModelConnectionProviderOptions(t *testing.T) {
 	for _, route := range []struct {
 		name, yaml string
 	}{
@@ -229,16 +260,16 @@ func TestAuthoredModelNodeProviderOptions(t *testing.T) {
 				g, err := load(root, nil, false)
 				if !tc.valid || !chat {
 					if err == nil {
-						t.Fatal("accepted invalid authored Model Node field")
+						t.Fatal("accepted invalid authored Model Connection field")
 					}
 					return
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
-				node := objects(obj(g.Models[0]["spec"])["nodes"])[0]
-				if node[tc.field] != tc.value || len(fields(node, "thinking", "output_token_parameter")) != 1 {
-					t.Fatal("desired Node lost its setting or supplied a default", node)
+				connection := objects(obj(g.Models[0]["spec"])["connections"])[0]
+				if connection[tc.field] != tc.value || len(fields(connection, "thinking", "output_token_parameter")) != 1 {
+					t.Fatal("desired Connection lost its setting or supplied a default", connection)
 				}
 			})
 		}
@@ -434,43 +465,43 @@ func TestExactIntegerAndSchemaCharacterization(t *testing.T) {
 	}
 }
 
-const applicationYAML = `version: 1
-kind: application
+const appYAML = `version: 1
+kind: app
 slug: product
 spec:
   name: Product assistant
-  models: {}
-  agents: {}
+  models: []
+  agents: []
 `
 
 // paperdeskYAML is the canonical pull form of paperdeskAuthored: dictionaries
 // and sets sorted, omitted local Agent models/default_model kept omitted.
 const paperdeskYAML = `version: 1
-kind: application
+kind: app
 slug: paperdesk
 spec:
   name: Paperdesk Assistant
   models:
-    fast:
-      model: economy_model
-    smart:
-      model: reasoning_model
+    - model: economy_model
+      as: fast
+    - model: reasoning_model
+      as: smart
   default_model: fast
   agents:
-    form:
-      agent: form_assistant
+    - agent: form_assistant
+      as: form
       models:
         - fast
       storages:
         - document_templates
-    main:
-      agent: main_assistant
+    - agent: main_assistant
+      as: main
       storages:
         - document_templates
         - product_documentation
       memory: read_write
-    text:
-      agent: form_assistant
+    - agent: form_assistant
+      as: text
       models:
         - fast
         - smart
@@ -522,25 +553,25 @@ spec:
 `
 
 const paperdeskAuthored = `version: 1
-kind: application
+kind: app
 slug: paperdesk
 spec:
   name: Paperdesk Assistant
   models:
-    smart: {model: reasoning_model}
-    fast: {model: economy_model}
+    - {model: reasoning_model, as: smart}
+    - {model: economy_model, as: fast}
   default_model: fast
   agents:
-    main:
+    - as: main
       memory: read_write
       agent: main_assistant
       storages: [product_documentation, document_templates]
-    form:
-      agent: form_assistant
+    - agent: form_assistant
+      as: form
       models: [fast]
       storages: [document_templates]
-    text:
-      agent: form_assistant
+    - agent: form_assistant
+      as: text
       models: [smart, fast]
       default_model: fast
       storages: []
@@ -569,87 +600,118 @@ spec:
       limits: []
 `
 
-func TestApplicationFilesStrictFixedDepthAndCanonical(t *testing.T) {
+func TestAppFilesStrictFixedDepthAndCanonical(t *testing.T) {
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"applications/renamed.yaml": applicationYAML, "applications/example/deeper.yaml": "broken", "applications/ignored.yml": "broken"})
+	writeFiles(t, root, map[string]string{"apps/renamed.yaml": appYAML, "apps/example/deeper.yaml": "broken", "apps/ignored.yml": "broken"})
 	g, err := load(root, nil, false)
-	if err != nil || !strings.Contains(wire(g), `"applications":[{"archived":false,"slug":"product","spec":{"agents":{},"models":{},"name":"Product assistant"}}]`) {
-		t.Fatal("empty Application not discovered", err, wire(g))
+	if err != nil || !strings.Contains(wire(g), `"apps":[{"archived":false,"slug":"product","spec":{"agents":{},"models":{},"name":"Product assistant"}}]`) {
+		t.Fatal("empty App not discovered", err, wire(g))
 	}
 	i, err := inspect(root)
-	if err != nil || wire(slices.Sorted(maps.Keys(i.files))) != `["applications/renamed.yaml"]` {
-		t.Fatal("wrong Application discovery", i.files, err)
+	if err != nil || wire(slices.Sorted(maps.Keys(i.files))) != `["apps/renamed.yaml"]` {
+		t.Fatal("wrong App discovery", i.files, err)
 	}
 	files, err := render(g, nil)
-	if err != nil || files["applications/product.yaml"] != applicationYAML {
-		t.Fatal("noncanonical Application", files, err)
+	if err != nil || files["apps/product.yaml"] != appYAML {
+		t.Fatal("noncanonical App", files, err)
 	}
-	archived := strings.Replace(applicationYAML, "spec:", "archived: true\nspec:", 1)
-	writeFiles(t, root, map[string]string{"applications/renamed.yaml": archived})
+	archived := strings.Replace(appYAML, "spec:", "archived: true\nspec:", 1)
+	writeFiles(t, root, map[string]string{"apps/renamed.yaml": archived})
 	g, err = load(root, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	files, err = render(g, nil)
-	if err != nil || files["applications/product.yaml"] != archived {
+	if err != nil || files["apps/product.yaml"] != archived {
 		t.Fatal("archived lifecycle lost", files, err)
 	}
 	for _, raw := range []string{
-		strings.Replace(applicationYAML, "  agents: {}\n", "", 1),
-		strings.Replace(applicationYAML, "  models: {}\n", "", 1),
-		strings.Replace(applicationYAML, "agents: {}", "agents: null", 1),
-		strings.Replace(applicationYAML, "agents: {}", "agents: {main: {agent: main, id: agt_0123456789ABCDEF}}", 1),
-		strings.Replace(applicationYAML, "agents: {}", "agents: {Main: {agent: main}}", 1),
-		strings.Replace(applicationYAML, "agents: {}", "agents: {main: {agent: {slug: main}}}", 1),
-		strings.Replace(applicationYAML, "agents: {}", "agents: {}\n  description: unsupported", 1),
-		strings.Replace(applicationYAML, "agents: {}", "agents: {}\n  type: assistant", 1),
-		strings.Replace(applicationYAML, "agents: {}", "agents: {}\n  archived: true", 1),
-		strings.Replace(applicationYAML, "spec:", "archived: 1\nspec:", 1),
-		strings.Replace(applicationYAML, "slug: product", "slug: Product", 1),
-		strings.Replace(applicationYAML, "slug: product", "name: product", 1),
-		strings.Replace(applicationYAML, "name: Product assistant", "display_name: Product assistant", 1),
-		strings.Replace(applicationYAML, "name: Product assistant", "name: ' '", 1),
+		strings.Replace(appYAML, "  agents: []\n", "", 1),
+		strings.Replace(appYAML, "  models: []\n", "", 1),
+		strings.Replace(appYAML, "agents: []", "agents: null", 1),
+		strings.Replace(appYAML, "agents: []", "agents: {main: {agent: main, id: agt_0123456789ABCDEF}}", 1),
+		strings.Replace(appYAML, "agents: []", "agents: {Main: {agent: main}}", 1),
+		strings.Replace(appYAML, "agents: []", "agents: {main: {agent: {slug: main}}}", 1),
+		strings.Replace(appYAML, "agents: []", "agents: []\n  description: unsupported", 1),
+		strings.Replace(appYAML, "agents: []", "agents: []\n  type: assistant", 1),
+		strings.Replace(appYAML, "agents: []", "agents: []\n  archived: true", 1),
+		strings.Replace(appYAML, "spec:", "archived: 1\nspec:", 1),
+		strings.Replace(appYAML, "slug: product", "slug: Product", 1),
+		strings.Replace(appYAML, "slug: product", "name: product", 1),
+		strings.Replace(appYAML, "name: Product assistant", "display_name: Product assistant", 1),
+		strings.Replace(appYAML, "name: Product assistant", "name: ' '", 1),
 	} {
-		writeFiles(t, root, map[string]string{"applications/renamed.yaml": raw})
+		writeFiles(t, root, map[string]string{"apps/renamed.yaml": raw})
 		if _, err := load(root, nil, false); err == nil {
-			t.Errorf("invalid Application accepted: %s", raw)
+			t.Errorf("invalid App accepted: %s", raw)
 		}
 	}
-	writeFiles(t, root, map[string]string{"applications/renamed.yaml": applicationYAML, "applications/duplicate.yaml": applicationYAML})
+	writeFiles(t, root, map[string]string{"apps/renamed.yaml": appYAML, "apps/duplicate.yaml": appYAML})
 	if _, err := load(root, nil, false); err == nil {
-		t.Fatal("duplicate Application technical name accepted")
+		t.Fatal("duplicate App technical name accepted")
 	}
 }
 
-func TestApplicationLocalKeysRoundTripCanonically(t *testing.T) {
+func TestAppBindingDefaultsAndRenames(t *testing.T) {
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"applications/paperdesk.yaml": paperdeskAuthored})
+	yaml := strings.Replace(appYAML, "models: []\n  agents: []", "models: [{model: fast}]\n  agents: [{agent: support}]", 1)
+	writeFiles(t, root, map[string]string{"apps/product.yaml": yaml})
 	g, err := load(root, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	main := wire(obj(obj(obj(g.Applications[0]["spec"])["agents"])["main"]))
+	spec := obj(g.Apps[0]["spec"])
+	obj(obj(obj(spec["agents"])["support"])["agent"])["slug"] = "customer_support"
+	files, err := render(g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := files["apps/product.yaml"]
+	if !strings.Contains(out, "- agent: customer_support\n      as: support") || strings.Count(out, "as:") != 1 {
+		t.Fatal(out)
+	}
+	writeFiles(t, root, files)
+	again, err := load(root, nil, false)
+	if err != nil || wire(again) != wire(g) {
+		t.Fatal("local name lost after rename", err)
+	}
+	for _, bad := range []string{"[support]", "[{agent: support}, {agent: backup, as: support}]", "{support: {agent: support}}"} {
+		writeFiles(t, root, map[string]string{"apps/product.yaml": strings.Replace(yaml, "[{agent: support}]", bad, 1)})
+		if _, err := load(root, nil, false); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestAppLocalKeysRoundTripCanonically(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"apps/paperdesk.yaml": paperdeskAuthored})
+	g, err := load(root, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := wire(obj(obj(obj(g.Apps[0]["spec"])["agents"])["main"]))
 	if main != `{"agent":{"slug":"main_assistant"},"memory":"read_write","storages":[{"slug":"document_templates"},{"slug":"product_documentation"}]}` {
 		t.Fatal("inheriting local Agent gained models/default or lost name-only refs", main)
 	}
 	files, err := render(g, nil)
-	if err != nil || files["applications/paperdesk.yaml"] != paperdeskYAML {
-		t.Fatal("noncanonical Application", err, files["applications/paperdesk.yaml"])
+	if err != nil || files["apps/paperdesk.yaml"] != paperdeskYAML {
+		t.Fatal("noncanonical App", err, files["apps/paperdesk.yaml"])
 	}
-	writeFiles(t, root, map[string]string{"applications/paperdesk.yaml": paperdeskYAML})
+	writeFiles(t, root, map[string]string{"apps/paperdesk.yaml": paperdeskYAML})
 	again, err := load(root, nil, false)
 	if err != nil || wire(again) != wire(g) {
-		t.Fatal("canonical Application did not round-trip", err)
+		t.Fatal("canonical App did not round-trip", err)
 	}
 }
 
-func TestApplicationLocalValidationNamesTheField(t *testing.T) {
+func TestAppLocalValidationNamesTheField(t *testing.T) {
 	root := t.TempDir()
 	for _, tc := range []struct{ old, new, want string }{
 		// Effective defaults resolve exactly like the API domain.
 		{"      default_model: fast\n      storages: []\n", "      storages: []\n", ""},
-		{"    smart:\n      model: reasoning_model\n  default_model: fast\n  agents:\n    form:\n      agent: form_assistant\n      models:\n        - fast\n", "    smart:\n      model: reasoning_model\n    turbo:\n      model: turbo_model\n  default_model: turbo\n  agents:\n    form:\n      agent: form_assistant\n      models:\n        - fast\n        - smart\n", "spec.agents.form.default_model: required because spec.default_model is not in this local Agent's models"},
-		{"    smart:\n      model: reasoning_model\n  default_model: fast\n", "    smart:\n      model: reasoning_model\n    turbo:\n      model: turbo_model\n  default_model: turbo\n", ""},
+		{"    - model: reasoning_model\n      as: smart\n  default_model: fast\n  agents:\n    - agent: form_assistant\n      as: form\n      models:\n        - fast\n", "    - model: reasoning_model\n      as: smart\n    - model: turbo_model\n      as: turbo\n  default_model: turbo\n  agents:\n    - agent: form_assistant\n      as: form\n      models:\n        - fast\n        - smart\n", "spec.agents.form.default_model: required because spec.default_model is not in this local Agent's models"},
+		{"    - model: reasoning_model\n      as: smart\n  default_model: fast\n", "    - model: reasoning_model\n      as: smart\n    - model: turbo_model\n      as: turbo\n  default_model: turbo\n", ""},
 		{"      models:\n        - fast\n      storages:\n        - document_templates\n", "      models:\n        - fast\n      default_model: smart\n", "spec.agents.form.default_model: smart is not in the local Agent's models"},
 		{"              - fast\n          default_model: fast\n", "              - fast\n          default_model: smart\n", "spec.plans.plus.agents.main.default_model: smart is not in models.allowed"},
 		{"              - fast\n          default_model: fast\n", "              - fast\n          input: false\n          default_model: smart\n", ""},
@@ -674,17 +736,17 @@ func TestApplicationLocalValidationNamesTheField(t *testing.T) {
 		{"          requests: 10\n          period: 1m\n    plus:", "          requests: 10\n          period: 31d\n    plus:", "spec.plans.free.limits[0].period"},
 		{"          requests: 10\n          period: 1m\n    plus:", "          requests: 10\n          period: 1w\n    plus:", "spec.plans.free.limits[0].period"},
 		{"    pro:\n", "    pro:\n      archived: true\n", "spec.plans.pro: invalid or unknown fields"},
-		{"    fast:\n      model: economy_model\n", "    fast:\n      model: economy_model\n      default: true\n", "spec.models.fast: invalid or unknown fields"},
-		{"  agents:\n    form:", "  agents:\n    Form:", "spec.agents: invalid local key"},
+		{"    - model: economy_model\n      as: fast\n", "    - model: economy_model\n      as: fast\n      default: true\n", "spec.models.fast: invalid or unknown fields"},
+		{"      as: form", "      as: Form", "spec.agents[0].as"},
 		{"      memory: read_write\n", "      memory: write\n", "spec.agents.main.memory: expected none, read or read_write"},
 		{"          memory: read\n", "          memory: true\n", "spec.plans.plus.agents.main.memory: expected none, read or read_write"},
-		{"  models:\n    fast:\n      model: economy_model\n    smart:\n      model: reasoning_model\n  default_model: fast\n", "  models: {}\n", "spec.agents.form.models: unknown local key fast"},
-		{"  models:\n    fast:\n      model: economy_model\n    smart:\n      model: reasoning_model\n  default_model: fast\n  agents:\n    form:\n      agent: form_assistant\n      models:\n        - fast\n", "  models: {}\n  agents:\n    form:\n      agent: form_assistant\n", "spec.agents.form: requires at least one Application Model"},
+		{"  models:\n    - model: economy_model\n      as: fast\n    - model: reasoning_model\n      as: smart\n  default_model: fast\n", "  models: []\n", "spec.agents.form.models: unknown local key fast"},
+		{"  models:\n    - model: economy_model\n      as: fast\n    - model: reasoning_model\n      as: smart\n  default_model: fast\n  agents:\n    - agent: form_assistant\n      as: form\n      models:\n        - fast\n", "  models: []\n  agents:\n    - agent: form_assistant\n      as: form\n", "spec.agents.form: requires at least one App Model"},
 	} {
 		if !strings.Contains(paperdeskYAML, tc.old) {
 			t.Fatalf("fixture lacks %q", tc.old)
 		}
-		writeFiles(t, root, map[string]string{"applications/paperdesk.yaml": strings.Replace(paperdeskYAML, tc.old, tc.new, 1)})
+		writeFiles(t, root, map[string]string{"apps/paperdesk.yaml": strings.Replace(paperdeskYAML, tc.old, tc.new, 1)})
 		_, err := load(root, nil, false)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%q: want %q, got %v", tc.new, tc.want, err)
@@ -692,12 +754,12 @@ func TestApplicationLocalValidationNamesTheField(t *testing.T) {
 	}
 }
 
-func TestPreviousAgentAndApplicationFormatsFailClearly(t *testing.T) {
+func TestPreviousAgentAndAppFormatsFailClearly(t *testing.T) {
 	for _, tc := range []struct {
 		files map[string]string
 		want  string
 	}{
-		{map[string]string{"applications/product.yaml": strings.Replace(applicationYAML, "agents: {}", "agents: [{name: main}]", 1)}, "Application Agent reference arrays are unsupported"},
+		{map[string]string{"apps/product.yaml": strings.Replace(appYAML, "agents: []", "agents: [{name: main}]", 1)}, "spec.agents[0].agent"},
 		{map[string]string{"agents/support/agent.yaml": "version: 1\nkind: agent\nslug: support\nspec:\n  name: Support\n  models: [smart]\n  tools: []\n", "agents/support/instruction.md": "Help\n"}, "spec.models is unsupported"},
 		{map[string]string{"agents/support/agent.yaml": "version: 1\nkind: agent\nslug: support\nspec:\n  name: Support\n  tools: []\n", "agents/support/instruction.md": "Help\n", "agents/support/policies/member.yaml": "version: 1\nkind: policy\nname: member\nspec: {}\n"}, "agents/support/policies: Agent Policies are unsupported"},
 	} {
@@ -709,28 +771,28 @@ func TestPreviousAgentAndApplicationFormatsFailClearly(t *testing.T) {
 	}
 }
 
-func TestApplicationToolEndpointRoundTripsWithoutEnvURL(t *testing.T) {
-	value := applicationYAML + "  tool_endpoint:\n    url: https://provider.example/tools\n"
-	env := applicationYAML + "  tool_endpoint:\n    from_env: TOOLS_URL\n"
+func TestAppToolEndpointRoundTripsWithoutEnvURL(t *testing.T) {
+	value := appYAML + "  tool_endpoint:\n    url: https://provider.example/tools\n"
+	env := appYAML + "  tool_endpoint:\n    var: TOOLS_URL\n"
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"applications/product.yaml": value})
+	writeFiles(t, root, map[string]string{"apps/product.yaml": value})
 	g, err := load(root, nil, false)
-	if err != nil || wire(obj(g.Applications[0]["spec"])["tool_endpoint"]) != `{"url":"https://provider.example/tools","url_source":"value"}` {
+	if err != nil || wire(obj(g.Apps[0]["spec"])["tool_endpoint"]) != `{"url":"https://provider.example/tools","url_source":"value"}` {
 		t.Fatal("value endpoint", err, wire(g))
 	}
 	files, err := render(g, nil)
-	if err != nil || files["applications/product.yaml"] != value {
-		t.Fatal("value endpoint did not round-trip", err, files["applications/product.yaml"])
+	if err != nil || files["apps/product.yaml"] != value {
+		t.Fatal("value endpoint did not round-trip", err, files["apps/product.yaml"])
 	}
 
-	writeFiles(t, root, map[string]string{"applications/product.yaml": env})
+	writeFiles(t, root, map[string]string{"apps/product.yaml": env})
 	g, err = load(root, map[string]string{"TOOLS_URL": "https://private.example/tools"}, false)
-	if err != nil || wire(obj(g.Applications[0]["spec"])["tool_endpoint"]) != `{"url":"https://private.example/tools","url_source":"env"}` {
+	if err != nil || wire(obj(g.Apps[0]["spec"])["tool_endpoint"]) != `{"url":"https://private.example/tools","url_source":"env"}` {
 		t.Fatal("env endpoint not resolved", err, wire(g))
 	}
-	// Without the variable the API keeps the saved URL of the same Application.
+	// Without the variable the API keeps the saved URL of the same App.
 	g, err = load(root, nil, false)
-	if err != nil || wire(obj(g.Applications[0]["spec"])["tool_endpoint"]) != `{"url_source":"env"}` {
+	if err != nil || wire(obj(g.Apps[0]["spec"])["tool_endpoint"]) != `{"url_source":"env"}` {
 		t.Fatal("absent env endpoint", err, wire(g))
 	}
 	inv, err := inspect(root)
@@ -738,27 +800,27 @@ func TestApplicationToolEndpointRoundTripsWithoutEnvURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, err = render(g, inv.locators)
-	if err != nil || files["applications/product.yaml"] != env {
-		t.Fatal("local locator not preserved", err, files["applications/product.yaml"])
+	if err != nil || files["apps/product.yaml"] != env {
+		t.Fatal("local locator not preserved", err, files["apps/product.yaml"])
 	}
 	files, err = render(g, nil)
-	if err != nil || files["applications/product.yaml"] != strings.Replace(env, "TOOLS_URL", "AIMOUNT_APPLICATION_7_PRODUCT_13_TOOL_ENDPOINT_URL", 1) {
-		t.Fatal("derived locator", err, files["applications/product.yaml"])
+	if err != nil || files["apps/product.yaml"] != strings.Replace(env, "TOOLS_URL", "AIMOUNT_APP_7_PRODUCT_13_TOOL_ENDPOINT_URL", 1) {
+		t.Fatal("derived locator", err, files["apps/product.yaml"])
 	}
 	if _, err := load(root, map[string]string{"TOOLS_URL": "http://private.example/tools"}, false); err == nil || strings.Contains(err.Error(), "private.example") {
 		t.Fatal("invalid env endpoint accepted or disclosed", err)
 	}
 
 	for _, endpoint := range []string{
-		"{url: https://provider.example/tools, from_env: TOOLS_URL}",
+		"{url: https://provider.example/tools, var: TOOLS_URL}",
 		"{}",
 		"{url: http://provider.example/tools}",
 		"{url: 'https://provider.example/tools?q=1'}",
-		"{from_env: 1_TOOLS}",
+		"{var: 1_TOOLS}",
 		"{url: https://provider.example/tools, url_source: value}",
 		"{value: https://provider.example/tools}",
 	} {
-		writeFiles(t, root, map[string]string{"applications/product.yaml": applicationYAML + "  tool_endpoint: " + endpoint + "\n"})
+		writeFiles(t, root, map[string]string{"apps/product.yaml": appYAML + "  tool_endpoint: " + endpoint + "\n"})
 		if _, err := load(root, nil, false); err == nil || !strings.Contains(err.Error(), "spec.tool_endpoint") {
 			t.Errorf("invalid tool_endpoint %s: %v", endpoint, err)
 		}

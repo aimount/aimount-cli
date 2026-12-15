@@ -16,7 +16,7 @@ import (
 func TestPullHardInterruptionAndOfflineRecovery(t *testing.T) {
 	if os.Getenv("AIMOUNT_TEST_PULL_CRASH") == "1" {
 		root := os.Getenv("AIMOUNT_TEST_PULL_ROOT")
-		files := map[string]string{"models/same.yaml": "after", "applications/new.yaml": "new"}
+		files := map[string]string{"models/same.yaml": "after", "apps/new.yaml": "new"}
 		root, lock, err := openResourceRoot(root)
 		if err != nil {
 			t.Fatal(err)
@@ -82,7 +82,7 @@ func TestPullJournalRollbackRecoveryAndConflicts(t *testing.T) {
 			root := t.TempDir()
 			writeFiles(t, root, map[string]string{"models/old.yaml": "old", "models/same.yaml": "before", "notes.txt": "untouched"})
 			os.Chmod(filepath.Join(root, "models/same.yaml"), 0640)
-			files := map[string]string{"models/same.yaml": "after", "applications/new.yaml": "new"}
+			files := map[string]string{"models/same.yaml": "after", "apps/new.yaml": "new"}
 			root, lock, err := openResourceRoot(root)
 			if err != nil {
 				t.Fatal(err)
@@ -184,13 +184,13 @@ func TestPublicationLockAndPendingJournal(t *testing.T) {
 
 func TestPullWriteFailureRollsBackAlreadyPublishedFiles(t *testing.T) {
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"applications/existing.yaml": "before", "models/old.yaml": "old"})
+	writeFiles(t, root, map[string]string{"apps/existing.yaml": "before", "models/old.yaml": "old"})
 	root, lock, err := openResourceRoot(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	files := map[string]string{"applications/existing.yaml": "after", "models/new.yaml": "new"}
+	files := map[string]string{"apps/existing.yaml": "after", "models/new.yaml": "new"}
 	before, err := snapshotPull(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +210,7 @@ func TestPullWriteFailureRollsBackAlreadyPublishedFiles(t *testing.T) {
 	if err := publishPull(context.Background(), root, s); err == nil {
 		t.Fatal("write failure reported success")
 	}
-	for name, want := range map[string]string{"applications/existing.yaml": "before", "models/old.yaml": "old"} {
+	for name, want := range map[string]string{"apps/existing.yaml": "before", "models/old.yaml": "old"} {
 		data, _ := os.ReadFile(filepath.Join(root, name))
 		if string(data) != want {
 			t.Fatal("rollback lost original", name)
@@ -271,7 +271,7 @@ func TestPullLargeManifestRoundTripsBeforePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 12000; i++ {
-		s.Entries = append(s.Entries, pullEntry{Path: fmt.Sprintf("applications/%060d.yaml", i), After: pullHash([]byte("new"))})
+		s.Entries = append(s.Entries, pullEntry{Path: fmt.Sprintf("apps/%060d.yaml", i), After: pullHash([]byte("new"))})
 	}
 	data, err := json.Marshal(s)
 	if err != nil {
@@ -296,16 +296,16 @@ func TestRecoveryOfflineAndPendingCommandsRefuseBeforeNetwork(t *testing.T) {
 	writeFiles(t, root, map[string]string{pullJournal + "/manifest.json": "{}"})
 	for _, command := range []string{"plan", "apply"} {
 		r := runner{ctx: context.Background()}
-		_, err := r.run(Options{Command: command, Root: root, API: "https://unreachable.invalid"})
+		_, err := r.run(Options{Command: command, Root: root, NonInteractive: true, API: "https://unreachable.invalid"})
 		if err == nil || !strings.Contains(err.Error(), "--recover") {
 			t.Fatal("pending state used or auth/network entered", err)
 		}
 	}
-	o, err := parseOptions([]string{"pull", "--recover", "--root", root}, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_PROJECT": "invalid"}, false)
+	o, err := parseOptions([]string{"pull", "--recover", "--dir", root}, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_PROJECT": "invalid"}, false)
 	if err != nil || !o.Recover {
 		t.Fatal("offline recovery validates unrelated target", err)
 	}
-	if _, err := parseOptions([]string{"pull", "--recover", "--force"}, nil, false); err == nil {
+	if _, err := parseOptions([]string{"pull", "--recover", "--yes"}, nil, false); err == nil {
 		t.Fatal("recovery mixed with download force")
 	}
 }

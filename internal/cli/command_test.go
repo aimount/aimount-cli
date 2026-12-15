@@ -36,18 +36,18 @@ func TestOfflineCommandHelp(t *testing.T) {
 		{[]string{"auth"}, "login"},
 		{[]string{"auth", "-h"}, "logout"},
 		{[]string{"auth", "login", "--help"}, "aimount auth login"},
-		{[]string{"projects"}, "list"},
+		{[]string{"project"}, "list"},
 		{[]string{"help", "auth"}, "login"},
-		{[]string{"apply", "--help"}, "--auto-approve"},
+		{[]string{"apply", "--help"}, "--yes"},
 		{[]string{"completion", "--help"}, "zsh"},
-		{[]string{"resolve"}, "application"},
-		{[]string{"resolve", "application", "--help"}, "application <slug>"},
+		{[]string{"app"}, "info"},
+		{[]string{"app", "info", "--help"}, "info <slug|id:app_…>"},
 		{[]string{"status", "--help"}, "aimount status"},
 		{[]string{"apply", "--help"}, "--require-empty"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			var out, stderr bytes.Buffer
-			exit := Main(context.Background(), tc.args, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_TOKEN": ""}, os.Stdin, &out, &stderr)
+			exit := Main(context.Background(), tc.args, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_ACCESS_TOKEN": ""}, os.Stdin, &out, &stderr)
 			if exit != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("exit=%d stdout=%s stderr=%s", exit, &out, &stderr)
 			}
@@ -60,12 +60,14 @@ func TestHelpAndParseErrorsUseOneJSONEnvelope(t *testing.T) {
 		args []string
 		ok   bool
 	}{
-		{[]string{"auth", "--help", "--output", "json"}, true},
-		{[]string{"help", "apply", "--output=json"}, true},
-		{[]string{"plan", "--unsupported", "--output", "json"}, false},
-		{[]string{"--https://synthetic-private@example.test", "--output=json"}, false},
-		{[]string{"auth", "synthetic-private", "--output", "json"}, false},
-		{[]string{"resolve", "application", "synthetic-private", "--output", "json"}, false},
+		{[]string{"auth", "--help", "--json"}, true},
+		{[]string{"help", "apply", "--json"}, true},
+		{[]string{"plan", "--unsupported", "--json"}, false},
+		{[]string{"plan", "--unsupported=synthetic-private", "--json=1"}, false},
+		{[]string{"--json=false", "--invalid", "--json=True", "--", "--json=0"}, false},
+		{[]string{"--https://synthetic-private@example.test", "--json"}, false},
+		{[]string{"auth", "synthetic-private", "--json"}, false},
+		{[]string{"app", "info", "synthetic-private", "--json"}, false},
 	} {
 		var out, stderr bytes.Buffer
 		exit := Main(context.Background(), tc.args, nil, os.Stdin, &out, &stderr)
@@ -80,28 +82,29 @@ func TestHelpAndParseErrorsUseOneJSONEnvelope(t *testing.T) {
 }
 
 func TestCobraFlagCompatibility(t *testing.T) {
-	o, err := parseOptions([]string{"--root", ".", "--api-url=https://API.example:443", "auth", "--output", "json", "status"}, nil, true)
-	if err != nil || o.Command != "auth" || len(o.Args) != 1 || o.Args[0] != "status" || o.API != "https://api.example" || !o.NonInteractive {
+	o, err := parseOptions([]string{"--dir", ".", "--api-url=https://API.example:443", "--json", "status"}, nil, true)
+	if err != nil || o.Command != "status" || o.API != "https://api.example" || !o.NonInteractive {
 		t.Fatal(o, err)
 	}
 	for _, args := range [][]string{
-		{"plan", "--root", "a", "--root", "b"},
-		{"--api-url", "https://example.test", "auth", "status", "--api-url=https://example.test"},
-		{"plan", "--root="},
+		{"plan", "--dir", "a", "--dir", "b"},
+		{"--api-url", "https://example.test", "status", "--api-url=https://example.test"},
+		{"plan", "--dir="},
 		{"plan", "--api-url", ""},
-		{"auth", "status", "--prune"},
-		{"auth", "status", "--prune=false"},
+		{"auth", "login", "--application-credentials"},
+		{"status", "--prune"},
+		{"status", "--prune=false"},
 		{"--force=false", "plan"},
-		{"plan", "--auto-approve"},
+		{"plan", "--prune"},
 		{"apply", "--force"},
-		{"auth", "status", "extra"},
-		{"plan", "--root", "--project"},
+		{"status", "extra"},
+		{"plan", "--dir", "--project"},
 		{"plan", "--require-empty"},
 		{"apply", "--require-empty", "--prune"},
 		{"apply", "--stack"},
 		{"status", "--stack"},
-		{"resolve", "application"},
-		{"resolve", "application", "first", "second"},
+		{"app", "info"},
+		{"app", "info", "first", "second"},
 	} {
 		if _, err := parseOptions(args, nil, false); err == nil {
 			t.Errorf("accepted %v", args)
@@ -110,33 +113,45 @@ func TestCobraFlagCompatibility(t *testing.T) {
 }
 
 func TestCredentialNameArguments(t *testing.T) {
-	for _, group := range []string{"runtime-keys", "webhook-secrets"} {
+	for _, group := range []string{"api-key", "webhook-secret"} {
 		for _, args := range [][]string{
-			{"create", "--secret-file", "value"},
-			{"create", "--secret-file", "value", "--name", "unsafe/name"},
-			{"create", "--secret-file", "value", "--name", "one", "--name", "two"},
-			{"list", "--name", "one"},
-			{"revoke"},
-			{"revoke", "--name="},
-			{"revoke", "--name", "unsafe/name"},
-			{"revoke", "0000000000000001", "--name", "one"},
-			{"revoke", "0000000000000001", "--name="},
+			{"create", "shop", "-o", "value"},
+			{"create", "shop", "-o", "value", "--name", " invalid"},
+			{"create", "shop", "-o", "value", "--name", "one", "--name", "two"},
+			{"create", "shop", "--name", "one"},
+			{"list", "shop", "--name", "one"},
+			{"list"},
+			{"rotate", "shop"},
+			{"revoke", "shop"},
+			{"revoke", "shop", "--name", "backend"},
+			{"revoke", "shop", "0000000000000001", "--name", "one"},
+			{"revoke", "shop", "--id", "0000000000000001"},
 		} {
-			if _, err := parseOptions(append(append([]string{group}, args...), "--application", "paperdesk"), nil, false); err == nil {
+			if _, err := parseOptions(append([]string{"app", group}, args...), nil, false); err == nil {
 				t.Errorf("%s accepted %v", group, args)
 			}
+		}
+		for _, args := range [][]string{{"create", "shop"}, {"revoke", "shop"}, {"list", "id:app_0000000000000001"}, {"create", "shop", "-o", "new", "--name", "Мой backend"}} {
+			if _, err := parseOptions(append([]string{"app", group}, args...), nil, true); err != nil {
+				t.Errorf("refused %s %v: %v", group, args, err)
+			}
+		}
+	}
+	for _, args := range [][]string{{"app", "connect", "shop"}, {"app", "api-key", "create", "shop", "--name", "Backend"}} {
+		if _, err := parseOptions(args, map[string]string{"CI": "true"}, true); err == nil {
+			t.Error("CI permitted missing --out")
 		}
 	}
 }
 
 func TestScopedFlagsKeepInterspersedPlacement(t *testing.T) {
 	for _, args := range [][]string{
-		{"--prune", "plan"},
-		{"--auto-approve", "apply", "--prune"},
-		{"--force", "pull"},
+		{"apply", "--prune"},
+		{"--yes", "apply", "--prune"},
+		{"--yes", "pull"},
 		{"--yes", "link"},
 	} {
-		if o, err := parseOptions(args, nil, false); err != nil || !(o.Prune || o.Approve || o.Force || o.Yes) {
+		if o, err := parseOptions(args, nil, false); err != nil || !(o.Prune || o.Yes) {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
@@ -152,10 +167,24 @@ func TestSafeCommandSuggestions(t *testing.T) {
 
 func TestUnknownRootCommandKeepsValidationCode(t *testing.T) {
 	var out, stderr bytes.Buffer
-	code := Main(context.Background(), []string{"unknown", "--output", "json"}, nil, os.Stdin, &out, &stderr)
+	code := Main(context.Background(), []string{"unknown", "--json"}, nil, os.Stdin, &out, &stderr)
 	var envelope object
 	if json.Unmarshal(out.Bytes(), &envelope) != nil || code != 1 || obj(envelope["error"])["code"] != "validation_failed" || stderr.Len() != 0 {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &out, &stderr)
+	}
+}
+
+func TestNextCommandRetainsExplicitStackDirectory(t *testing.T) {
+	o, err := parseOptions([]string{"link", "store", "-d", "/tmp/operator's stack", "--api-url", "https://api.example.test"}, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	printText(&out, Result{Command: "link", Value: object{"project": object{"id": "prj_0123456789ABCDEF"}}}, o)
+	for _, next := range []string{"apply", "pull"} {
+		if !strings.Contains(out.String(), "aimount "+next+` --project id:prj_0123456789ABCDEF --api-url 'https://api.example.test' --dir '/tmp/operator'\''s stack'`) {
+			t.Errorf("lost target in %s hint: %s", next, &out)
+		}
 	}
 }
 
@@ -169,14 +198,14 @@ func TestAllHumanSummaries(t *testing.T) {
 		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test"}}, "Server PATs were not revoked"},
 		{Result{Command: "link", Value: target}, "Project linked"},
 		{Result{Command: "status", Value: object{"api": "https://api.example.test"}}, "No Project selected"},
-		{Result{Command: "projects list", Value: object{"items": []any{}}}, "No active Projects"},
+		{Result{Command: "project list", Value: object{"items": []any{}}}, "No active Projects"},
 		{Result{Command: "pull", Value: object{"files": []string{"tools/pets/tool.yaml"}}}, "Pulled 1 managed files"},
-		{Result{Command: "apply", Value: object{"target": target, "changed": true, "resources": []any{object{"operation": "CREATE", "kind": "tool", "id": "tol_0123456789ABCDEF"}}}}, "CREATE tool tol_0123456789ABCDEF"},
-		{Result{Command: "apply", Value: object{"target": target, "changed": false}}, "No changes applied"},
+		{Result{Command: "apply", Value: object{"target": target, "changed": true, "resources": []any{object{"operation": "CREATE", "kind": "tool", "id": "tol_0123456789ABCDEF"}}}}, "Stack applied."},
+		{Result{Command: "apply", Value: object{"target": target, "changed": false}}, "Everything is up to date."},
 		{Result{Command: "plan", Value: object{"target": target, "plan": object{"changes": []any{}}}}, "Pet Care"},
 	} {
 		var out bytes.Buffer
-		printText(&out, tc.result)
+		printText(&out, tc.result, Options{})
 		if !strings.Contains(out.String(), tc.want) || strings.HasPrefix(out.String(), "{") {
 			t.Errorf("%s: %s", tc.result.Command, &out)
 		}
@@ -187,10 +216,17 @@ func TestAllHumanSummaries(t *testing.T) {
 }
 
 func TestTextErrorsAreReadableAndSafe(t *testing.T) {
-	var out, stderr bytes.Buffer
-	exit := Main(context.Background(), []string{"auth", "status", "--unsupported"}, nil, os.Stdin, &out, &stderr)
-	if exit != 1 || out.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") || strings.HasPrefix(stderr.String(), `"`) {
-		t.Fatalf("exit=%d stdout=%s stderr=%s", exit, &out, &stderr)
+	for _, args := range [][]string{
+		{"status", "--unsupported"},
+		{"plan", "--", "--json"},
+		{"--json", "--json=false", "--invalid"},
+		{"--json", "--invalid=synthetic-private", "--json=0"},
+	} {
+		var out, stderr bytes.Buffer
+		exit := Main(t.Context(), args, nil, os.Stdin, &out, &stderr)
+		if exit != 1 || out.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") || strings.Contains(stderr.String(), "synthetic-private") {
+			t.Errorf("args=%q exit=%d stdout=%s stderr=%s", args, exit, &out, &stderr)
+		}
 	}
 }
 
@@ -210,13 +246,45 @@ func TestCompletionProtocolKeepsDirectiveLast(t *testing.T) {
 	}
 }
 
-func TestResolveApplicationOutput(t *testing.T) {
+func TestCompletionShorthands(t *testing.T) {
+	// Cobra also sends completion errors directly to stderr and its debug file.
+	debug := filepath.Join(t.TempDir(), "completion-debug")
+	t.Setenv("BASH_COMP_DEBUG_FILE", debug)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"plan", "-d", ""}, ":0\n"},
+		{[]string{"plan", "-dstack", ""}, ":0\n"},
+		{[]string{"app", "connect", "store", "-o", ""}, ":0\n"},
+		{[]string{"app", "connect", "store", "-o.env", ""}, ":0\n"},
+		{[]string{"apply", "-y", ""}, ":0\n"},
+		{[]string{"apply", "-ydstack", ""}, ":0\n"},
+		{[]string{"plan", "-o", ""}, ":1\n"},
+		{[]string{"plan", "-osynthetic-private", ""}, ":1\n"},
+		{[]string{"plan", "-dstack", "-dsynthetic-private", ""}, ":1\n"},
+		{[]string{"plan", "-synthetic-private", ""}, ":1\n"},
+	} {
+		var out, stderr bytes.Buffer
+		exit := Main(t.Context(), append([]string{"__complete"}, tc.args...), nil, os.Stdin, &out, &stderr)
+		if exit != 0 || stderr.Len() != 0 || out.String() != tc.want {
+			t.Errorf("args=%q exit=%d stdout=%q stderr=%q", tc.args, exit, &out, &stderr)
+		}
+	}
+	if data, err := os.ReadFile(debug); err == nil && len(data) != 0 {
+		t.Error("unexpected Cobra completion diagnostics")
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveAppOutput(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	const projectID = "prj_0123456789ABCDEF"
 	const appID = "app_0123456789ABCDEF"
 	const otherID = "app_0000000000000001"
-	const goodBindings = `{"version":1,"bindings":[{"kind":"model","slug":"product","id":"mdl_0123456789ABCDEF"},{"kind":"application","slug":"other","id":"` + otherID + `"},{"kind":"application","slug":"product","id":"` + appID + `"},{"kind":"application","slug":"old_product","id":"` + appID + `","future":true}]}`
+	const goodBindings = `{"version":1,"bindings":[{"kind":"model","slug":"product","id":"mdl_0123456789ABCDEF"},{"kind":"app","slug":"other","id":"` + otherID + `"},{"kind":"app","slug":"product","id":"` + appID + `"},{"kind":"app","slug":"old_product","id":"` + appID + `","future":true}]}`
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{".aimount/project.json": `{"project_id":"` + projectID + `"}`})
 	for _, tc := range []struct {
@@ -226,12 +294,12 @@ func TestResolveApplicationOutput(t *testing.T) {
 	}{
 		{name: "primary text via linked project", slug: "product", body: goodBindings, wantID: appID, text: true, linked: true},
 		{name: "alias JSON via explicit project", slug: "old_product", body: goodBindings, wantID: appID},
-		{name: "second Application resolves independently", slug: "other", body: goodBindings, wantID: otherID},
-		{name: "no prefix match", slug: "prod", body: goodBindings, wantError: "application_not_found"},
-		{name: "empty bindings", slug: "product", body: `{"version":1,"bindings":[]}`, wantError: "application_not_found"},
-		{name: "duplicate binding even with same ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"application","slug":"product","id":"` + appID + `"},{"kind":"application","slug":"product","id":"` + appID + `"}]}`, wantError: "invalid_response"},
-		{name: "opaque Application ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"application","slug":"product","id":"opaque"}]}`, wantError: "invalid_response"},
-		{name: "wrong Application ID prefix", slug: "product", body: strings.ReplaceAll(goodBindings, appID, "prj_0123456789ABCDEF"), wantError: "invalid_response"},
+		{name: "second App resolves independently", slug: "other", body: goodBindings, wantID: otherID},
+		{name: "no prefix match", slug: "prod", body: goodBindings, wantError: "app_not_found"},
+		{name: "empty bindings", slug: "product", body: `{"version":1,"bindings":[]}`, wantError: "app_not_found"},
+		{name: "duplicate binding even with same ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"` + appID + `"},{"kind":"app","slug":"product","id":"` + appID + `"}]}`, wantError: "invalid_response"},
+		{name: "opaque App ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"opaque"}]}`, wantError: "invalid_response"},
+		{name: "wrong App ID prefix", slug: "product", body: strings.ReplaceAll(goodBindings, appID, "prj_0123456789ABCDEF"), wantError: "invalid_response"},
 		{name: "malformed bindings", slug: "product", body: `{"version":1,"bindings":null}`, wantError: "invalid_response"},
 		{name: "API not found", slug: "product", body: `{"error":{"code":"not_found"}}`, status: 404, wantError: "not_found"},
 		{name: "API permission failure", slug: "product", body: `{"error":{"code":"permission_denied"}}`, status: 403, wantError: "permission_denied"},
@@ -258,34 +326,230 @@ func TestResolveApplicationOutput(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			args := []string{"resolve", "application", "--root", root, tc.slug, "--api-url", server.URL}
+			args := []string{"app", "info", "--dir", root, tc.slug, "--api-url", server.URL}
 			if !tc.linked {
-				args = append(args, "--project", projectID)
+				args = append(args, "--project", "id:"+projectID)
 			}
 			if !tc.text {
-				args = append(args, "--output", "json")
+				args = append(args, "--json")
 			}
 			var out, stderr bytes.Buffer
-			exit := Main(context.Background(), args, map[string]string{"AIMOUNT_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
+			exit := Main(context.Background(), args, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
 			if stderr.Len() != 0 {
 				t.Fatalf("unexpected stderr %q", &stderr)
 			}
 			if tc.text {
-				if exit != 0 || out.String() != tc.wantID+"\n" {
+				if exit != 0 || !strings.Contains(out.String(), tc.wantID) {
 					t.Fatalf("exit=%d stdout=%q", exit, &out)
 				}
 				return
 			}
 			var envelope object
-			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || envelope["version"] != float64(1) || envelope["command"] != "resolve application" {
+			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || envelope["version"] != float64(1) || envelope["command"] != "app info" {
 				t.Fatalf("unexpected envelope %q: %v", &out, err)
 			}
 			if tc.wantError == "" {
-				if exit != 0 || envelope["ok"] != true || obj(envelope["result"])["application_id"] != tc.wantID {
+				if exit != 0 || envelope["ok"] != true || obj(envelope["result"])["app_id"] != tc.wantID {
 					t.Fatalf("exit=%d stdout=%q", exit, &out)
 				}
 			} else if exit != 1 || envelope["ok"] != false || obj(envelope["error"])["code"] != tc.wantError {
 				t.Fatalf("exit=%d stdout=%q want error %s", exit, &out, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestLinkProjectChoices(t *testing.T) {
+	const org = "org_0123456789ABCDEF"
+	const id = "prj_0123456789ABCDEF"
+	const project = `{"id":"` + id + `","slug":"store","name":"My Store\n\u001b","status":"active"}`
+	for _, tc := range []struct {
+		name, grant, items, input, wantError string
+		create                               bool
+	}{
+		{"token without grant", "", project, "1\n", "", false},
+		{"numeric choice with grant", `,"project_create":true`, project, "1\n", "", true},
+		{"no default", `,"project_create":true`, project, "\n", "cancelled", true},
+		{"empty without grant", "", "", "1\n", "project_create_required", false},
+		{"first declined", `,"project_create":true`, "", "n\n", "cancelled", true},
+		{"first EOF", `,"project_create":true`, "", "", "cancelled", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case "GET /v0/auth/identity":
+					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+tc.grant+`}}`)
+				case "GET /v0/organizations/" + org + "/projects":
+					io.WriteString(w, `{"items":[`+tc.items+`],"next_cursor":null}`)
+				case "GET /v0/projects/" + id:
+					io.WriteString(w, project)
+				default:
+					t.Error("unexpected request", req.Method, req.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			dir, err := globalDirectory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := atomicJSON(filepath.Join(dir, "config.json"), object{"contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": org}}}); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			r := runner{ctx: t.Context(), in: strings.NewReader(tc.input), errOut: &stderr, env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}}
+			result, err := r.run(Options{Command: "link", Root: t.TempDir(), API: server.URL})
+			if tc.wantError != "" {
+				if ce, ok := err.(*CommandError); !ok || ce.Code != tc.wantError {
+					t.Fatal("expected", tc.wantError, err)
+				}
+			} else if err != nil || obj(obj(result.Value)["project"])["id"] != id {
+				t.Fatal("wrong selection", err, result)
+			}
+			prompt := stderr.String()
+			if tc.items == "" {
+				if strings.Contains(prompt, "Create your first Project? [Y/n]") != tc.create || strings.Contains(prompt, "Project name") || strings.Contains(prompt, "Create Project") {
+					t.Fatalf("unexpected first Project prompt: %q", prompt)
+				}
+				return
+			}
+			if !strings.Contains(prompt, `1. My Store\u000a\u001b (store)`) || strings.Contains(prompt, id) || strings.Contains(prompt, "\x1b") || strings.Contains(prompt, "Create Project") != tc.create || strings.Contains(prompt, `"new"`) {
+				t.Fatalf("unexpected choices: %q", prompt)
+			}
+		})
+	}
+}
+
+func TestProjectCreationBoundaries(t *testing.T) {
+	const org = "org_0123456789ABCDEF"
+	const id = "prj_0123456789ABCDEF"
+	const created = `{"id":"` + id + `","organization_id":"` + org + `","slug":"store","name":"Store","status":"active","unknown":"private-field"}`
+	for _, scenario := range []string{"create", "missing slug", "no grant", "unknown", "retry denied", "wrong org", "unknown selector", "link write failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			root := t.TempDir()
+			binding := filepath.Join(root, ".aimount", "project.json")
+			const old = `{"project_id":"prj_0000000000000001"}`
+			if scenario != "link write failure" {
+				if err := os.MkdirAll(filepath.Dir(binding), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(binding, []byte(old), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writes := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v0/auth/identity":
+					grant := `,"project_create":true`
+					if scenario == "no grant" {
+						grant = `,"app_credentials":true,"model_credentials":true`
+					}
+					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+grant+`}}`)
+				case "GET /v0/organizations":
+					io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme"}],"next_cursor":null}`)
+				case "GET /v0/organizations/" + org + "/projects":
+					io.WriteString(w, `{"items":[],"next_cursor":null}`)
+				case "POST /v0/organizations/" + org + "/projects":
+					writes++
+					if scenario == "retry denied" && writes == 2 {
+						w.WriteHeader(403)
+						io.WriteString(w, `{"error":{"code":"permission_denied"}}`)
+						return
+					}
+					if scenario == "unknown" || scenario == "retry denied" {
+						w.WriteHeader(503)
+						io.WriteString(w, `{"error":{"code":"service_unavailable"}}`)
+						return
+					}
+					if scenario == "link write failure" {
+						if err := os.WriteFile(filepath.Dir(binding), []byte("occupied"), 0600); err != nil {
+							t.Error(err)
+						}
+					}
+					w.WriteHeader(201)
+					if scenario == "wrong org" {
+						io.WriteString(w, strings.Replace(created, org, "org_0000000000000002", 1))
+						return
+					}
+					io.WriteString(w, created)
+				case "GET /v0/projects/" + id:
+					io.WriteString(w, created)
+				default:
+					t.Error("unexpected request", r.Method, r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			dir, err := globalDirectory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(dir, "config.json")
+			selected := "org_0000000000000002"
+			if scenario == "link write failure" {
+				selected = org
+			}
+			if err := atomicJSON(config, object{"contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selected}}}); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(config)
+			env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic", "AIMOUNT_API_URL": server.URL}
+			var out, stderr bytes.Buffer
+			if scenario == "retry denied" {
+				r := runner{ctx: t.Context(), in: strings.NewReader("y\n"), errOut: &stderr, env: env}
+				_, err := r.run(Options{Command: "project", Args: []string{"create"}, Root: root, API: server.URL, Organization: "acme", ProjectName: "Store", ProjectSlug: "store"})
+				server.Close()
+				ce, ok := err.(*CommandError)
+				if !ok || ce.Code != "project_create_unknown" || writes != 2 || ce.Details["unknown"] != true {
+					t.Fatal("retry denial lost original uncertainty", err, writes)
+				}
+				return
+			}
+			if scenario == "link write failure" {
+				r := runner{ctx: t.Context(), in: strings.NewReader("1\nStore\nstore\n"), errOut: &stderr, env: env}
+				_, err := r.run(Options{Command: "link", Root: root, API: server.URL})
+				server.Close()
+				if err == nil || writes != 1 || !strings.Contains(stderr.String(), "aimount link id:"+id) {
+					t.Fatal("missing recovery after confirmed creation", err, stderr.String())
+				}
+				return
+			}
+			args := []string{"project", "create", "--org", "acme", "--json", "-d", root, "--name", "Store", "--slug", "store"}
+			want, wantWrites := "", 1
+			switch scenario {
+			case "missing slug":
+				args = args[:len(args)-2]
+				want, wantWrites = "project_input_required", 0
+			case "no grant":
+				want, wantWrites = "project_create_required", 0
+			case "unknown", "wrong org":
+				want = "project_create_unknown"
+			case "unknown selector":
+				args = []string{"link", "acme/missing", "--json", "-d", root}
+				want, wantWrites = "project_not_found", 0
+			}
+			exit := Main(t.Context(), args, env, os.Stdin, &out, &stderr)
+			server.Close()
+			after, _ := os.ReadFile(config)
+			saved, _ := os.ReadFile(binding)
+			var result object
+			if json.Unmarshal(out.Bytes(), &result) != nil || strings.Contains(out.String(), "private-field") || stderr.Len() != 0 || writes != wantWrites || !bytes.Equal(before, after) || string(saved) != old {
+				t.Fatal("unsafe output, context or unexpected write", writes, out.String(), stderr.String())
+			}
+			if scenario == "unknown selector" && !strings.Contains(str(obj(result["error"])["message"]), "aimount project list --org id:"+org) {
+				t.Fatal("lookup guidance points to the wrong Organization")
+			}
+			if want == "" {
+				if exit != 0 || obj(obj(result["result"])["project"])["id"] != id {
+					t.Fatal(out.String())
+				}
+			} else if exit == 0 || obj(result["error"])["code"] != want {
+				t.Fatal("wrong error", out.String())
 			}
 		})
 	}
@@ -316,9 +580,9 @@ func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
 	if err := atomicJSON(filepath.Join(dir, "config.json"), object{"api_url": server.URL, "contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selectedOrg}}}); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"status", "--project", projectID, "--root", t.TempDir(), "--output=json"}
+	args := []string{"status", "--project", "id:" + projectID, "--dir", t.TempDir(), "--json"}
 	var out, stderr bytes.Buffer
-	exit := Main(context.Background(), args, map[string]string{"AIMOUNT_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
+	exit := Main(context.Background(), args, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
 	var envelope object
 	if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || exit != 0 || stderr.Len() != 0 || envelope["ok"] != true {
 		t.Fatalf("exit=%d stdout=%q stderr=%q: %v", exit, &out, &stderr, err)
@@ -326,6 +590,11 @@ func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
 	result := obj(envelope["result"])
 	if result["organization_id"] != selectedOrg || obj(result["project"])["organization_id"] != projectOrg {
 		t.Fatal("wrong Organization identities", result)
+	}
+	out.Reset()
+	if Main(t.Context(), args[:len(args)-1], map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr) != 0 ||
+		!strings.Contains(out.String(), "Project organization: "+projectOrg) || !strings.Contains(out.String(), "Browsing organization: "+selectedOrg) {
+		t.Errorf("different organizations must be explicit: %s %s", &out, &stderr)
 	}
 	for _, key := range []string{"project_organization_slug", "stack_empty"} {
 		if _, present := result[key]; present {
@@ -352,16 +621,17 @@ func TestHumanOutputFromCommands(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	env := map[string]string{"AIMOUNT_TOKEN": "synthetic-private-token", "AIMOUNT_API_URL": server.URL}
+	env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic-private-token", "AIMOUNT_API_URL": server.URL}
 	for _, tc := range []struct {
 		args []string
 		want []string
 	}{
-		{[]string{"auth", "status"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_TOKEN"}},
-		{[]string{"switch", "--organization", "org_0123456789ABCDEF"}, []string{"Organization", "Demo"}},
-		{[]string{"projects", "list"}, []string{"ID", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},
-		{[]string{"status", "--project", "prj_0123456789ABCDEF"}, []string{"API", "Project", "Pet Care"}},
-		{[]string{"unlink", "--root", t.TempDir()}, []string{"Project binding removed"}},
+		{[]string{"auth", "login"}, []string{"App credentials: false", "AIMOUNT_ACCESS_TOKEN"}},
+		{[]string{"status"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_ACCESS_TOKEN"}},
+		{[]string{"org", "switch", "id:org_0123456789ABCDEF"}, []string{"Organization", "Demo"}},
+		{[]string{"project", "list"}, []string{"SLUG", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},
+		{[]string{"status", "--project", "id:prj_0123456789ABCDEF"}, []string{"API", "Project", "Pet Care"}},
+		{[]string{"unlink", "--dir", t.TempDir()}, []string{"already unlinked"}},
 	} {
 		var out, stderr bytes.Buffer
 		if code := Main(context.Background(), tc.args, env, os.Stdin, &out, &stderr); code != 0 {

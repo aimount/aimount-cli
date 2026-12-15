@@ -16,7 +16,7 @@ func TestPlanAndApplyUseServerPlannerWithoutPrefetch(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			root := t.TempDir()
 			// Shape is valid; the missing dependency is interpreted by the API, not a preliminary export.
-			writeFiles(t, root, map[string]string{"applications/product.yaml": strings.Replace(applicationYAML, "models: {}\n  agents: {}", "models: {fast: {model: alias}}\n  agents: {main: {agent: alias, storages: [docs]}}", 1)})
+			writeFiles(t, root, map[string]string{"apps/product.yaml": strings.Replace(appYAML, "models: []\n  agents: []", "models: [{model: alias, as: fast}]\n  agents: [{agent: alias, as: main, storages: [docs]}]", 1)})
 			plans, prefetches := 0, 0
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch {
@@ -34,8 +34,8 @@ func TestPlanAndApplyUseServerPlannerWithoutPrefetch(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_TOKEN": "synthetic"}, errOut: io.Discard}
-			_, err := r.run(Options{Command: command, Root: root, API: s.URL, Project: "prj_0123456789ABCDEF", NonInteractive: true})
+			r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, errOut: io.Discard}
+			_, err := r.run(Options{Command: command, Root: root, API: s.URL, Project: "id:prj_0123456789ABCDEF", NonInteractive: true})
 			if api, ok := err.(*APIError); !ok || api.Code != "validation_failed" || plans != 1 || prefetches != 0 {
 				t.Fatalf("wrong planning boundary: err=%v plans=%d other requests=%d", err, plans, prefetches)
 			}
@@ -47,12 +47,12 @@ func TestApplyRequireEmptyGuardsPlanReadSet(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"applications/product.yaml": applicationYAML})
-	const create = `[{"kind":"application","slug":"product","operation":"CREATE"}]`
+	writeFiles(t, root, map[string]string{"apps/product.yaml": appYAML})
+	const create = `[{"kind":"app","slug":"product","operation":"CREATE"}]`
 	for _, tc := range []struct {
 		name, resources, bindings, changes, code string
 	}{
-		{"resource without binding", `[{"kind":"application","id":"app_0123456789ABCDEF","etag":"opaque"}]`, `[]`, create, "stack_not_empty"},
+		{"resource without binding", `[{"kind":"app","id":"app_0123456789ABCDEF","etag":"opaque"}]`, `[]`, create, "stack_not_empty"},
 		{"storage binding without resource", `[]`, `[{"kind":"storage","slug":"docs","id":"sto_0123456789ABCDEF"}]`, create, "stack_not_empty"},
 		{"missing read-set bindings", `[]`, `null`, create, "invalid_response"},
 		{"no changes despite empty stack", `[]`, `[]`, `[]`, "stack_plan_empty"},
@@ -73,11 +73,11 @@ func TestApplyRequireEmptyGuardsPlanReadSet(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			args := []string{"apply", "--require-empty", "--api-url", s.URL, "--project", "prj_0123456789ABCDEF", "--root", root, "--output=json"}
+			args := []string{"apply", "--require-empty", "--api-url", s.URL, "--project", "id:prj_0123456789ABCDEF", "--dir", root, "--json"}
 			if tc.code != "confirmation_required" {
-				args = append(args, "--auto-approve")
+				args = append(args, "--yes")
 			}
-			env := map[string]string{"AIMOUNT_TOKEN": "synthetic"}
+			env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}
 			o, err := parseOptions(args, env, false)
 			if err != nil {
 				t.Fatal(err)
@@ -114,9 +114,9 @@ func TestApplyRejectsRetiredYAMLFieldsBeforePlanning(t *testing.T) {
 		{"slug: product", "name: product"},
 		{"name: Product assistant", "display_name: Product assistant"},
 	} {
-		writeFiles(t, root, map[string]string{"applications/product.yaml": strings.Replace(applicationYAML, change.from, change.to, 1)})
-		r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_TOKEN": "synthetic"}, errOut: io.Discard}
-		_, err := r.run(Options{Command: "apply", Root: root, API: s.URL, Project: "prj_0123456789ABCDEF", NonInteractive: true, Approve: true})
+		writeFiles(t, root, map[string]string{"apps/product.yaml": strings.Replace(appYAML, change.from, change.to, 1)})
+		r := runner{ctx: context.Background(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, errOut: io.Discard}
+		_, err := r.run(Options{Command: "apply", Root: root, API: s.URL, Project: "id:prj_0123456789ABCDEF", NonInteractive: true, Yes: true})
 		if _, ok := err.(*fileErrors); !ok {
 			t.Fatalf("expected a local validation error for %q, got %v", change.to, err)
 		}
