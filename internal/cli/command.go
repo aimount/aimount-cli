@@ -61,7 +61,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		target      *string
 	}{
 		{"api-url", "App API HTTPS URL (or AIMOUNT_API_URL)", &o.API},
-		{"project", "Project slug, org/project or id:prj_… (or AIMOUNT_PROJECT / local binding)", &o.Project},
+		{"project", "org/project or id:prj_… (or AIMOUNT_PROJECT / local binding)", &o.Project},
 	} {
 		input := &stringOption{target: f.target}
 		inputs[f.name] = input
@@ -70,6 +70,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	flags.BoolVar(&o.NonInteractive, "non-interactive", false, "Never prompt; fail when confirmation is required")
 	inputs["dir"] = &stringOption{target: &o.Root}
 	flags.VarP(inputs["dir"], "dir", "d", "Stack directory (default: ./aimount if present, otherwise .)")
+	flags.BoolVar(&o.NoPager, "no-pager", false, "Print directly without a pager")
 	flags.BoolVar(&o.NoColor, "no-color", false, "Disable terminal colors")
 	flags.BoolVar(&o.Verbose, "verbose", false, "Show additional diagnostics without secrets")
 	var jsonOutput bool
@@ -120,13 +121,10 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	auth := group("auth", "Sign in and manage local App authorization")
 	leaf(auth, "login", "Approve Project creation and App and Model credential management in your browser", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
 	leaf(auth, "logout", "Remove local authorization for the selected API", "")
-	org := group("org", "List or select an Organization")
+	org := group("org", "View accessible Organizations")
 	leaf(org, "list", "List Organizations and roles", "")
-	selectOrg := leaf(org, "switch", "Select an Organization", "  aimount org switch acme")
-	selectOrg.Use = "switch [slug|id:org_…]"
-	selectOrg.Args = cobra.MaximumNArgs(1)
-	project := group("project", "Manage Projects in an Organization")
-	projects := leaf(project, "list", "List active Projects", "  aimount project list --org acme")
+	project := group("project", "Discover and create Projects")
+	projects := leaf(project, "list", "List active Projects across Organizations", "  aimount project list --org acme")
 	inputs["org"] = &stringOption{target: &o.Organization}
 	create := leaf(project, "create", "Create a remote Project without linking a directory", `  aimount project create --name "My Store" --slug my_store --org acme`)
 	for _, cmd := range []*cobra.Command{projects, create} {
@@ -137,7 +135,8 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	create.Flags().Var(inputs["name"], "name", "Project display name")
 	create.Flags().Var(inputs["slug"], "slug", "Project slug in the selected Organization")
 	link := leaf(root, "link", "Bind a directory to an existing or new Project", "  aimount link acme/store -d ./stack")
-	link.Use = "link [project]"
+	link.Use = "link [org/project | id:prj_… | slug]"
+	link.Long = "Bind this Stack directory to a Project and its API. A short slug requires interactive selection."
 	link.Args = cobra.MaximumNArgs(1)
 	leaf(root, "unlink", "Remove the local Project binding", "")
 	leaf(root, "status", "Check sign-in, Project and local Stack; show the next step", "")
@@ -251,12 +250,6 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		inputs["project"].set = true
 		if o.Project == "" {
 			return o, errors.New("Project cannot be empty")
-		}
-	}
-	if o.Command == "org" && len(o.Args) == 2 {
-		o.Organization = o.Args[1]
-		if o.Organization == "" {
-			return o, errors.New("Organization cannot be empty")
 		}
 	}
 	if o.Recover && o.Yes {

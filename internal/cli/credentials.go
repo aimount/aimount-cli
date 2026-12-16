@@ -127,9 +127,6 @@ func credentialPath(project, app string, api bool) string {
 }
 
 func (r *runner) manageAppCredentials(c *Client, o Options, project, app string) (object, error) {
-	if o.Output != "json" && o.Args[0] != "list" {
-		fmt.Fprintf(r.errOut, "API: %s\nProject: %s\nApp: %s\n", textValue(c.API), project, app)
-	}
 	if o.Command == connect {
 		return r.connectApp(c, o, project, app)
 	}

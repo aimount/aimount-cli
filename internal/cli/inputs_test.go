@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -56,14 +57,14 @@ func TestRevokedKeyHintUsesResolvedTarget(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"models/smart.yaml": modelYAML, ".aimount/project.json": `{"project_id":"prj_0000000000000001"}`})
+	writeFiles(t, root, map[string]string{"models/smart.yaml": modelYAML, ".aimount/project.json": `{"api_url":"https://other.invalid","project_id":"prj_0000000000000001"}`})
 	const id = "prj_0000000000000002"
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case "/v0/projects/" + id:
-			io.WriteString(w, `{"id":"`+id+`","slug":"store","name":"Store","status":"active"}`)
+			io.WriteString(w, `{"id":"`+id+`","slug":"store","name":"Store",`+testProjectOwner+`"status":"active"}`)
 		case "/v0/projects/" + id + "/stack/plan":
 			w.WriteHeader(400)
 			io.WriteString(w, `{"error":{"code":"validation_failed","details":{"fields":[{"code":"credential_revoked","path":"graph.models[0].spec.connections[0]"}]}}}`)
@@ -94,7 +95,7 @@ func TestPlanAndDeclinedApplyNeverTransmitKey(t *testing.T) {
 		case "/v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case "/v0/projects/prj_0123456789ABCDEF":
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"store","name":"Store","status":"active"}`)
+			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"store","name":"Store",`+testProjectOwner+`"status":"active"}`)
 		case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
 			data, _ := io.ReadAll(r.Body)
 			if bytes.Contains(data, []byte("synthetic-only")) || bytes.Contains(data, []byte("credential_changes")) {
@@ -130,6 +131,123 @@ func TestPlanAndDeclinedApplyNeverTransmitKey(t *testing.T) {
 		var ce *CommandError
 		if !errors.As(err, &ce) || ce.Code != "cancelled" || !strings.Contains(output.String(), "Enter to skip") || !strings.Contains(output.String(), "OPENAI_TEST") {
 			t.Fatal("missing URL skip or confirmation", err)
+		}
+	}
+}
+
+func TestWebhookPreviewBeforePromptAndFinalApproval(t *testing.T) {
+	const url = "https://orders.example.test/tools"
+	for _, tc := range []struct {
+		name, input                   string
+		supplied, nonInteractive, yes bool
+		plans, prompts                int
+	}{
+		{"skip", "\ny\n", false, false, false, 1, 1},
+		{"shared", url + "\ny\n", false, false, false, 2, 1},
+		{"yes still asks", url + "\n", false, false, true, 2, 1},
+		{"provided", "y\n", true, false, false, 1, 0},
+		{"reused", "y\n", false, false, false, 1, 0},
+		{"CI", "", false, true, true, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			root := t.TempDir()
+			app := appYAML + "  tool_endpoint: {var: HOOK_URL}\n"
+			writeFiles(t, root, map[string]string{"apps/product.yaml": app, "apps/store.yaml": strings.Replace(app, "slug: product", "slug: store", 1)})
+			plans, writes := 0, 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				switch r.URL.Path {
+				case "/v0/auth/identity":
+					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+				case "/v0/projects/prj_0123456789ABCDEF":
+					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"store","name":"Store",`+testProjectOwner+`"status":"active"}`)
+				case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
+					plans++
+					missing := `,"missing_tool_endpoints":["product","store"]`
+					readSet := validReadSetJSON
+					if tc.name == "reused" {
+						missing = ""
+					}
+					if plans > 1 || tc.supplied {
+						if bytes.Count(body, []byte(url)) != 2 {
+							t.Error("URL not applied to both Apps")
+						}
+						missing = ""
+						readSet = strings.Replace(readSet, "original-etag", "latest-etag", 1)
+					}
+					io.WriteString(w, `{"version":1,"read_set":`+readSet+missing+`,"changes":[{"kind":"app","slug":"product","operation":"CREATE"}]}`)
+				case "/v0/projects/prj_0123456789ABCDEF/stack/apply":
+					writes++
+					if bytes.Contains(body, []byte("latest-etag")) != (tc.supplied || tc.plans == 2) {
+						t.Error("wrong approved read set")
+					}
+					io.WriteString(w, `{"version":1,"changed":true,"resources":[]}`)
+				default:
+					t.Error("unexpected request", r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer s.Close()
+			var out bytes.Buffer
+			r := runner{ctx: t.Context(), in: strings.NewReader(tc.input), errOut: &out, env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}}
+			if tc.supplied {
+				r.env["HOOK_URL"] = url
+			}
+			_, err := r.run(Options{Command: "apply", API: s.URL, Project: "id:prj_0123456789ABCDEF", Root: root, Output: "text", NonInteractive: tc.nonInteractive, Yes: tc.yes})
+			s.Close()
+			text := out.String()
+			if err != nil || plans != tc.plans || writes != 1 || strings.Count(text, "Webhook URL for") != tc.prompts || strings.Count(text, "Organization") != 1 || strings.Contains(text, url) {
+				t.Fatal(err, plans, writes, text)
+			}
+			if tc.prompts > 0 && (strings.Index(text, "Plan:") < 0 || strings.Index(text, "Plan:") > strings.Index(text, "Webhook URL for")) {
+				t.Fatal("prompt before preview", text)
+			}
+			if !tc.yes && strings.LastIndex(text, "Plan:") > strings.Index(text, "Apply these changes?") {
+				t.Fatal("approval before final plan", text)
+			}
+		})
+	}
+}
+
+func TestApplyBlockedDeletionShowsConsequencesBeforeRefusal(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"apps/product.yaml": appYAML})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+		case "/v0/projects/prj_0123456789ABCDEF":
+			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"store","name":"Store",`+testProjectOwner+`"status":"active"}`)
+		case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
+			io.WriteString(w, `{"version":1,"read_set":`+validReadSetJSON+`,"changes":[{"kind":"tool","slug":"lookup","operation":"DELETE","display_name":"Lookup","contract_type":"server_webhook","current_contract":"v1"}]}`)
+		default:
+			t.Error("unexpected request", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	const bound = "https://staging.example.test"
+	const id = "prj_0123456789ABCDEF"
+	writeFiles(t, root, map[string]string{".aimount/project.json": wire(object{"api_url": bound, "project_id": id})})
+	var out bytes.Buffer
+	got := Main(t.Context(), []string{"apply", "--dir", root, "--project", "id:" + id, "--api-url", server.URL, "--yes"}, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &out)
+	if got != 1 || strings.Count(out.String(), "Organization") != 1 || strings.Contains(out.String(), id) || strings.Contains(out.String(), "Apply these changes?") {
+		t.Fatal(got, &out)
+	}
+	for _, want := range []string{bound, server.URL, "Target differs", "Delete Tool lookup: IRREVERSIBLE", "Webhook · v1", "aimount apply --prune --project acme/store"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatal("missing", want, &out)
+		}
+	}
+	for _, command := range []string{"plan", "apply"} {
+		empty := t.TempDir()
+		writeFiles(t, empty, map[string]string{".aimount/project.json": wire(object{"api_url": bound, "project_id": id})})
+		out.Reset()
+		got := Main(t.Context(), []string{command, "--dir", empty, "--project", "id:" + id, "--api-url", server.URL}, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &out)
+		if got != 1 || !strings.Contains(out.String(), "no resource definitions") || strings.Count(out.String(), "Organization") != 1 || !strings.Contains(out.String(), bound) || !strings.Contains(out.String(), server.URL) {
+			t.Fatal(command, got, &out)
 		}
 	}
 }

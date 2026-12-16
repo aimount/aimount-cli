@@ -35,7 +35,8 @@ Normal workflow (API selection and login are separate):
 ```sh
 mkdir aimount-stack
 cd aimount-stack
-aimount link                    # Remember Project ID for this directory only
+aimount auth login
+aimount link                    # Bind the API URL and Project ID to this directory
 aimount pull                    # Download complete configuration
 # Edit models/, tools/, agents/, apps/
 aimount plan
@@ -55,8 +56,8 @@ aimount auth login --api-url https://api.aimount.io
 aimount status --json
 aimount auth logout
 aimount org list
-aimount org switch id:org_0000000000000001
 aimount project list
+aimount project list --org acme
 aimount project create --name "My Store" --slug my_store --org acme
 aimount link acme/store --dir ./stack
 aimount unlink --dir ./stack
@@ -84,16 +85,47 @@ confirms an operation, not recovery, pruning or missing inputs. `plan` always
 previews deletions; `apply` refuses the whole update unless `--prune` authorizes
 them. `--require-empty` is an optional first-provisioning guard, not a prerequisite.
 
-API precedence: `--api-url`, `AIMOUNT_API_URL`, global configuration,
-`https://api.aimount.io`. Project precedence: `--project`, `AIMOUNT_PROJECT`,
-root `.aimount/project.json`. Explicit `AIMOUNT_ACCESS_TOKEN` overrides the selected
-API's saved PAT without fallback. Empty or invalid selected values fail.
-`auth`, `org` and `project` commands do not read `AIMOUNT_PROJECT`. Every
-authenticated command gets fresh identity and relies on current API membership.
-Selecting an Organization does not replace a Project binding or grant authority.
+### Picking a Project and API
 
-Use `store`, `acme/store` or `id:prj_…` as a Project selector; only the first
-needs the current Organization. `project list --org acme` does not switch context.
+There is no selected Organization. `auth login` only signs you in. `org list`
+shows your memberships and roles. `project list` shows all accessible active
+Projects grouped by Organization; `●` marks the local binding on the same API.
+`project list --org acme` filters only this invocation. JSON keeps `result.items`
+flat with `organization_id` and `organization.{id,slug,name}` on each Project.
+Use these instead of the former top-level `result.organization_id`. The local
+`saved_project` and `saved_api` do not change with the filter.
+
+Use `aimount link acme/store` or `aimount link id:prj_0000000000000001` to
+select an exact Project. **Only interactive link** can search by a bare slug:
+`aimount link store` requires a choice or confirmation even for a single match.
+For resource commands the order is `--project`, `AIMOUNT_PROJECT`, then the
+local binding. Use a qualified pair or prefixed ID for overrides and automation.
+Qualified addresses and `--org` slugs resolve through `GET /v0/resolve`, including
+current aliases. The CLI checks the resolved Project by ID; it never chooses
+the first matching item in a paginated list.
+Invalid values never fall through. `auth`, `org` and `project` ignore
+`AIMOUNT_PROJECT`. Current API access is checked on each invocation.
+
+Unbound commands, login and account discovery use `--api-url`, then
+`AIMOUNT_API_URL`, then `https://api.aimount.io`. `link` writes the normalized
+`api_url` and immutable `project_id` together in `<stack>/.aimount/project.json`.
+Project commands use that API even when selecting a different Project on it.
+To override the installation once, pass **both** `--api-url` and `--project`.
+A conflicting environment API is rejected. To change the binding, run `link`
+with the intended `--api-url` and Project. A non-default API supplied only by a
+binding cannot automatically receive an environment token or provider key:
+confirm the destination with an explicit matching API flag or environment variable.
+When a key is required, check the address in the suggested `apply --api-url`
+command before using it.
+
+**Upgrading from beta.7 or earlier:** `org switch` is removed. `config.json` is
+ignored and left untouched. Before using an environment token for a private API,
+set the intended API explicitly. Re-link an ID-only binding with the exact Project
+and API. Keep the same `--dir` when repairing a non-default directory.
+Never assume that the same ID on a different installation is the same
+Project. Each normalized API has its own saved PAT. `AIMOUNT_ACCESS_TOKEN` takes
+precedence over that token without fallback.
+
 `app info <slug|id:app_…>` resolves a binding in the selected Project.
 Text shows the target and App ID; JSON includes `.result.app_id`. A valid read
 without a match returns `app_not_found`; authorization, API, transport,
@@ -101,9 +133,7 @@ malformed and ambiguous binding errors are not treated as misses.
 
 Start with `aimount status`. It checks sign-in and the selected Project online,
 distinguishes an override from the directory binding and looks for local Stack
-definitions without parsing their contents. The Project organization owns the
-selected Project. A different browsing organization is shown separately; it
-controls `project list`, not the binding. After a denied lookup by ID, use
+definitions without parsing their contents. The Organization shown owns the selected Project. After a denied lookup by ID, use
 `org list` to find an accessible Organization rather than assuming ownership.
 
 For an existing directory, `status` suggests `link` without a Project, `plan`
@@ -113,7 +143,10 @@ Use `--verbose` for technical IDs and HTTP diagnostics, and `--json` for scripts
 
 `plan` and `apply` show `+` additions, `~` changes, `-` deletions, operation
 counts and required key sources and destinations. Use `--verbose` for full
-creation details. For first-time provisioning, `apply --require-empty` checks
+creation details and instruction diff hunks with two context lines. Long text
+reviews and lists use `less` in a terminal when available. Quit with `q` to
+continue (not approve), or cancel with Ctrl+C. `--no-pager` or `AIMOUNT_PAGER=cat`
+disables paging. For first-time provisioning, `apply --require-empty` checks
 for existing bindings using its own plan.
 
 API hostnames use IDNA ASCII canonicalization and numeric default-port removal,
@@ -140,7 +173,8 @@ Only `apply` supplies requested provider keys, from named variables or hidden
 input after review. When `apply` creates the only active App, it suggests
 `aimount app connect <slug>` even if the Stack also contains archived Apps.
 Next steps and recovery commands keep the API
-override, the resolved Project ID for one-off targets and explicit `--dir`.
+override and explicit `--dir`. One-off hints use `org/project`; recovery and
+verbose output can pin the immutable Project ID.
 Commands using the directory binding need no redundant `--project`. If the path cannot be safely printed as a
 shell argument, supply the original `--dir` manually. No suggestion runs a
 command or carries over approval. Check the API, Project and App shown before
@@ -152,20 +186,25 @@ The standard Go TLS roots support `SSL_CERT_FILE` for a trusted local CA; never
 disable certificate validation. SIGINT/SIGTERM cancellation stops local token
 publication and attempts the cancellation endpoint once, for at most three
 seconds. Cancellation does not revoke a PAT already issued by the server. Lost
-token delivery is not retried or replaced automatically.
+token delivery is not retried or replaced automatically. If a token was issued
+but not saved, open Personal access tokens in Aimount Cloud and revoke that token.
+Use the public PAT ID in the diagnostic when available.
 
 ## Creating Projects
 
-`aimount project create` asks for the name and slug. In automation provide both
-`--name` and `--slug`. It creates a Project in the current Organization without
-changing your directory binding or saved context. `--org acme` or
-`--org id:org_0000000000000001` overrides the Organization for this call.
+`aimount project create` asks for the name and suggests an editable slug when
+possible. A reserved or taken slug lets you change just that field interactively. Use `--org acme` or
+`--org id:org_0000000000000001` to specify the owner. Otherwise the interactive
+command shows the only eligible Organization or asks you to choose among them.
 Creation requires an approved token and a current Owner or Administrator role.
+In automation specify `--org`, `--name` and `--slug`. Standalone creation does
+not change your directory binding. The suggested `link` includes the API URL,
+even on the default API, so an existing binding cannot redirect it.
 
-Run `aimount link` to choose a Project by name and slug. Use ↑/↓ or a number,
-then Enter. With the creation grant, choose **Create Project**. If the list is
-empty, Enter at **Create your first Project?** starts the name and slug prompts;
-`n` cancels. No Project is created by that question alone.
+`aimount link` groups Projects by owner. Type to filter by Project or Organization
+name or slug; use ↑/↓ to move, Enter to select and Esc to cancel. A single Project
+requires confirmation. Choose **Create Project** when offered, or accept the first
+Project prompt if there are no Projects. Only successful creation can be linked.
 An unknown selector never creates anything. After a lost response, retry only
 the identical request at the prompt. Otherwise check `aimount project list`
 before starting another creation. If only linking fails, use the returned ID
@@ -204,19 +243,15 @@ Run `aimount auth login` in a terminal. Check the code and account in the browse
 before approving access. The CLI requests permission to list, create and revoke
 App API keys and webhook signing secrets, manage Model credentials and create
 Projects. The API also checks your current
-role for each action. After browser login, the CLI reuses an accessible Organization
-for the same account, selects the only one, or asks you to choose.
-
-A saved token with all permissions needs no new login. When the saved Organization
-matches the API and account, `auth login` suggests `link` without fetching the
-Organization list again. If permissions are missing, interactive login requests
+role for each action. Login never selects an Organization or changes your binding.
+A saved token with all permissions needs no new login. If permissions are missing, interactive login requests
 consent again and replaces the token only for the same account.
 Denial or a concurrent change leaves the current saved authorization intact.
 Replacing a local token does not revoke it on the server.
 
 For CI, supply a restricted personal token via `AIMOUNT_ACCESS_TOKEN`. Explicit tokens
 and non-interactive login only check existing permissions; neither opens a browser
-nor changes the saved login. `aimount status` shows the grants. In JSON, check
+nor changes the saved login. `aimount status --verbose` shows the grants. In JSON, check
 `app_credentials`, `model_credentials` and `project_create` under
 `.result.identity.authentication`; absence means no grant.
 
@@ -379,8 +414,9 @@ Optional `tool_endpoint` receives every `server_webhook` Tool call of the
 App's local Agents; the receiver routes by `tool.id` or `tool.invocation_name`. Use
 exactly one of `url: https://...` (no credentials, query or fragment) or
 `var: VARIABLE`. An exported URL updates the endpoint. If unset, a saved
-address is retained; otherwise interactive apply asks for the optional URL before
-final review. Press Enter to skip. An explicitly empty variable is invalid. If either side
+address is retained; otherwise interactive apply shows the initial plan, then asks
+once per missing variable. Press Enter to skip. If you enter a URL, review the
+updated plan before confirming. An explicitly empty variable is invalid. If either side
 is env-backed, Plan keeps both sources and flags an effective address change in
 text and JSON without showing either address. Generated variable names skip retained names using `_2`, `_3`, and so on.
 Pull never writes an env-backed
@@ -403,6 +439,7 @@ preserves explicit values without writing defaults; plan shows edits to either.
 Model credentials use `{api_key: {var: VARIABLE}}` or `{none: {}}`.
 A `server_webhook` Contract's optional `webhook` holds only `timeout_seconds`
 (1..30, default 10) and `invocation_name`; it has no URL, auth or token.
+Removing an explicit invocation name restores the current Tool slug.
 `plan` sends no provider keys. Only when the API requests a new key does `apply`
 use the named environment variable or ask for hidden input after confirmation.
 Use one variable only for the same provider and origin. An active key is retained
@@ -453,7 +490,7 @@ compatibility engine is provided.
 
 ## Local state and recovery
 
-Versionless `auth.json` and `config.json` remain in:
+Versionless `auth.json` is stored in:
 
 - macOS: `$HOME/Library/Application Support/aimount/`
 - Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/aimount/`
@@ -487,7 +524,8 @@ rename or weaken recovery conflict checks. Resource identity still comes from th
 authored slug, not its filename.
 
 An interrupted publication leaves `.aimount/pull` with before-state backups and a
-journal. Interactive pull/plan/apply ask separately before recovery, even with `--yes`. Non-interactive commands refuse that state. Run `aimount pull --recover`
+journal. Interactive pull and apply ask separately before recovery, even with `--yes`.
+`plan` and non-interactive commands refuse that state. Run `aimount pull --recover`
 in the same root to restore pre-pull files, or finalize already committed cleanup;
 it runs offline without credentials and never starts a new download. Recovery
 refuses unknown content or permission changes after interruption rather than overwriting them: keep backups
@@ -511,9 +549,8 @@ Use `apply --require-empty` for first provisioning. It refuses plans with any
 existing resource or binding (`stack_not_empty`, exit 2), and an empty plan is
 not a successful provisioning. It cannot be combined with `--prune`. Apply
 still sends the reviewed read set, so a concurrent Stack change can invalidate
-it. In interactive text mode the plan and prompt go to stderr. A successful
-App creation appears on stdout as `  CREATE app <id>`; stdout
-can be captured without hiding the review.
+it. In interactive text mode the plan and prompt go to stderr. The receipt summarizes confirmed changes on stdout. Use `--verbose` for per-resource
+IDs or `--json` for structured results.
 
 Apply retains one route/body/read-set/server-Date-derived `s1` key in process
 memory. Unknown outcomes, including an Apply request timeout, offer only explicit

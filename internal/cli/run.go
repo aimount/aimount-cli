@@ -62,7 +62,15 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 				if _, override := env["AIMOUNT_PROJECT"]; result.Command == "link" && !override {
 					o.Project = ""
 				}
-				printText(out, result, o)
+				if result.Command == "plan" || result.Command == "project list" || result.Command == "org list" {
+					var text strings.Builder
+					printText(&text, result, o)
+					if _, err := pageText(ctx, in, out, env, o, text.String(), false); err != nil {
+						return printFailure(o, true, args, err, out, errOut)
+					}
+				} else {
+					printText(out, result, o)
+				}
 			}
 			for _, w := range result.Warnings {
 				fmt.Fprintln(errOut, "Warning: "+textValue(w))
@@ -70,7 +78,12 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 		}
 		return 0
 	}
-	if result.Project != nil && o.Output != "json" {
+	if result.API != defaultAPI && result.API != "" && o.API == "" {
+		o.API = result.API
+	}
+	if o.Output != "json" && o.Command == "plan" && result.Project != nil {
+		result.writeStackTarget(errOut, o)
+	} else if result.Project != nil && o.Output != "json" && o.Command != "apply" && o.Command != "pull" {
 		fmt.Fprintln(errOut, "Project:", projectLabel(result.Project, o.Verbose))
 	}
 	return printFailure(o, selected, args, e, out, errOut)
