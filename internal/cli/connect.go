@@ -160,6 +160,9 @@ func (r *runner) connectApp(c *Client, o Options, project, app string) (object, 
 		return result, nil
 	}
 	plan := "App " + app + ": add or fill " + strings.Join(names, ", ")
+	if needKey && o.QuotasWrite {
+		plan += " (new key includes quotas:write)"
+	}
 	if o.Output != "json" && o.Yes {
 		fmt.Fprintln(r.errOut, plan)
 	}
@@ -174,6 +177,9 @@ func (r *runner) connectApp(c *Client, o Options, project, app string) (object, 
 		}
 		settings[apiKeyVar] = value
 		result["api_key_id"] = meta["id"]
+		if scopes, ok := meta["scopes"]; ok {
+			result["api_key_scopes"] = scopes
+		}
 	}
 	var webhookErr error
 	if needWebhook {

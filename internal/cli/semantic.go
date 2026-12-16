@@ -263,6 +263,16 @@ func semantic(plan object, verbose bool) string {
 		}
 		lines = append(lines, "credential "+literal(v.r["action"])+" "+literal(v.c["kind"])+" "+literal(v.c["slug"])+"/"+literal(v.r["target"])+" (expected version "+literal(v.r["expected_version"])+")")
 	}
+	if resets := objects(plan["quota_resets"]); len(resets) > 0 {
+		lines = append(lines, "WARNING: Quota retirement — current usage and outstanding Grants do not transfer for any affected User. History and in-flight settlement stay with the original period.")
+		for _, reset := range resets {
+			line := "  " + literal(reset["app"]) + "/" + literal(reset["key"]) + ": " + literal(reset["reason"])
+			if before, after := str(reset["before"]), str(reset["after"]); before != "" || after != "" {
+				line += " (" + literal(before) + " → " + literal(after) + ")"
+			}
+			lines = append(lines, line)
+		}
+	}
 	if len(ordered) > 0 {
 		lines = append(lines, planTotals(counts))
 	}
@@ -285,13 +295,13 @@ func semantic(plan object, verbose bool) string {
 // printing whole instructions, schemas or a diff against null.
 func creationDetails(spec object) []string {
 	var lines []string
-	for _, key := range []string{"enabled", "current_contract", "tools", "tool_endpoint", "models", "default_model", "agents", "plans", "default_plan"} {
+	for _, key := range []string{"enabled", "current_contract", "tools", "tool_endpoint", "limits", "cost", "effort", "models", "default_model", "agents", "quotas", "plans", "default_plan"} {
 		if value := wire(spec[key]); value != "null" && value != "{}" && value != "[]" {
 			lines = append(lines, "  "+key+": "+value)
 		}
 	}
 	for _, c := range objects(spec["connections"]) {
-		lines = append(lines, "  Connection "+literal(c["slug"])+": "+wire(fields(c, "provider", "model", "api", "base_url", "enabled", "route_weight", "credentials")))
+		lines = append(lines, "  Connection "+literal(c["slug"])+": "+wire(fields(c, "provider", "model", "api", "base_url", "enabled", "route_weight", "cost", "credentials")))
 	}
 	for _, c := range objects(spec["contracts"]) {
 		lines = append(lines, "  Tool Contract "+literal(c["name"])+": "+literal(c["type"]))

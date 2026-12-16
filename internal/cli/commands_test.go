@@ -671,7 +671,7 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 		"models": object{"fast": object{"model": ref("economy")}},
 		"agents": object{"main": object{"agent": ref("main_assistant")}, "form": object{"agent": ref("form_assistant"), "models": []any{"fast"}}},
 		"plans": object{
-			"free": object{"agents": object{"main": object{"models": object{"allowed": []any{"fast"}}}}, "limits": []any{object{"agents": []any{"form"}, "requests": 2, "period": "1m"}, object{"agents": []any{"main"}, "requests": 1, "period": "1m"}}},
+			"free": object{"agents": object{"main": object{"models": object{"allowed": []any{"fast"}}}}, "limits": object{"forms": 2, "messages": 1}},
 			"old":  object{},
 		},
 		"default_plan": "free",
@@ -681,7 +681,7 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 		"default_model": "fast",
 		"agents":        object{"main": object{"agent": ref("main_assistant"), "storages": []any{ref("docs")}, "memory": "read"}, "form": object{"agent": ref("form_assistant"), "models": []any{"fast"}}},
 		"plans": object{
-			"free": object{"agents": object{"main": object{"models": object{"allowed": []any{"fast"}}}}, "limits": []any{object{"agents": []any{"form"}, "requests": 2, "period": "1m"}, object{"agents": []any{"main"}, "requests": 1, "period": "1m"}}},
+			"free": object{"agents": object{"main": object{"models": object{"allowed": []any{"fast"}}}}, "limits": object{"forms": 2, "messages": 1}},
 		},
 	}
 	plan := object{"changes": []any{
@@ -717,9 +717,8 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 	if got := differences([]any{"smart", "fast"}, []any{"fast", "smart"}, "plans.p.agents.main.models.allowed"); len(got) != 0 {
 		t.Fatal("set reorder is not a semantic change", got)
 	}
-	limit := func(n int) any { return object{"agents": []any{"main"}, "requests": n, "period": "1m"} }
-	if got := differences([]any{limit(1)}, []any{limit(2)}, "plans.p.limits"); wire(got) != wire([]string{`plans.p.limits: [{"agents":["main"],"period":"1m","requests":1}] → [{"agents":["main"],"period":"1m","requests":2}]`}) {
-		t.Fatal("changed limit not shown as rules", got)
+	if got := differences(object{"messages": 1}, object{"messages": 2}, "plans.p.limits"); wire(got) != wire([]string{`plans.p.limits.messages: 1 → 2`}) {
+		t.Fatal("changed limit not shown by key", got)
 	}
 }
 

@@ -43,9 +43,17 @@ func TestExecutableAppConnect(t *testing.T) {
 			io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"store","id":"`+app+`"}]}`)
 		case "POST " + keys:
 			apiPosts.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != `{"name":"Production backend","scopes":["quotas:write"]}` {
+				t.Error("missing requested key privilege")
+			}
 			w.WriteHeader(201)
-			io.WriteString(w, `{"credential":{`+meta+`,"app_id":"`+app+`"},"token":"`+key+`"}`)
+			io.WriteString(w, `{"credential":{`+meta+`,"app_id":"`+app+`","scopes":["quotas:write"]},"token":"`+key+`"}`)
 		case "POST " + hooks:
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != `{"name":"Production backend"}` {
+				t.Error("key scope sent to webhook endpoint")
+			}
 			if webhookPosts.Add(1) == 1 {
 				w.WriteHeader(503)
 				io.WriteString(w, `{"error":{"code":"unavailable","message":"`+hook+`"}}`)
@@ -141,9 +149,9 @@ func TestExecutableAppConnect(t *testing.T) {
 	if !strings.Contains(text.String(), "Cancelled") || strings.Contains(text.String(), "unrelated-private") || apiPosts.Load() != 0 || webhookPosts.Load() != 0 {
 		t.Fatal("TTY cancellation did not stop safely")
 	}
-	flags := []string{"--name", "Production backend", "--webhook-name", "Production backend", "-y"}
+	flags := []string{"--name", "Production backend", "--webhook-name", "Production backend", "--quotas-write", "-y"}
 	partial := run("credential_create_unknown", flags...)
-	if partial["api_key_id"] != id || partial["delivery"] != "file" || apiPosts.Load() != 1 || webhookPosts.Load() != 1 {
+	if partial["api_key_id"] != id || partial["api_key_scopes"] == nil || partial["delivery"] != "file" || apiPosts.Load() != 1 || webhookPosts.Load() != 1 {
 		t.Fatal("partial result was not reconciled")
 	}
 	want := strings.Replace(strings.Replace(before, "ID=", "ID="+app, 1), "KEY=", "KEY="+key, 1)

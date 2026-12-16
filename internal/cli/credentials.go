@@ -10,6 +10,7 @@ import (
 )
 
 const appCredentialsScope = "app_credentials"
+const quotaWriteScope = "quotas:write"
 
 func hasAppCredentials(identity object) bool {
 	return obj(identity["authentication"])[appCredentialsScope] == true
@@ -72,6 +73,13 @@ func credentialMetadata(m object, app string, runtime bool) object {
 	if runtime {
 		if m["app_id"] != app {
 			return nil
+		}
+		if raw, present := m["scopes"]; present {
+			scopes, ok := raw.([]any)
+			if !ok || len(scopes) > 1 || len(scopes) == 1 && scopes[0] != quotaWriteScope {
+				return nil
+			}
+			out["scopes"] = scopes
 		}
 		for _, field := range []string{"expires_at", "revoked_at"} {
 			if value, present := m[field]; present {
@@ -239,7 +247,11 @@ func (r *runner) issue(c *Client, o Options, project, app, name string, api bool
 		if r.ctx.Err() != nil {
 			return nil, "", commandError("cancelled", "Cancelled before issuing "+label, 3)
 		}
-		response, err := c.request(r.ctx, "POST", path, wire(object{"name": name}), "")
+		body := object{"name": name}
+		if api && o.QuotasWrite {
+			body["scopes"] = []string{quotaWriteScope}
+		}
+		response, err := c.request(r.ctx, "POST", path, wire(body), "")
 		if err != nil {
 			problem := refusal(err)
 			if problem == nil {
@@ -260,7 +272,7 @@ func (r *runner) issue(c *Client, o Options, project, app, name string, api bool
 			meta, value, prefix = obj(response["credential"]), str(response["token"]), "aim_runtime_"
 		}
 		safe := credentialMetadata(meta, app, api)
-		if safe == nil || safe["name"] != name || safe["revoked_at"] != nil {
+		if safe == nil || safe["name"] != name || safe["revoked_at"] != nil || api && (len(list(safe["scopes"])) != 0) != o.QuotasWrite {
 			return nil, "", unknown
 		}
 		b64, ok := strings.CutPrefix(value, prefix)

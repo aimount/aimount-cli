@@ -36,7 +36,7 @@ func parseYAML(raw, path string) (result object, err error) {
 		if e := dec.Decode(&extra); e != io.EOF {
 			fail(path, "invalid YAML", "syntax")
 		}
-		v := yamlValue(doc.Content[0], path, 0)
+		v := yamlValue(doc.Content[0], path, 0, "")
 		result = obj(v)
 		if result == nil {
 			fail(path, "expected mapping", "syntax")
@@ -44,7 +44,7 @@ func parseYAML(raw, path string) (result object, err error) {
 	})
 	return
 }
-func yamlValue(n *yaml.Node, path string, depth int) any {
+func yamlValue(n *yaml.Node, path string, depth int, field string) any {
 	if depth > 40 || n.Anchor != "" || n.Kind == yaml.AliasNode || n.Style&yaml.TaggedStyle != 0 {
 		fail(path, "invalid YAML", "syntax")
 	}
@@ -56,25 +56,38 @@ func yamlValue(n *yaml.Node, path string, depth int) any {
 			if k.Kind != yaml.ScalarNode {
 				fail(path, "mapping keys must be strings", "syntax")
 			}
-			key, ok := yamlValue(k, path, depth+1).(string)
+			key, ok := yamlValue(k, path, depth+1, "").(string)
 			if !ok {
 				fail(path, "mapping keys must be strings", "syntax")
 			}
 			if _, ok := m[key]; ok {
 				fail(path, "invalid YAML", "syntax")
 			}
-			m[key] = yamlValue(n.Content[i+1], path, depth+1)
+			child := n.Content[i+1]
+			childField := key
+			if child.Kind == yaml.ScalarNode {
+				childField = field
+			}
+			m[key] = yamlValue(child, path, depth+1, childField)
 		}
 		return m
 	case yaml.SequenceNode:
 		a := []any{}
 		for _, v := range n.Content {
-			a = append(a, yamlValue(v, path, depth+1))
+			a = append(a, yamlValue(v, path, depth+1, ""))
 		}
 		return a
 	case yaml.ScalarNode:
 		if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
 			return n.Value
+		}
+		// Preserve the original token for typed amounts before the generic
+		// resolver strips signs, converts bases or rejects leading zeros.
+		if field == "cost" && strings.HasPrefix(path, "models/") ||
+			(field == "pricing" || field == "limits") && strings.HasPrefix(path, "apps/") {
+			if yamlFloatRE.MatchString(n.Value) || yamlHexRE.MatchString(n.Value) || yamlOctalRE.MatchString(n.Value) {
+				return json.Number(n.Value)
+			}
 		}
 		v, err := plainYAMLScalar(n.Value)
 		if err != nil {
@@ -274,7 +287,7 @@ func reference(v any, path string) object {
 
 var periodRE = regexp.MustCompile(`^[1-9][0-9]{0,6}[smhd]$`)
 
-// periodValid accepts a positive s/m/h/d sliding window of at most 30 days.
+// periodValid accepts a positive s/m/h/d Quota period of at most 30 days.
 func periodValid(v any) bool {
 	s, ok := v.(string)
 	if !ok || !periodRE.MatchString(s) {
@@ -408,15 +421,19 @@ func appSpec(v any, path string) object {
 		}
 		return out
 	}
-	s := at(v, "name models default_model agents default_plan plans tool_endpoint", "name models agents", "spec")
+	s := at(v, "name models default_model agents quotas default_plan plans tool_endpoint", "name models agents", "spec")
 	display(s, "name", path)
 	out := object{"name": s["name"]}
 	models = localBindings(s["models"], "model")
 	modelKeys := slices.Sorted(maps.Keys(models))
 	bindings := object{}
 	for _, k := range modelKeys {
-		b := models[k]
-		bindings[k] = object{"model": object{"slug": name(at(b, "model", "model", "spec.models."+k)["model"], "spec.models."+k+".model")}}
+		f := "spec.models." + k
+		b := at(models[k], "model pricing effort", "model", f)
+		binding := object{"model": object{"slug": name(b["model"], f+".model")}}
+		readRates(b, binding, "pricing", path, false)
+		readEffort(b, binding, false, path, false)
+		bindings[k] = binding
 	}
 	out["models"] = bindings
 	explicit := ""
@@ -465,6 +482,19 @@ func appSpec(v any, path string) object {
 		locals[k] = local
 	}
 	out["agents"] = locals
+	quotas := object{}
+	if v, ok := s["quotas"]; ok {
+		for k, raw := range dict(v, "spec.quotas") {
+			f := "spec.quotas." + k
+			q := strictObject(raw, quotaFields, []string{"metric", "period"}, path)
+			validateQuota(q, path, f)
+			if agents, ok := q["agents"]; ok {
+				q["agents"] = wired(set(agents, f+".agents", 1, 100, agentKeys, true))
+			}
+			quotas[k] = q
+		}
+		out["quotas"] = quotas
+	}
 	plans := object{}
 	if v, ok := s["plans"]; ok {
 		plans = dict(v, "spec.plans")
@@ -472,11 +502,20 @@ func appSpec(v any, path string) object {
 		for _, pk := range slices.Sorted(maps.Keys(plans)) {
 			pv := plans[pk]
 			f := "spec.plans." + pk
-			p := at(pv, "display_name agents limits", "", f)
+			p := at(pv, "name agents models limits", "", f)
 			plan := object{}
-			if v, ok := p["display_name"]; ok {
-				display(p, "display_name", path)
-				plan["display_name"] = v
+			if v, ok := p["name"]; ok {
+				display(p, "name", path)
+				plan["name"] = v
+			}
+			if v, ok := p["models"]; ok {
+				rules := dict(v, f+".models")
+				for k, raw := range rules {
+					member(k, f+".models", modelKeys)
+					rule := at(raw, "effort", "", f+".models."+k)
+					readEffort(rule, rule, false, path, false)
+				}
+				plan["models"] = rules
 			}
 			if v, ok := p["agents"]; ok {
 				rules := object{}
@@ -528,24 +567,7 @@ func appSpec(v any, path string) object {
 				plan["agents"] = rules
 			}
 			if v, ok := p["limits"]; ok {
-				a, ok := v.([]any)
-				if !ok || len(a) > 100 {
-					fail(path, f+".limits: expected at most 100 items")
-				}
-				limits := []any{}
-				for i, l := range a {
-					lf := f + ".limits[" + strconv.Itoa(i) + "]"
-					m := at(l, "agents requests period", "agents requests period", lf)
-					requests, ok := exactInt(m["requests"], maxSafe, 1)
-					if !ok {
-						fail(path, lf+".requests: expected a positive integer")
-					}
-					if !periodValid(m["period"]) {
-						fail(path, lf+".period: expected a positive s/m/h/d duration of at most 30d")
-					}
-					limits = append(limits, object{"agents": wired(set(m["agents"], lf+".agents", 1, 100, agentKeys, true)), "requests": requests, "period": m["period"]})
-				}
-				plan["limits"] = limits
+				plan["limits"] = planLimits(v, quotas, path, f+".limits", false)
 			}
 			result[pk] = plan
 		}
@@ -774,7 +796,8 @@ type stackInput struct {
 	url             object
 }
 
-var portableConnectionFields = strings.Fields("slug name enabled route_weight provider model api base_url thinking output_token_parameter credentials")
+var portableConnectionFields = strings.Fields("slug name enabled route_weight provider model api base_url thinking output_token_parameter cost credentials")
+var modelLimitFields = strings.Fields("context_window_tokens max_output_tokens min_output_tokens")
 var modalityFields = []string{"input_modalities", "output_modalities"}
 
 func validModalities(inputs []any, output any) bool {
@@ -842,13 +865,16 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 			}
 			return object{"slug": slug, "archived": archived, "spec": maps.Clone(obj(doc["spec"]))}
 		}
+		projectModels := map[string]object{}
 		for _, f := range inv.models {
 			collect(&errs, func() {
 				path := "models/" + f
 				m := parent(parsed[path], "model", path)
-				s := strictObject(m["spec"], strings.Fields("name description limits capabilities connections"), strings.Fields("name limits capabilities connections"), path)
+				s := strictObject(m["spec"], strings.Fields("name description limits capabilities cost effort connections"), strings.Fields("name limits capabilities connections"), path)
 				display(s, "name", path)
-				limits := strictObject(s["limits"], strings.Fields("context_window_tokens max_output_tokens"), strings.Fields("context_window_tokens max_output_tokens"), path)
+				readRates(s, s, "cost", path, false)
+				readEffort(s, s, true, path, false)
+				limits := strictObject(s["limits"], modelLimitFields, strings.Fields("context_window_tokens max_output_tokens"), path)
 				contextN := positive(limits["context_window_tokens"], path, maxSafe)
 				outputN := positive(limits["max_output_tokens"], path, maxSafe)
 				if outputN > contextN {
@@ -856,6 +882,9 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				}
 				limits["context_window_tokens"] = contextN
 				limits["max_output_tokens"] = outputN
+				if min, ok := limits["min_output_tokens"]; ok {
+					limits["min_output_tokens"] = positive(min, path, outputN)
+				}
 				caps := strictObject(s["capabilities"], modalityFields, modalityFields, path)
 				inputs := collection(caps["input_modalities"], path, 1)
 				if !validModalities(inputs, caps["output_modalities"]) {
@@ -875,6 +904,10 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 					}
 					names[name] = true
 					out := maps.Clone(n)
+					readRates(n, out, "cost", path, false)
+					if s["effort"] != nil && n["thinking"] == "disabled" {
+						fail(path, "Model effort conflicts with disabled Connection thinking")
+					}
 					if _, ok := out["enabled"]; !ok {
 						out["enabled"] = true
 					}
@@ -920,6 +953,7 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				}
 				sortConnections(connections)
 				s["connections"] = connections
+				projectModels[str(m["slug"])] = s
 				g.Models = append(g.Models, m)
 			})
 		}
@@ -1041,6 +1075,7 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				path := "apps/" + f
 				a := parent(parsed[path], "app", path)
 				a["spec"] = appSpec(a["spec"], path)
+				validateModelPolicies(obj(a["spec"]), projectModels, path)
 				if loc, ok := obj(obj(parsed[path]["spec"])["tool_endpoint"])["var"]; ok {
 					g.inputs = append(g.inputs, stackInput{parent: a, locator: str(loc), url: obj(obj(a["spec"])["tool_endpoint"])})
 				}
@@ -1141,11 +1176,11 @@ func orderedKeys(m object) []string {
 	case m["kind"] != nil && m["spec"] != nil:
 		order = strings.Fields("version kind slug name archived spec")
 	case m["capabilities"] != nil:
-		order = strings.Fields("name description limits capabilities connections")
+		order = strings.Fields("name description limits capabilities cost effort connections")
 	case m["provider"] != nil:
 		order = portableConnectionFields
 	case m["context_window_tokens"] != nil:
-		order = strings.Fields("context_window_tokens max_output_tokens")
+		order = modelLimitFields
 	case m["input_modalities"] != nil:
 		order = modalityFields
 	case m["current_contract"] != nil:
@@ -1154,16 +1189,18 @@ func orderedKeys(m object) []string {
 		order = strings.Fields("description type input_schema output_schema webhook")
 	case m["timeout_seconds"] != nil:
 		order = strings.Fields("timeout_seconds invocation_name")
-	case m["models"] != nil && m["agents"] != nil:
-		order = strings.Fields("name models default_model agents default_plan plans tool_endpoint")
+	case list(m["models"]) != nil && list(m["agents"]) != nil:
+		order = strings.Fields("name models default_model agents quotas default_plan plans tool_endpoint")
 	case m["agent"] != nil:
 		order = strings.Fields("agent as models default_model storages memory")
 	case m["model"] != nil:
-		order = []string{"model", "as"}
-	case m["requests"] != nil:
-		order = strings.Fields("agents requests period")
-	case m["agents"] != nil || m["limits"] != nil:
-		order = strings.Fields("display_name agents limits")
+		order = strings.Fields("model as pricing effort")
+	case m["metric"] != nil:
+		order = quotaFields
+	case m["output"] != nil:
+		order = rateFields
+	case m["agents"] != nil || m["limits"] != nil || m["name"] != nil && m["models"] != nil:
+		order = strings.Fields("name agents models limits")
 	case m["name"] != nil && m["tools"] != nil:
 		order = strings.Fields("name description tools")
 	case m["input"] != nil || m["models"] != nil || m["default_model"] != nil || m["tools"] != nil:
@@ -1235,8 +1272,8 @@ func render(g graph, locs map[string]string) (files map[string]string, err error
 			slug := str(m["slug"])
 			technical(slug, "export", false)
 			s := obj(m["spec"])
-			out := fields(s, "name", "description")
-			out["limits"] = fields(obj(s["limits"]), "context_window_tokens", "max_output_tokens")
+			out := fields(s, "name", "description", "cost", "effort")
+			out["limits"] = fields(obj(s["limits"]), modelLimitFields...)
 			out["capabilities"] = fields(obj(s["capabilities"]), modalityFields...)
 			connections := []any{}
 			for _, n := range objects(s["connections"]) {
@@ -1302,13 +1339,16 @@ func authoredApp(slug string, s object, locator func(string, string, string, str
 		return out
 	}
 	out := fields(s, "name", "default_model", "default_plan")
+	if v, ok := s["quotas"]; ok {
+		out["quotas"] = keyed(obj(v))
+	}
 	for _, kind := range []string{"model", "agent"} {
 		refs := obj(s[kind+"s"])
 		entries := make([]any, 0, len(refs))
 		for _, k := range slices.Sorted(maps.Keys(refs)) {
 			ref := obj(refs[k])
 			slug := str(obj(ref[kind])["slug"])
-			local := fields(ref, "models", "default_model", "memory")
+			local := fields(ref, "models", "default_model", "memory", "pricing", "effort")
 			local[kind] = slug
 			if k != slug {
 				local["as"] = k
@@ -1324,7 +1364,12 @@ func authoredApp(slug string, s object, locator func(string, string, string, str
 		plans := keyed{}
 		for k, v := range obj(v) {
 			p := obj(v)
-			plan := fields(p, "display_name", "limits")
+			plan := fields(p, "name")
+			for _, field := range []string{"limits", "models"} {
+				if v, ok := p[field]; ok {
+					plan[field] = keyed(obj(v))
+				}
+			}
 			if v, ok := p["agents"]; ok {
 				rules := keyed{}
 				for k, v := range obj(v) {
@@ -1425,7 +1470,12 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 		}
 	}
 	if present(s, "models", !partial) {
-		out["models"] = dict(s["models"], func(b object) object { return object{"model": ref(b["model"])} })
+		out["models"] = dict(s["models"], func(b object) object {
+			local := object{"model": ref(b["model"])}
+			readRates(b, local, "pricing", "export", true)
+			readEffort(b, local, false, "export", true)
+			return local
+		})
 	}
 	if present(s, "agents", !partial) {
 		out["agents"] = dict(s["agents"], func(a object) object {
@@ -1445,10 +1495,27 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 			return local
 		})
 	}
+	if v, ok := s["quotas"]; ok {
+		out["quotas"] = dict(v, func(q object) object {
+			quota := fields(q, quotaFields...)
+			validateQuota(quota, "export", "quotas")
+			if agents, ok := q["agents"]; ok {
+				quota["agents"] = keys(agents)
+			}
+			return quota
+		})
+	}
 	if v, ok := s["plans"]; ok {
 		out["plans"] = dict(v, func(p object) object {
 			plan := object{}
-			displayName(p, plan, "display_name")
+			displayName(p, plan, "name")
+			if v, ok := p["models"]; ok {
+				plan["models"] = dict(v, func(rule object) object {
+					out := object{}
+					readEffort(rule, out, false, "export", true)
+					return out
+				})
+			}
 			if v, ok := p["agents"]; ok {
 				plan["agents"] = dict(v, func(r object) object {
 					rule := object{}
@@ -1474,21 +1541,7 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 				})
 			}
 			if v, ok := p["limits"]; ok {
-				a, ok := v.([]any)
-				if !ok || len(a) > 100 {
-					bad()
-				}
-				limits := []any{}
-				for _, x := range a {
-					l := obj(x)
-					if _, ok := exactInt(l["requests"], maxSafe, 1); !ok || !periodValid(l["period"]) {
-						bad()
-					}
-					limits = append(limits, object{"agents": keys(l["agents"]), "requests": l["requests"], "period": l["period"]})
-				}
-				// Limits have no identity or order; sorting makes a reorder no change.
-				byWire(limits)
-				plan["limits"] = limits
+				plan["limits"] = planLimits(v, obj(out["quotas"]), "export", "limits", true)
 			}
 			return plan
 		})
@@ -1563,6 +1616,12 @@ func readRemoteSpec(kind string, s object, partial, redactLiteralEndpoint bool) 
 	switch kind {
 	case "model":
 		out = fields(s, "name", "description")
+		if caught(func() {
+			readRates(s, out, "cost", "export", true)
+			readEffort(s, out, true, "export", true)
+		}) != nil {
+			return nil
+		}
 		if v, ok := s["limits"]; ok {
 			m := obj(v)
 			if m == nil {
@@ -1573,7 +1632,12 @@ func readRemoteSpec(kind string, s object, partial, redactLiteralEndpoint bool) 
 			if !cok || !ook || outputN > contextN {
 				return nil
 			}
-			out["limits"] = fields(m, "context_window_tokens", "max_output_tokens")
+			if n, ok := m["min_output_tokens"]; ok {
+				if _, valid := exactInt(n, outputN, 1); !valid {
+					return nil
+				}
+			}
+			out["limits"] = fields(m, modelLimitFields...)
 		}
 		if v, ok := s["capabilities"]; ok {
 			m := obj(v)
@@ -1603,10 +1667,13 @@ func readRemoteSpec(kind string, s object, partial, redactLiteralEndpoint bool) 
 					}
 				}
 			}
-			if invalidConnectionOption(m) != "" {
+			if invalidConnectionOption(m) != "" || s["effort"] != nil && m["thinking"] == "disabled" {
 				return nil
 			}
 			p := fields(m, portableConnectionFields...)
+			if caught(func() { readRates(m, p, "cost", "export", true) }) != nil {
+				return nil
+			}
 			p["credentials"] = fields(obj(m["credentials"]), "mode")
 			return p
 		}) {

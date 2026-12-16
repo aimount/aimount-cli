@@ -32,7 +32,7 @@ type Options struct {
 	App                                          string
 	SecretFile, CredentialName, WebhookName      string
 	Connection, FromEnv                          string
-	TestKey                                      bool
+	TestKey, QuotasWrite                         bool
 }
 
 func normalizeAPI(value string) (string, error) {
@@ -230,7 +230,7 @@ func validStackFieldPath(path string) bool {
 		name, index, indexed := strings.Cut(part, "[")
 		if indexed {
 			switch name {
-			case "models", "tools", "agents", "apps", "connections", "contracts", "credential_changes", "input_modalities", "output_modalities", "resources", "bindings", "credentials":
+			case "models", "tools", "agents", "apps", "connections", "contracts", "credential_changes", "input_modalities", "output_modalities", "resources", "bindings", "credentials", "allowed":
 				if !fieldIndex.MatchString(index) {
 					return false
 				}
@@ -243,6 +243,7 @@ func validStackFieldPath(path string) bool {
 			"name", "description", "instruction", "enabled", "current_contract", "contracts", "type", "input_schema", "output_schema", "webhook", "invocation_name", "timeout_seconds", "contract",
 			"connections", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities",
 			"default_model", "default_plan", "plans", "tool_endpoint", "url", "url_source",
+			"min_output_tokens", "effort", "default", "allowed", "cost", "pricing", "multiplier", "input", "output", "cached_input", "cache_write", "reasoning", "quotas", "metric", "period", "enforcement", "visible",
 			"credential_changes", "credentials", "mode", "target", "action", "value",
 			"resources", "bindings", "kind", "id", "etag", "membership_incarnation", "membership_version", "membership_access_epoch", "project_lifecycle_epoch", "storage_dependency_digest":
 		default:
@@ -614,6 +615,26 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			out = append(out, projected)
 		}
 		plan := object{"version": 1, "read_set": readSet, "changes": out}
+		if raw, present := m["quota_resets"]; present {
+			items, ok := raw.([]any)
+			if !ok {
+				return bad(s, "invalid_response")
+			}
+			resets := make([]any, 0, len(items))
+			for _, v := range items {
+				r := obj(v)
+				if !nameRE.MatchString(str(r["app"])) || !nameRE.MatchString(str(r["key"])) || strings.TrimSpace(str(r["reason"])) == "" {
+					return bad(s, "invalid_response")
+				}
+				for _, k := range []string{"before", "after"} {
+					if val, ok := r[k]; ok && str(val) == "" {
+						return bad(s, "invalid_response")
+					}
+				}
+				resets = append(resets, fields(r, "app", "key", "reason", "before", "after"))
+			}
+			plan["quota_resets"] = resets
+		}
 		if raw, present := m["missing_tool_endpoints"]; present {
 			items, ok := raw.([]any)
 			if !ok || len(items) > 100000 {
