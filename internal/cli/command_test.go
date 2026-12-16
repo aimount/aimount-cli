@@ -13,6 +13,8 @@ import (
 	"testing"
 )
 
+const testProjectOwner = `"organization_id":"org_0123456789ABCDEF","organization":{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"},`
+
 func TestOfflineCommandHelp(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -179,12 +181,11 @@ func TestNextCommandRetainsExplicitStackDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	o.Root = t.TempDir()
 	var out bytes.Buffer
-	printText(&out, Result{Command: "link", Value: object{"project": object{"id": "prj_0123456789ABCDEF"}}}, o)
-	for _, next := range []string{"apply", "pull"} {
-		if !strings.Contains(out.String(), "aimount "+next+` --project id:prj_0123456789ABCDEF --api-url 'https://api.example.test' --dir '/tmp/operator'\''s stack'`) {
-			t.Errorf("lost target in %s hint: %s", next, &out)
-		}
+	printText(&out, Result{Command: "link", Value: object{"project": object{"slug": "store", "organization": object{"slug": "acme"}, "id": "prj_0123456789ABCDEF"}}}, o)
+	if !strings.Contains(out.String(), `aimount pull --project acme/store --api-url 'https://api.example.test' --dir '/tmp/operator'\''s stack'`) {
+		t.Errorf("lost target in pull hint: %s", &out)
 	}
 }
 
@@ -197,15 +198,15 @@ func TestAllHumanSummaries(t *testing.T) {
 		{Result{Command: "auth login", Value: object{"identity": object{"principal": object{"user_id": "usr_0123456789ABCDEF"}}}}, "Signed in"},
 		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test"}}, "Server PATs were not revoked"},
 		{Result{Command: "link", Value: target}, "Project linked"},
-		{Result{Command: "status", Value: object{"api": "https://api.example.test"}}, "No Project selected"},
+		{Result{Command: "status", Value: object{"api": "https://api.example.test"}}, "Not linked"},
 		{Result{Command: "project list", Value: object{"items": []any{}}}, "No active Projects"},
 		{Result{Command: "pull", Value: object{"files": []string{"tools/pets/tool.yaml"}}}, "Pulled 1 managed files"},
-		{Result{Command: "apply", Value: object{"target": target, "changed": true, "resources": []any{object{"operation": "CREATE", "kind": "tool", "id": "tol_0123456789ABCDEF"}}}}, "Stack applied."},
-		{Result{Command: "apply", Value: object{"target": target, "changed": false}}, "Everything is up to date."},
-		{Result{Command: "plan", Value: object{"target": target, "plan": object{"changes": []any{}}}}, "Pet Care"},
+		{Result{Command: "apply", Value: object{"target": target, "changed": true, "resources": []any{object{"operation": "CREATE", "kind": "tool", "id": "tol_0123456789ABCDEF"}}}}, "Stack applied"},
+		{Result{Command: "apply", Value: object{"target": target, "changed": false}}, "No changes. Your Stack is up to date."},
+		{Result{Command: "plan", API: str(target["api"]), Project: obj(target["project"]), Value: object{"target": target, "plan": object{"changes": []any{}}}}, "Pet Care"},
 	} {
 		var out bytes.Buffer
-		printText(&out, tc.result, Options{})
+		printText(&out, tc.result, Options{Command: tc.result.Command})
 		if !strings.Contains(out.String(), tc.want) || strings.HasPrefix(out.String(), "{") {
 			t.Errorf("%s: %s", tc.result.Command, &out)
 		}
@@ -286,7 +287,7 @@ func TestResolveAppOutput(t *testing.T) {
 	const otherID = "app_0000000000000001"
 	const goodBindings = `{"version":1,"bindings":[{"kind":"model","slug":"product","id":"mdl_0123456789ABCDEF"},{"kind":"app","slug":"other","id":"` + otherID + `"},{"kind":"app","slug":"product","id":"` + appID + `"},{"kind":"app","slug":"old_product","id":"` + appID + `","future":true}]}`
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{".aimount/project.json": `{"project_id":"` + projectID + `"}`})
+
 	for _, tc := range []struct {
 		name, slug, body, wantID, wantError string
 		status                              int
@@ -311,7 +312,7 @@ func TestResolveAppOutput(t *testing.T) {
 				case "GET /v0/auth/identity":
 					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 				case "GET /v0/projects/" + projectID:
-					io.WriteString(w, `{"id":"`+projectID+`","slug":"example_project","name":"Example","status":"active"}`)
+					io.WriteString(w, `{"id":"`+projectID+`","slug":"example_project","name":"Example",`+testProjectOwner+`"status":"active"}`)
 				case "GET /v0/projects/" + projectID + "/stack/bindings":
 					if tc.status == -1 {
 						panic(http.ErrAbortHandler)
@@ -326,6 +327,7 @@ func TestResolveAppOutput(t *testing.T) {
 				}
 			}))
 			defer server.Close()
+			writeFiles(t, root, map[string]string{".aimount/project.json": wire(object{"project_id": projectID, "api_url": server.URL})})
 			args := []string{"app", "info", "--dir", root, tc.slug, "--api-url", server.URL}
 			if !tc.linked {
 				args = append(args, "--project", "id:"+projectID)
@@ -362,14 +364,14 @@ func TestResolveAppOutput(t *testing.T) {
 func TestLinkProjectChoices(t *testing.T) {
 	const org = "org_0123456789ABCDEF"
 	const id = "prj_0123456789ABCDEF"
-	const project = `{"id":"` + id + `","slug":"store","name":"My Store\n\u001b","status":"active"}`
+	const project = `{"id":"` + id + `","slug":"store","name":"My Store\n\u001b",` + testProjectOwner + `"status":"active"}`
 	for _, tc := range []struct {
 		name, grant, items, input, wantError string
 		create                               bool
 	}{
-		{"token without grant", "", project, "1\n", "", false},
-		{"numeric choice with grant", `,"project_create":true`, project, "1\n", "", true},
-		{"no default", `,"project_create":true`, project, "\n", "cancelled", true},
+		{"token without grant", "", project, "y\n", "", false},
+		{"confirm with grant", `,"project_create":true`, project, "y\n", "", false},
+		{"decline", `,"project_create":true`, project, "n\n", "cancelled", false},
 		{"empty without grant", "", "", "1\n", "project_create_required", false},
 		{"first declined", `,"project_create":true`, "", "n\n", "cancelled", true},
 		{"first EOF", `,"project_create":true`, "", "", "cancelled", true},
@@ -381,7 +383,9 @@ func TestLinkProjectChoices(t *testing.T) {
 				switch req.Method + " " + req.URL.Path {
 				case "GET /v0/auth/identity":
 					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+tc.grant+`}}`)
-				case "GET /v0/organizations/" + org + "/projects":
+				case "GET /v0/organizations":
+					io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}],"next_cursor":null}`)
+				case "GET /v0/projects":
 					io.WriteString(w, `{"items":[`+tc.items+`],"next_cursor":null}`)
 				case "GET /v0/projects/" + id:
 					io.WriteString(w, project)
@@ -391,13 +395,6 @@ func TestLinkProjectChoices(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			dir, err := globalDirectory()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := atomicJSON(filepath.Join(dir, "config.json"), object{"contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": org}}}); err != nil {
-				t.Fatal(err)
-			}
 			var stderr bytes.Buffer
 			r := runner{ctx: t.Context(), in: strings.NewReader(tc.input), errOut: &stderr, env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}}
 			result, err := r.run(Options{Command: "link", Root: t.TempDir(), API: server.URL})
@@ -415,7 +412,7 @@ func TestLinkProjectChoices(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(prompt, `1. My Store\u000a\u001b (store)`) || strings.Contains(prompt, id) || strings.Contains(prompt, "\x1b") || strings.Contains(prompt, "Create Project") != tc.create || strings.Contains(prompt, `"new"`) {
+			if !strings.Contains(prompt, `My Store\u000a\u001b`) || strings.Contains(prompt, id) || strings.Contains(prompt, "\x1b") || strings.Contains(prompt, "Create Project") != tc.create || strings.Contains(prompt, `"new"`) {
 				t.Fatalf("unexpected choices: %q", prompt)
 			}
 		})
@@ -425,14 +422,14 @@ func TestLinkProjectChoices(t *testing.T) {
 func TestProjectCreationBoundaries(t *testing.T) {
 	const org = "org_0123456789ABCDEF"
 	const id = "prj_0123456789ABCDEF"
-	const created = `{"id":"` + id + `","organization_id":"` + org + `","slug":"store","name":"Store","status":"active","unknown":"private-field"}`
+	const created = `{"id":"` + id + `",` + testProjectOwner + `"slug":"store","name":"Store","status":"active","unknown":"private-field"}`
 	for _, scenario := range []string{"create", "missing slug", "no grant", "unknown", "retry denied", "wrong org", "unknown selector", "link write failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			root := t.TempDir()
 			binding := filepath.Join(root, ".aimount", "project.json")
-			const old = `{"project_id":"prj_0000000000000001"}`
+			const old = `{"api_url":"https://unused.invalid","project_id":"prj_0000000000000001"}`
 			if scenario != "link write failure" {
 				if err := os.MkdirAll(filepath.Dir(binding), 0700); err != nil {
 					t.Fatal(err)
@@ -451,8 +448,20 @@ func TestProjectCreationBoundaries(t *testing.T) {
 					}
 					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+grant+`}}`)
 				case "GET /v0/organizations":
-					io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme"}],"next_cursor":null}`)
-				case "GET /v0/organizations/" + org + "/projects":
+					io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}],"next_cursor":null}`)
+				case "GET /v0/resolve":
+					if r.URL.RawQuery == "organization=acme&project=missing" {
+						w.WriteHeader(404)
+						io.WriteString(w, `{"error":{"code":"not_found"}}`)
+						return
+					}
+					if r.URL.RawQuery != "organization=acme" {
+						t.Error("unexpected resolution", r.URL.RawQuery)
+					}
+					io.WriteString(w, `{"organization":{"id":"`+org+`","slug":"acme","alias":false}}`)
+				case "GET /v0/organizations/" + org:
+					io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
+				case "GET /v0/projects":
 					io.WriteString(w, `{"items":[],"next_cursor":null}`)
 				case "POST /v0/organizations/" + org + "/projects":
 					writes++
@@ -511,7 +520,7 @@ func TestProjectCreationBoundaries(t *testing.T) {
 				return
 			}
 			if scenario == "link write failure" {
-				r := runner{ctx: t.Context(), in: strings.NewReader("1\nStore\nstore\n"), errOut: &stderr, env: env}
+				r := runner{ctx: t.Context(), in: strings.NewReader("y\nStore\nstore\n"), errOut: &stderr, env: env}
 				_, err := r.run(Options{Command: "link", Root: root, API: server.URL})
 				server.Close()
 				if err == nil || writes != 1 || !strings.Contains(stderr.String(), "aimount link id:"+id) {
@@ -530,7 +539,7 @@ func TestProjectCreationBoundaries(t *testing.T) {
 			case "unknown", "wrong org":
 				want = "project_create_unknown"
 			case "unknown selector":
-				args = []string{"link", "acme/missing", "--json", "-d", root}
+				args = []string{"link", "acme/missing", "--json", "-d", root, "--api-url", server.URL}
 				want, wantWrites = "project_not_found", 0
 			}
 			exit := Main(t.Context(), args, env, os.Stdin, &out, &stderr)
@@ -541,7 +550,7 @@ func TestProjectCreationBoundaries(t *testing.T) {
 			if json.Unmarshal(out.Bytes(), &result) != nil || strings.Contains(out.String(), "private-field") || stderr.Len() != 0 || writes != wantWrites || !bytes.Equal(before, after) || string(saved) != old {
 				t.Fatal("unsafe output, context or unexpected write", writes, out.String(), stderr.String())
 			}
-			if scenario == "unknown selector" && !strings.Contains(str(obj(result["error"])["message"]), "aimount project list --org id:"+org) {
+			if scenario == "unknown selector" && !strings.Contains(str(obj(result["error"])["message"]), "aimount project list --org acme") {
 				t.Fatal("lookup guidance points to the wrong Organization")
 			}
 			if want == "" {
@@ -566,7 +575,7 @@ func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
 		case "GET /v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case "GET /v0/projects/" + projectID:
-			io.WriteString(w, `{"id":"`+projectID+`","organization_id":"`+projectOrg+`","slug":"playground","name":"Playground","status":"active"}`)
+			io.WriteString(w, `{"id":"`+projectID+`",`+testProjectOwner+`"slug":"playground","name":"Playground","status":"active"}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -580,7 +589,7 @@ func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
 	if err := atomicJSON(filepath.Join(dir, "config.json"), object{"api_url": server.URL, "contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selectedOrg}}}); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"status", "--project", "id:" + projectID, "--dir", t.TempDir(), "--json"}
+	args := []string{"status", "--project", "id:" + projectID, "--dir", t.TempDir(), "--api-url", server.URL, "--json"}
 	var out, stderr bytes.Buffer
 	exit := Main(context.Background(), args, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
 	var envelope object
@@ -588,13 +597,13 @@ func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
 		t.Fatalf("exit=%d stdout=%q stderr=%q: %v", exit, &out, &stderr, err)
 	}
 	result := obj(envelope["result"])
-	if result["organization_id"] != selectedOrg || obj(result["project"])["organization_id"] != projectOrg {
+	if result["organization_id"] != nil || obj(result["project"])["organization_id"] != projectOrg {
 		t.Fatal("wrong Organization identities", result)
 	}
 	out.Reset()
 	if Main(t.Context(), args[:len(args)-1], map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr) != 0 ||
-		!strings.Contains(out.String(), "Project organization: "+projectOrg) || !strings.Contains(out.String(), "Browsing organization: "+selectedOrg) {
-		t.Errorf("different organizations must be explicit: %s %s", &out, &stderr)
+		!strings.Contains(out.String(), "Acme (acme)") || strings.Contains(out.String(), selectedOrg) || strings.Contains(out.String(), projectOrg) {
+		t.Errorf("only owner label should be shown: %s %s", &out, &stderr)
 	}
 	for _, key := range []string{"project_organization_slug", "stack_empty"} {
 		if _, present := result[key]; present {
@@ -610,12 +619,12 @@ func TestHumanOutputFromCommands(t *testing.T) {
 		switch r.URL.Path {
 		case "/v0/auth/identity":
 			w.Write([]byte(`{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`))
-		case "/v0/organizations/org_0123456789ABCDEF":
-			w.Write([]byte(`{"id":"org_0123456789ABCDEF","slug":"demo_org","name":"Demo"}`))
-		case "/v0/organizations/org_0123456789ABCDEF/projects":
-			w.Write([]byte(`{"items":[{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Pet Care\u001b[31m\nInjected","status":"active"}],"next_cursor":null}`))
+		case "/v0/organizations":
+			w.Write([]byte(`{"items":[{"id":"org_0123456789ABCDEF","slug":"demo_org","name":"Demo","role":"owner"}],"next_cursor":null}`))
+		case "/v0/projects":
+			w.Write([]byte(`{"items":[{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Pet Care\u001b[31m\nInjected",` + testProjectOwner + `"status":"active"}],"next_cursor":null}`))
 		case "/v0/projects/prj_0123456789ABCDEF":
-			w.Write([]byte(`{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Pet Care","status":"active"}`))
+			w.Write([]byte(`{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Pet Care",` + testProjectOwner + `"status":"active"}`))
 		default:
 			w.WriteHeader(404)
 		}
@@ -626,10 +635,10 @@ func TestHumanOutputFromCommands(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{[]string{"auth", "login"}, []string{"App credentials: false", "AIMOUNT_ACCESS_TOKEN"}},
-		{[]string{"status"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_ACCESS_TOKEN"}},
-		{[]string{"org", "switch", "id:org_0123456789ABCDEF"}, []string{"Organization", "Demo"}},
-		{[]string{"project", "list"}, []string{"SLUG", "NAME", "Pet Care\\u001b[31m\\u000aInjected"}},
+		{[]string{"auth", "login", "--verbose"}, []string{"Manage App credentials", "AIMOUNT_ACCESS_TOKEN"}},
+		{[]string{"status", "--verbose"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_ACCESS_TOKEN"}},
+		{[]string{"org", "list"}, []string{"ROLE", "Demo"}},
+		{[]string{"project", "list"}, []string{"Acme", "example_project", "Pet Care\\u001b[31m\\u000aInjected"}},
 		{[]string{"status", "--project", "id:prj_0123456789ABCDEF"}, []string{"API", "Project", "Pet Care"}},
 		{[]string{"unlink", "--dir", t.TempDir()}, []string{"already unlinked"}},
 	} {

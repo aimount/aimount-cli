@@ -38,7 +38,7 @@ func TestExecutableAppConnect(t *testing.T) {
 		case "GET /v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","app_credentials":true}}`)
 		case "GET " + base:
-			io.WriteString(w, `{"id":"`+project+`","slug":"example","name":"Example","status":"active"}`)
+			io.WriteString(w, `{"id":"`+project+`","slug":"example","name":"Example",`+testProjectOwner+`"status":"active"}`)
 		case "GET " + base + "/stack/bindings":
 			io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"store","id":"`+app+`"}]}`)
 		case "POST " + keys:
@@ -125,7 +125,7 @@ func TestExecutableAppConnect(t *testing.T) {
 				t.Fatal("TTY prompt missing", step.prompt)
 			}
 		}
-		if !strings.Contains(text.String(), "API: "+s.URL) || !strings.Contains(text.String(), "Project: "+project) || !strings.Contains(text.String(), "File: "+path) {
+		if !strings.Contains(text.String(), s.URL) || !strings.Contains(text.String(), "Example (example)") || !strings.Contains(text.String(), "Acme (acme)") || !strings.Contains(text.String(), "File: "+path) {
 			cancel()
 			_ = cmd.Wait()
 			t.Fatal("missing connect target before prompt")

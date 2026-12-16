@@ -32,7 +32,7 @@ func TestExecutableModelKeyManagement(t *testing.T) {
 		case "/v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","model_credentials":true}}`)
 		case project:
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example","status":"active","name":"Safe"}`)
+			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 		case path + "/status", project + "/models/id:mdl_0123456789ABCDEF/connections/status":
 			w.Header().Set("ETag", `"reviewed"`)
 			io.WriteString(w, `{"connections":[{"id":"nod_0123456789ABCDEF","slug":"primary","name":"Main","provider":"openai","model":"example","credential_mode":"api_key","configured":true,"revoked":false,"version":5,"previous_runs":2,"unknown":"synthetic-private-provider-key"},{"id":"nod_0123456789ABCDEG","slug":"fallback","name":"Fallback","provider":"openai","model":"example","credential_mode":"api_key","configured":true,"revoked":false,"version":2,"previous_runs":0}]}`)

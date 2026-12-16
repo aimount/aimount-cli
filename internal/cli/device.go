@@ -95,10 +95,23 @@ func deviceForm(h *http.Client, api string) func(context.Context, string, map[st
 		return response.StatusCode, obj(v), nil
 	}
 }
-func deviceLogin(ctx context.Context, api string, errOut io.Writer) (string, error) {
+
+type deviceGrant struct {
+	token, patID string
+}
+
+// Only the public identifier from an authenticated response may enter diagnostics.
+func revokeHint(id string) string {
+	if idValid(id, "pat") {
+		return "In Aimount Cloud → Personal access tokens, manually revoke the unsaved token " + id + "."
+	}
+	return "In Aimount Cloud → Personal access tokens, check for a newly issued token from this login and revoke it manually if present."
+}
+
+func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant, error) {
 	u, e := url.Parse(api)
 	if e != nil || u.Scheme != "https" {
-		return "", errors.New("Device Flow requires validated HTTPS, including locally")
+		return deviceGrant{}, errors.New("Device Flow requires validated HTTPS, including locally")
 	}
 	h := boundedHTTP()
 	defer h.CloseIdleConnections()
@@ -106,19 +119,19 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (string, err
 	form := map[string]string{"client_id": "aimount-app-cli", "scope": cliScope}
 	status, device, e := request(ctx, "/v0/oauth/device/authorization", form, 15*time.Second)
 	if ctx.Err() != nil {
-		return "", commandError("cancelled", "Device login cancelled before authorization; no local publication", 3)
+		return deviceGrant{}, commandError("cancelled", "Device login cancelled before authorization; no local publication", 3)
 	}
 	if e != nil {
-		return "", e
+		return deviceGrant{}, e
 	}
 	expires, validExpires := exactInt(device["expires_in"], 600, 1)
 	interval, validInterval := exactInt(device["interval"], maxSafe, 5)
 	if status < 200 || status >= 300 || !regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`).MatchString(str(device["device_code"])) || !regexp.MustCompile(`^[BCDFGHJKLMNPQRSTVWXZ]{4}(?:-[BCDFGHJKLMNPQRSTVWXZ]{4}){2}$`).MatchString(str(device["user_code"])) || !validExpires || !validInterval {
-		return "", errors.New("Device authorization failed")
+		return deviceGrant{}, errors.New("Device authorization failed")
 	}
 	ordinary, complete, e := verificationURIs(device)
 	if e != nil {
-		return "", e
+		return deviceGrant{}, e
 	}
 	fmt.Fprintln(errOut, "Review access in your browser, including managing App API keys, webhook signing secrets and Model credentials, and creating Projects.")
 	fmt.Fprintf(errOut, "Open %s\nEnter %s\nOr open %s\n", ordinary, str(device["user_code"]), complete)
@@ -142,14 +155,14 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (string, err
 	defer func() { device["device_code"] = "" }()
 	return exchange(ctx, device, deviceClock{now: func() time.Duration { return time.Since(start) }, wait: waitContext, request: request})
 }
-func exchange(ctx context.Context, device object, clock deviceClock) (string, error) {
+func exchange(ctx context.Context, device object, clock deviceClock) (deviceGrant, error) {
 	expires, ok := exactInt(device["expires_in"], 600, 1)
 	if !ok {
-		return "", errors.New("Device authorization failed")
+		return deviceGrant{}, errors.New("Device authorization failed")
 	}
 	intervalN, ok := exactInt(device["interval"], maxSafe, 5)
 	if !ok {
-		return "", errors.New("Device authorization failed")
+		return deviceGrant{}, errors.New("Device authorization failed")
 	}
 	lifetime := time.Duration(expires) * time.Second
 	deadline := clock.now() + lifetime
@@ -159,9 +172,17 @@ func exchange(ctx context.Context, device object, clock deviceClock) (string, er
 		interval = time.Duration(intervalN) * time.Second
 	}
 	backoff := interval
-	cancel := func() (string, error) {
-		_, _, _ = clock.request(context.Background(), "/v0/oauth/device/cancel", map[string]string{"client_id": "aimount-app-cli", "device_code": str(device["device_code"])}, 3*time.Second)
-		return "", commandError("validation_failed", "Device login cancelled; server cancellation may be unknown", 3)
+	deliveryUncertain := false
+	cancel := func(patID string) (deviceGrant, error) {
+		status, response, err := clock.request(context.Background(), "/v0/oauth/device/cancel", map[string]string{"client_id": "aimount-app-cli", "device_code": str(device["device_code"])}, 3*time.Second)
+		message := "Device login cancelled; server cancellation may be unknown."
+		if err == nil && status == http.StatusOK && response["state"] == "consumed" {
+			message = "Device login cancelled after token issuance."
+			if id := str(response["aimount_pat_id"]); idValid(id, "pat") {
+				patID = id
+			}
+		}
+		return deviceGrant{}, commandError("validation_failed", message+" "+revokeHint(patID), 3)
 	}
 	for clock.now() < deadline {
 		wait := interval
@@ -173,7 +194,7 @@ func exchange(ctx context.Context, device object, clock deviceClock) (string, er
 		}
 		e := clock.wait(ctx, wait)
 		if e != nil || ctx.Err() != nil {
-			return cancel()
+			return cancel("")
 		}
 		if clock.now() >= deadline {
 			break
@@ -184,12 +205,13 @@ func exchange(ctx context.Context, device object, clock deviceClock) (string, er
 		}
 		status, v, e := clock.request(ctx, "/v0/oauth/token", map[string]string{"client_id": "aimount-app-cli", "device_code": str(device["device_code"]), "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}, timeout)
 		if ctx.Err() != nil {
-			return cancel()
+			return cancel(str(v["aimount_pat_id"]))
 		}
 		if e != nil {
 			if strings.Contains(e.Error(), "redirect") || strings.Contains(e.Error(), "invalid Device response") {
-				return "", e
+				return deviceGrant{}, fmt.Errorf("%w. %s", e, revokeHint(""))
 			}
+			deliveryUncertain = true
 			if backoff < lifetime {
 				backoff *= 2
 				if backoff > lifetime {
@@ -202,15 +224,16 @@ func exchange(ctx context.Context, device object, clock deviceClock) (string, er
 			continue
 		}
 		backoff = interval
+		id := str(v["aimount_pat_id"])
 		if status >= 200 && status < 300 {
 			_, expiresOK := exactInt(v["expires_in"], maxSafe, 1)
 			if v["token_type"] != "Bearer" || !expiresOK || !regexp.MustCompile(`^aim_pat_[0-9A-HJKMNP-TV-Z]{16}_[A-Za-z0-9_-]{43}$`).MatchString(str(v["access_token"])) {
-				return "", errors.New("Device token response invalid; no replacement login was started")
+				return deviceGrant{}, errors.New("Device token response invalid; no replacement login was started. " + revokeHint(id))
 			}
 			if v["scope"] != cliScope {
-				return "", errors.New("Device response did not grant all requested permissions; no local publication")
+				return deviceGrant{}, errors.New("Device response did not grant all requested permissions; no local publication. " + revokeHint(id))
 			}
-			return str(v["access_token"]), nil
+			return deviceGrant{token: str(v["access_token"]), patID: id}, nil
 		}
 		switch v["error"] {
 		case "authorization_pending":
@@ -221,12 +244,19 @@ func exchange(ctx context.Context, device object, clock deviceClock) (string, er
 			continue
 		case "temporarily_unavailable":
 			if status == 429 || status == 503 {
-				return "", errors.New("Device service temporarily unavailable; no automatic retry or replacement login was started")
+				return deviceGrant{}, errors.New("Device service temporarily unavailable; no automatic retry or replacement login was started. " + revokeHint(""))
+			}
+		case "invalid_grant":
+			if v["aimount_reason"] == "device_request_consumed" {
+				return deviceGrant{}, errors.New("Device request already consumed; the token cannot be delivered again. " + revokeHint(id))
 			}
 		case "access_denied":
-			return "", commandError("validation_failed", "Device consent denied", 3)
+			return deviceGrant{}, commandError("validation_failed", "Device consent denied", 3)
 		}
-		return "", errors.New("Device exchange failed; check personal access tokens in Aimount Cloud before starting another login")
+		return deviceGrant{}, errors.New("Device exchange failed. " + revokeHint(""))
 	}
-	return "", errors.New("Device request expired")
+	if deliveryUncertain {
+		return deviceGrant{}, errors.New("Device request expired after a lost response. " + revokeHint(""))
+	}
+	return deviceGrant{}, errors.New("Device request expired")
 }

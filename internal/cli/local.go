@@ -70,38 +70,18 @@ func decodeState(b []byte, path, kind string) (object, error) {
 			}
 		}
 	case "binding":
-		if len(m) != 1 || !idValid(str(m["project_id"]), "prj") {
+		if !idValid(str(m["project_id"]), "prj") {
 			return bad()
 		}
-	case "config":
-		for k, v := range m {
-			switch k {
-			case "api_url":
-				if _, ok := v.(string); !ok {
-					return bad()
-				}
-			case "contexts":
-				if obj(v) == nil {
-					return bad()
-				}
-				for _, v := range obj(v) {
-					c := obj(v)
-					if c == nil || !idValid(str(c["user_id"]), "usr") {
-						return bad()
-					}
-					for k, v := range c {
-						if k != "user_id" && k != "organization_id" {
-							return bad()
-						}
-						if k == "organization_id" && !idValid(str(v), "org") {
-							return bad()
-						}
-					}
-				}
-			default:
-				return bad()
-			}
+		// A beta.7 ID-only binding can be explicitly replaced or unlinked, never used for routing.
+		if len(m) == 1 {
+			return m, nil
 		}
+		api, err := normalizeAPI(str(m["api_url"]))
+		if len(m) != 2 || err != nil {
+			return bad()
+		}
+		m["api_url"] = api
 	default:
 		return bad()
 	}
@@ -148,7 +128,7 @@ func atomicJSONAt(ctx context.Context, dir *os.File, name string, data any) erro
 		return errors.New("cannot write local state file")
 	}
 	if ctx.Err() != nil {
-		return commandError("validation_failed", "Device login cancelled; no local publication", 3)
+		return commandError("cancelled", "Cancelled; no local changes saved", 3)
 	}
 	if unix.Renameat(fd, tmp, fd, name) != nil {
 		return errors.New("cannot publish local state file")
@@ -174,7 +154,7 @@ func bindingDir(root *os.File, create bool) (*os.File, error) {
 	return os.NewFile(uintptr(raw), ".aimount"), nil
 }
 
-func readBinding(dir *os.File) (object, error) {
+func readBinding(dir *os.File, root string) (object, error) {
 	if dir == nil {
 		return object{}, nil
 	}
@@ -182,7 +162,7 @@ func readBinding(dir *os.File) (object, error) {
 	if errors.Is(err, unix.ENOENT) {
 		return object{}, nil
 	}
-	invalid := errors.New(".aimount/project.json: invalid or unreadable binding file")
+	invalid := errors.New(".aimount/project.json: invalid or unreadable binding file. Check permissions and symlinks. If damaged, move the file aside and run " + Options{ExplicitDir: root}.relinkHint())
 	if err != nil {
 		return nil, invalid
 	}
@@ -196,7 +176,11 @@ func readBinding(dir *os.File) (object, error) {
 	if err != nil || len(data) > 1<<20 {
 		return nil, invalid
 	}
-	return decodeState(data, ".aimount/project.json", "binding")
+	binding, err := decodeState(data, ".aimount/project.json", "binding")
+	if err != nil {
+		return nil, invalid
+	}
+	return binding, nil
 }
 
 func openStackDirectory(path string) (*os.File, error) {
@@ -221,12 +205,19 @@ func currentBinding(root *os.File) (object, error) {
 	if dir != nil {
 		defer dir.Close()
 	}
-	return readBinding(dir)
+	return readBinding(dir, root.Name())
 }
 
 // Re-read under a short lock after target selection and approval, never during a prompt.
-func updateBinding(root *os.File, expected, next string) (bool, error) {
-	dir, err := bindingDir(root, next != "")
+func updateBinding(ctx context.Context, root *os.File, expected, next object) (bool, error) {
+	if ctx.Err() != nil {
+		return false, commandError("cancelled", "Cancelled; binding unchanged", 3)
+	}
+	changed := commandError("binding_changed", "Project binding changed; check the selected directory's binding before linking again", 2)
+	dir, err := bindingDir(root, next != nil && expected["project_id"] == nil)
+	if err == nil && dir == nil && expected["project_id"] != nil {
+		return false, changed
+	}
 	if err != nil || dir == nil {
 		return false, err
 	}
@@ -234,12 +225,12 @@ func updateBinding(root *os.File, expected, next string) (bool, error) {
 	if unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		return false, commandError("binding_locked", "Another command is updating the Project binding; retry explicitly", 2)
 	}
-	binding, err := readBinding(dir)
+	binding, err := readBinding(dir, root.Name())
 	if err != nil {
 		return false, err
 	}
 	id := str(binding["project_id"])
-	if next == "" {
+	if next == nil {
 		if id == "" {
 			return false, nil
 		}
@@ -248,10 +239,13 @@ func updateBinding(root *os.File, expected, next string) (bool, error) {
 		}
 		return true, nil
 	}
-	if expected != id {
-		return false, commandError("binding_changed", "Project binding changed; check the selected directory's binding before linking again", 2)
+	if expected["project_id"] != binding["project_id"] || expected["api_url"] != binding["api_url"] {
+		return false, changed
 	}
-	if err := atomicJSONAt(context.Background(), dir, "project.json", object{"project_id": next}); err != nil {
+	if next["project_id"] == binding["project_id"] && next["api_url"] == binding["api_url"] {
+		return false, nil
+	}
+	if err := atomicJSONAt(ctx, dir, "project.json", next); err != nil {
 		return false, err
 	}
 	return true, nil

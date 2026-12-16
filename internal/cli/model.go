@@ -81,7 +81,9 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 	tag := str(snapshot["etag"])
 	path := base + "/" + str(n["slug"])
 	status := o.suggest("model info "+selector, project)
-	fmt.Fprintf(r.errOut, "API: %s\nProject: %s\nModel: %s\nConnection: %s (%s)\n", textValue(client.API), project, selector, n["slug"], connectionDestination(n))
+	if o.Output != "json" {
+		fmt.Fprintf(r.errOut, "Model: %s\nConnection: %s (%s)\n", selector, n["slug"], connectionDestination(n))
+	}
 	input := object{}
 	if action == "replace-key" {
 		if n["credential_mode"] == "none" {

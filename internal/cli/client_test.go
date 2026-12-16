@@ -369,10 +369,10 @@ func TestPlanProjectsEndpointReviewAndRedactsEnvAddresses(t *testing.T) {
 		literalVisible                    bool
 	}{
 		{"changed", hidden, hidden, changed, "effective env-backed address changed", false},
-		{"env to value", hidden, redacted, changed, `url_source: "env" → "value"`, false},
-		{"value to env", redacted, hidden, changed, `url_source: "value" → "env"`, false},
+		{"env to value", hidden, redacted, changed, `Webhook URL: environment → literal (redacted)`, false},
+		{"value to env", redacted, hidden, changed, `Webhook URL: literal (redacted) → environment`, false},
 		{"raw mixed response", hidden, literal, changed, "effective env-backed address changed", false},
-		{"source only", hidden, redacted, "", `url_source: "env" → "value"`, false},
+		{"source only", hidden, redacted, "", `Webhook URL: environment → literal (redacted)`, false},
 		{"literal only", literal, `{"url_source":"value","url":"https://next.example.test/tools"}`, "", "https://public.example.test/tools", true},
 		{"incomplete literal only", literal, redacted, "", "", false},
 		{"invalid marker", hidden, hidden, `,"env_endpoint_changed":"synthetic-private"`, "", false},
@@ -461,9 +461,10 @@ func TestConsumedResponseShapesAreTolerantAndPrivate(t *testing.T) {
 	for _, tc := range []struct {
 		path, body, want string
 	}{
-		{"/v0/projects/prj_0123456789ABCDEF", `{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Safe Project","status":"active","future_secret":"never-output"}`, `{"id":"prj_0123456789ABCDEF","name":"Safe Project","slug":"example_project","status":"active"}`},
+		{"/v0/projects/prj_0123456789ABCDEF", `{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Safe Project","organization_id":"org_0123456789ABCDEF","organization":{"id":"org_0123456789ABCDEF","name":"Acme","slug":"acme","extra":"never-output"},"status":"active","future_secret":"never-output"}`, `{"id":"prj_0123456789ABCDEF","name":"Safe Project","organization":{"id":"org_0123456789ABCDEF","name":"Acme","slug":"acme"},"organization_id":"org_0123456789ABCDEF","slug":"example_project","status":"active"}`},
 		{"/v0/projects/prj_0123456789ABCDEF", `{"id":"prj_0000000000000001","slug":"example_project","name":"Safe Project","status":"active"}`, ""},
 		{"/v0/projects/prj_0123456789ABCDEF", `{"id":"prj_0123456789ABCDEF","name":"example_project","display_name":"Safe Project","status":"active"}`, ""},
+		{"/v0/projects", `{"items":[{"id":"prj_0123456789ABCDEF","slug":"store","name":"Store",` + testProjectOwner + `"status":"active","version":9223372036854775808}],"next_cursor":null}`, ""},
 		{"/v0/organizations", `{"items":[{"id":"org_0123456789ABCDEF","slug":"example_org","name":"Safe Organization","future_secret":"never-output"}],"next_cursor":null}`, `{"items":[{"id":"org_0123456789ABCDEF","name":"Safe Organization","slug":"example_org"}],"next_cursor":null}`},
 		{"/v0/organizations", `{"items":[]}`, ""},
 		{"/v0/organizations", `{"items":[],"next_cursor":""}`, ""},

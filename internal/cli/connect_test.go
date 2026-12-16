@@ -158,7 +158,7 @@ func TestInteractiveCredentialConflictAndRevoke(t *testing.T) {
 	if _, err := r.manageAppCredentials(client, o, "prj", testAppID); err == nil || deletes.Load() != 0 {
 		t.Fatal("decline mutated")
 	}
-	if !strings.Contains(prompts.String(), "API: "+s.URL+"\nProject: prj\n") {
+	if !strings.Contains(prompts.String(), "for App "+testAppID+"?") {
 		t.Fatal("missing revoke target")
 	}
 	if _, err := r.manageAppCredentials(client, o, "prj", testAppID); err != nil || deletes.Load() != 1 {

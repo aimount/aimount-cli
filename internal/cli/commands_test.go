@@ -33,7 +33,7 @@ func TestUnsafeDirectoryHintIsNotCopyable(t *testing.T) {
 func TestProjectEnvironmentOnlyForProjectTargets(t *testing.T) {
 	for _, project := range []string{"", "invalid/selector/extra"} {
 		env := map[string]string{"AIMOUNT_PROJECT": project}
-		for _, args := range [][]string{{"auth", "logout"}, {"auth", "login"}, {"org", "list"}, {"org", "switch", "store"}, {"project", "list", "--org", "store"}} {
+		for _, args := range [][]string{{"auth", "logout"}, {"auth", "login"}, {"org", "list"}, {"project", "list", "--org", "store"}} {
 			if o, err := parseOptions(args, env, false); err != nil || o.Project != "" {
 				t.Errorf("%v consumed an unrelated Project: %v", args, err)
 			}
@@ -62,33 +62,19 @@ func TestInaccessibleOrganizationGuidance(t *testing.T) {
 		}
 	}))
 	defer s.Close()
-	dir, err := globalDirectory()
+	r := runner{ctx: t.Context(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, errOut: io.Discard}
+	o, err := parseOptions([]string{"project", "list", "--org", "id:" + org, "--dir", t.TempDir(), "--api-url", s.URL}, r.env, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicJSON(filepath.Join(dir, "config.json"), object{"contexts": object{s.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": org}}}); err != nil {
-		t.Fatal(err)
-	}
-	r := runner{ctx: t.Context(), env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, errOut: io.Discard}
-	for _, args := range [][]string{{"project", "list"}, {"link"}} {
-		o, err := parseOptions(append(args, "--dir", t.TempDir(), "--api-url", s.URL), r.env, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = r.run(o)
-		var api *APIError
-		if !errors.As(err, &api) || api.Code != "not_found" {
-			t.Fatalf("%v lost error: %v", args, err)
-		}
-		for _, action := range []string{"list", "switch"} {
-			if !strings.Contains(err.Error(), "aimount org "+action+" --api-url '"+s.URL+"'") {
-				t.Errorf("%v lost API on org %s: %v", args, action, err)
-			}
-		}
+	_, err = r.run(o)
+	var api *APIError
+	if !errors.As(err, &api) || api.Code != "not_found" || !strings.Contains(err.Error(), "aimount org list --api-url '"+s.URL+"'") || strings.Contains(err.Error(), "org switch") {
+		t.Fatalf("lost error or endpoint: %v", err)
 	}
 }
 
-func TestSavedLoginHintUsesAccountContext(t *testing.T) {
+func TestSavedLoginHintIgnoresAccountContext(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	const user = "usr_0123456789ABCDEF"
@@ -116,7 +102,7 @@ func TestSavedLoginHintUsesAccountContext(t *testing.T) {
 		if Main(t.Context(), args, nil, os.Stdin, &out, &stderr) != 0 {
 			t.Fatal(&stderr)
 		}
-		if strings.Contains(out.String(), "Next: aimount link --api-url '"+s.URL+"'") != (account == user) {
+		if !strings.Contains(out.String(), "Next: aimount link --api-url '"+s.URL+"'") {
 			t.Errorf("unexpected link guidance for %s: %s", account, &out)
 		}
 	}
@@ -133,7 +119,7 @@ func TestCommandsPlanApplyNoAutoRetryAndState(t *testing.T) {
 		case r.URL.Path == "/v0/auth/identity":
 			w.Write([]byte(`{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`))
 		case r.URL.Path == "/v0/projects/prj_0123456789ABCDEF":
-			w.Write([]byte(`{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Synthetic"}`))
+			w.Write([]byte(`{"id":"prj_0123456789ABCDEF","slug":"example_project",` + testProjectOwner + `"status":"active","name":"Synthetic"}`))
 		case strings.HasSuffix(r.URL.Path, "/stack/bindings"):
 			w.Write([]byte(`{"version":1,"bindings":[]}`))
 		case strings.HasSuffix(r.URL.Path, "/stack/plan"):
@@ -203,7 +189,7 @@ func TestBindingStaysInSelectedDirectory(t *testing.T) {
 		case "/v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case "/v0/projects/" + id:
-			io.WriteString(w, `{"id":"`+id+`","name":"Demo","slug":"demo","status":"active"}`)
+			io.WriteString(w, `{"id":"`+id+`","name":"Demo","slug":"demo",`+testProjectOwner+`"status":"active"}`)
 		default:
 			t.Error("unexpected request", req.URL.Path)
 			w.WriteHeader(404)
@@ -260,15 +246,15 @@ func TestBindingStaysInSelectedDirectory(t *testing.T) {
 	if err := os.Symlink("../notes", filepath.Join(root, ".aimount/project.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = r.run(Options{Command: "unlink", Root: root}); err == nil {
-		t.Fatal("accepted symlinked binding file")
+	if _, err = r.run(Options{Command: "unlink", Root: root}); err == nil || !strings.Contains(err.Error(), "aimount link") {
+		t.Fatal("symlinked binding must be refused with recovery guidance", err)
 	}
 	if err := os.Remove(filepath.Join(root, ".aimount/project.json")); err != nil {
 		t.Fatal(err)
 	}
 	writeFiles(t, root, map[string]string{".aimount/project.json": "not a binding"})
-	if _, err = r.run(Options{Command: "unlink", Root: root}); err == nil {
-		t.Fatal("removed an invalid binding")
+	if _, err = r.run(Options{Command: "unlink", Root: root}); err == nil || !strings.Contains(err.Error(), "aimount link") || !strings.Contains(err.Error(), "--dir '"+root+"'") || strings.Contains(err.Error(), "not a binding") {
+		t.Fatal("malformed binding must be refused with safe recovery guidance", err)
 	}
 }
 
@@ -281,7 +267,7 @@ func TestLinkKeepsReviewedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dir.Close()
-	if _, err := updateBinding(dir, "", "prj_0123456789ABCDEF"); err == nil {
+	if _, err := updateBinding(t.Context(), dir, nil, object{"api_url": defaultAPI, "project_id": "prj_0123456789ABCDEF"}); err == nil {
 		t.Fatal("overwrote a newly linked project without review")
 	}
 	if err := os.Rename(filepath.Join(root, ".aimount"), filepath.Join(root, "moved")); err != nil {
@@ -290,7 +276,7 @@ func TestLinkKeepsReviewedDirectory(t *testing.T) {
 	if err := os.Symlink("moved", filepath.Join(root, ".aimount")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := updateBinding(dir, "prj_0000000000000001", "prj_0123456789ABCDEF"); err == nil {
+	if _, err := updateBinding(t.Context(), dir, object{"project_id": "prj_0000000000000001"}, object{"api_url": defaultAPI, "project_id": "prj_0123456789ABCDEF"}); err == nil {
 		t.Fatal("followed state symlink after approval")
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "moved/project.json")); err != nil || string(data) != old {
@@ -349,9 +335,9 @@ func TestCompactPlanReview(t *testing.T) {
 		object{"kind": "app", "slug": "store", "operation": "RESTORE"},
 	}, "required_secrets": []any{object{"var": "KEY", "source": "not provided", "model": "default", "connection": "primary", "provider": "openai", "origin": "https://api.openai.com"}}}
 	out := semantic(plan, false)
-	for _, want := range []string{"+ model default", "+ agent new [archived]", "~ agent old (archive)", "~ app store (restore)",
+	for _, want := range []string{"Models", "+ default", "Agents", "+ new [archived]", "~ old (archive)", "~ store (restore)",
 		"existing/other (expected version 3)", "Plan: 2 to create, 0 to update, 0 to delete, 1 to archive, 1 to restore, 1 to rotate.",
-		"Required secrets:\n  KEY (not provided) -> default/primary [openai, https://api.openai.com]"} {
+		"Required secrets:\n  KEY (not provided) → default/primary [openai, https://api.openai.com]"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in %s", want, out)
 		}
@@ -364,13 +350,18 @@ func TestCompactPlanReview(t *testing.T) {
 	}
 	var text bytes.Buffer
 	printText(&text, Result{Command: "plan", Value: object{"plan": object{"changes": []any{}, "missing_tool_endpoints": []any{"store"}}}}, Options{})
-	if !strings.Contains(text.String(), "Everything is up to date.") || !strings.Contains(text.String(), "Optional webhook not configured for store") || strings.Contains(text.String(), "Next:") {
+	if !strings.Contains(text.String(), "No changes. Your Stack is up to date.") || !strings.Contains(text.String(), "Optional webhook not configured for store") || strings.Contains(text.String(), "Next:") {
 		t.Error(text.String())
 	}
 }
 
 func TestSemanticInstructionAndToolSet(t *testing.T) {
-	out := semantic(object{"changes": []any{object{"kind": "agent", "slug": "support", "operation": "UPDATE", "before": object{"instruction": "Old", "tools": []any{object{"slug": "lookup", "contract": "v1"}}}, "after": object{"instruction": "New\x1b", "tools": []any{object{"slug": "lookup", "contract": "v2"}}}}}}, false)
+	plan := object{"changes": []any{object{"kind": "agent", "slug": "support", "operation": "UPDATE", "before": object{"instruction": "Old", "tools": []any{object{"slug": "lookup", "contract": "v1"}}}, "after": object{"instruction": "New\x1b", "tools": []any{object{"slug": "lookup", "contract": "v2"}}}}}}
+	out := semantic(plan, false)
+	if !strings.Contains(out, "Instructions changed") || strings.Contains(out, "--- saved") || strings.Contains(out, "New") {
+		t.Fatal(out)
+	}
+	out = semantic(plan, true)
 	for _, s := range []string{"lookup@v1", "lookup@v2", "--- saved\n+++ desired", "\\u001b"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("missing %s", s)
@@ -463,7 +454,7 @@ func TestActualPullPreservesLocatorsThroughAliasAndDetectsChangedBindings(t *tes
 			case r.URL.Path == "/v0/auth/identity":
 				io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 			case r.URL.Path == "/v0/projects/prj_0123456789ABCDEF":
-				io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
+				io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 			case strings.HasSuffix(r.URL.Path, "/stack/bindings"):
 				reads++
 				bs := append([]any{}, bindings...)
@@ -488,7 +479,7 @@ func TestActualPullPreservesLocatorsThroughAliasAndDetectsChangedBindings(t *tes
 		withoutForce.Yes = false
 		_, err := r.run(withoutForce)
 		var refused *CommandError
-		if !errors.As(err, &refused) || refused.Code != "confirmation_required" || reads != 1 || !strings.Contains(preview.String(), "API: "+s.URL) {
+		if !errors.As(err, &refused) || refused.Code != "confirmation_required" || reads != 1 || !strings.Contains(preview.String(), s.URL) || !strings.Contains(preview.String(), "Acme (acme)") {
 			t.Fatalf("existing snapshot should require approval after preview: %v", err)
 		}
 		reads = 0
@@ -551,7 +542,7 @@ func TestPullUnsupportedGoRegexpPreservesOriginalRoot(t *testing.T) {
 				case r.URL.Path == "/v0/auth/identity":
 					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 				case r.URL.Path == "/v0/projects/prj_0123456789ABCDEF":
-					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
+					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 				case strings.HasSuffix(r.URL.Path, "/stack/bindings"):
 					io.WriteString(w, `{"version":1,"bindings":[]}`)
 				case strings.HasSuffix(r.URL.Path, "/stack"):
@@ -597,7 +588,7 @@ func TestActualPullPreservesSchemaScalarMeaning(t *testing.T) {
 		case r.URL.Path == "/v0/auth/identity":
 			io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case r.URL.Path == "/v0/projects/prj_0123456789ABCDEF":
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
+			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 		case strings.HasSuffix(r.URL.Path, "/stack"):
 			io.WriteString(w, wire(g))
 		default:
@@ -691,13 +682,13 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 	}}
 	out := semantic(plan, false)
 	for _, want := range []string{
-		"- agent old", "~ app other", "- app product", "Plan: 0 to create, 1 to update, 2 to delete.",
-		`models.smart: null → {"model":{"slug":"reasoning"}}`,
-		`default_model: null → "fast"`,
-		`agents.main.storages: null → [{"slug":"docs"}]`,
-		`agents.main.memory: null → "read"`,
-		`effective agents.main.models: +["smart"] -[]`,
-		`plans.old: {} → null`,
+		"- old", "~ other", "- product", "Plan: 0 to create, 1 to update, 2 to delete.",
+		`+ Model smart: reasoning`,
+		`Default Model: fast (automatic) → fast`,
+		`Agent main · Storages: +docs`,
+		`Agent main · Memory: none → read`,
+		`Agent main · Effective Models: +smart`,
+		`- Plan old`,
 		"removed Plans deny tokens and queued inputs bound to them",
 		"local Agent changes apply to queued inputs at Run start",
 		"IRREVERSIBLE App-owned Users/conversations/Files", "IRREVERSIBLE Agent-owned configuration", "ordinary conversation history preserved", "physical cleanup asynchronous",
@@ -711,16 +702,10 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 			t.Errorf("unexpected %s in %s", unwanted, out)
 		}
 	}
-	if strings.Index(out, "- agent old") > strings.Index(out, "~ app other") {
+	if strings.Index(out, "- old") > strings.Index(out, "~ other") {
 		t.Fatal("wrong semantic order", out)
 	}
-	if got := differences([]any{"smart", "fast"}, []any{"fast", "smart"}, "plans.p.agents.main.models.allowed"); len(got) != 0 {
-		t.Fatal("set reorder is not a semantic change", got)
-	}
-	limit := func(n int) any { return object{"agents": []any{"main"}, "requests": n, "period": "1m"} }
-	if got := differences([]any{limit(1)}, []any{limit(2)}, "plans.p.limits"); wire(got) != wire([]string{`plans.p.limits: [{"agents":["main"],"period":"1m","requests":1}] → [{"agents":["main"],"period":"1m","requests":2}]`}) {
-		t.Fatal("changed limit not shown as rules", got)
-	}
+
 }
 
 func TestAppWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
@@ -755,7 +740,7 @@ func TestAppWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
 				case r.URL.Path == "/v0/auth/identity":
 					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 				case r.URL.Path == "/v0/projects/prj_0123456789ABCDEF":
-					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
+					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 				case strings.HasSuffix(r.URL.Path, "/stack/plan"):
 					plans++
 					if tc.want == "stack_prune_required" {
@@ -794,6 +779,70 @@ func TestAppWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {
 			}
 			if (tc.want == "") != (err == nil) || !strings.Contains(got, tc.want) || plans != tc.plans || writes != tc.writes {
 				t.Fatal("wrong whole-Project guard", got, plans, writes)
+			}
+		})
+	}
+}
+
+func TestLinkChecksCancellationAndConcurrentNoOp(t *testing.T) {
+	const old = "prj_0000000000000001"
+	const next = "prj_0000000000000002"
+	for _, scenario := range []string{"cancel", "concurrent", "unchanged"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			root := t.TempDir()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			binding := filepath.Join(root, ".aimount/project.json")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/v0/auth/identity":
+					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+					return
+				case "/v0/projects/" + old:
+					switch scenario {
+					case "cancel":
+						cancel()
+						return
+					case "concurrent":
+						if err := atomicJSON(binding, object{"project_id": next, "api_url": "http://" + req.Host}); err != nil {
+							t.Error(err)
+						}
+					}
+				case "/v0/projects/" + next:
+				default:
+					t.Error("unexpected request", req.URL.Path)
+					w.WriteHeader(404)
+					return
+				}
+				io.WriteString(w, `{"id":"`+strings.TrimPrefix(req.URL.Path, "/v0/projects/")+`","slug":"store","name":"Store",`+testProjectOwner+`"status":"active"}`)
+			}))
+			defer server.Close()
+			writeFiles(t, root, map[string]string{".aimount/project.json": wire(object{"project_id": old, "api_url": server.URL})})
+			before, err := os.Stat(binding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected, want, exit := old, old, 0
+			if scenario == "cancel" {
+				selected, exit = next, 3
+			} else if scenario == "concurrent" {
+				want, exit = next, 2
+			}
+			var out bytes.Buffer
+			got := Main(ctx, []string{"link", "id:" + selected, "--dir", root, "--yes", "--api-url", server.URL}, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &out)
+			server.Close()
+			after, err := os.Stat(binding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(binding)
+			if err != nil || got != exit || !bytes.Contains(data, []byte(want)) || (exit == 0) != strings.Contains(out.String(), "Project linked") || (scenario != "concurrent" && !os.SameFile(before, after)) {
+				t.Fatal("wrong link outcome", got, err, &out)
+			}
+			if _, err := os.Stat(filepath.Join(root, ".gitignore")); !os.IsNotExist(err) {
+				t.Fatal("unexpected ignore rewrite")
 			}
 		})
 	}

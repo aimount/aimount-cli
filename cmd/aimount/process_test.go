@@ -21,6 +21,8 @@ import (
 	"time"
 )
 
+const testProjectOwner = `"organization_id":"org_0123456789ABCDEF","organization":{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"},`
+
 func TestExecutableEnvelopesAndNoRuntime(t *testing.T) {
 	bin := buildBinary(t)
 	for _, tc := range []struct {
@@ -111,7 +113,7 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 					case "/v0/auth/identity":
 						io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 					case "/v0/projects/prj_0123456789ABCDEF":
-						io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Example Project","status":"active"}`)
+						io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Example Project",`+testProjectOwner+`"status":"active"}`)
 					case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
 						w.WriteHeader(tc.status)
 						json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": tc.code}})
@@ -140,6 +142,43 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 					t.Fatalf("wrong error envelope: %s", out)
 				}
 			})
+		}
+	}
+}
+
+func TestExecutableVersionOffline(t *testing.T) {
+	bin := buildBinary(t)
+	home := t.TempDir()
+	if err := os.Symlink("missing", filepath.Join(home, "aimount")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "PATH=/nonexistent", "AIMOUNT_API_URL=", "AIMOUNT_ACCESS_TOKEN="}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || stderr.Len() != 0 {
+			t.Fatalf("%v: %v, stderr=%q", args, err, &stderr)
+		}
+		return string(out)
+	}
+	var response struct {
+		Version int
+		Command string
+		OK      bool
+		Result  struct{ Version string }
+	}
+	if err := json.Unmarshal([]byte(run("--version", "--json")), &response); err != nil || response.Version != 1 || response.Command != "version" || !response.OK || response.Result.Version == "" {
+		t.Fatalf("invalid version envelope: %+v, %v", response, err)
+	}
+	for _, arg := range []string{"-v", "--version"} {
+		if got := run(arg); got != "aimount "+response.Result.Version+"\n" {
+			t.Errorf("%s: %q", arg, got)
 		}
 	}
 }
@@ -246,7 +285,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 		case "GET /v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case "GET /v0/projects/prj_0123456789ABCDEF":
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
+			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 		case "POST /v0/projects/prj_0123456789ABCDEF/stack/plan":
 			io.WriteString(w, `{"version":1,"read_set":`+readSet+`,"changes":[{"kind":"app","slug":"past","operation":"CREATE","archived":true,"after":{"name":"Past app","models":{},"agents":{}}},{"kind":"app","slug":"product","operation":"CREATE","after":{"name":"Reviewed app","models":{},"agents":{}}}]}`)
 		case "POST /v0/projects/prj_0123456789ABCDEF/stack/apply":
@@ -303,7 +342,7 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	for !strings.Contains(output.String(), "Apply this complete Project plan? [y/N]") {
+	for !strings.Contains(output.String(), "Apply these changes? [y/N]") {
 		select {
 		case <-output.notify:
 		case <-ctx.Done():
@@ -317,11 +356,11 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("approved apply failed: %v %s", err, output.String())
 	}
-	if !strings.Contains(preview, "+ app product (Reviewed app)") || !strings.Contains(preview, "+ app past (Past app) [archived]") || !strings.Contains(preview, "Plan: 2 to create, 0 to update, 0 to delete.") || !strings.Contains(preview, "prj_0123456789ABCDEF") || writesBefore != 0 || writes.Load() != 1 {
+	if !strings.Contains(preview, "Reviewed app") || !strings.Contains(preview, "Past app") || !strings.Contains(preview, "[archived]") || !strings.Contains(preview, "Plan: 2 to create, 0 to update, 0 to delete.") || strings.Contains(preview, "prj_0123456789ABCDEF") || !strings.Contains(preview, "Acme (acme)") || writesBefore != 0 || writes.Load() != 1 {
 		t.Fatalf("missing plan or premature mutation: %q, writes %d before/%d after", preview, writesBefore, writes.Load())
 	}
 	data, err := os.ReadFile(receipt)
-	want := "\nStack applied.\nNext: aimount app connect product --project id:prj_0123456789ABCDEF --api-url '" + server.URL + "' --dir '" + root + "'\n"
+	want := "  ✓ Stack applied\n    2 created\nNext: aimount app connect product --project acme/example_project --api-url '" + server.URL + "' --dir '" + root + "'\n"
 	if err != nil || !strings.HasSuffix(string(data), want) || bytes.Contains(data, []byte("[y/N]")) {
 		t.Fatalf("invalid stdout receipt: %v %q", err, data)
 	}
@@ -329,19 +368,21 @@ func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 
 func TestExecutableLinkPicker(t *testing.T) {
 	bin, home := buildBinary(t), t.TempDir()
-	const org = "org_0123456789ABCDEF"
-	const id = "prj_0123456789ABCDEF"
-	const project = `{"id":"` + id + `","slug":"store","name":"My Store","status":"active"}`
+	const acme = `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`
+	const studio = `{"id":"org_0123456789ABCDEG","slug":"studio","name":"Studio"}`
+	const id = "prj_0123456789ABCDEG"
+	const first = `{"id":"prj_0123456789ABCDEF","organization_id":"org_0123456789ABCDEF","organization":` + acme + `,"slug":"store","name":"My Store","status":"active"}`
+	const second = `{"id":"` + id + `","organization_id":"org_0123456789ABCDEG","organization":` + studio + `,"slug":"store","name":"Online Store","status":"active"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","project_create":true}}`)
-		case "GET /v0/organizations/" + org:
-			io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
-		case "GET /v0/organizations/" + org + "/projects":
-			io.WriteString(w, `{"items":[`+project+`],"next_cursor":null}`)
+		case "GET /v0/organizations":
+			io.WriteString(w, `{"items":[{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme","role":"owner"}],"next_cursor":null}`)
+		case "GET /v0/projects":
+			io.WriteString(w, `{"items":[`+first+`,`+second+`],"next_cursor":null}`)
 		case "GET /v0/projects/" + id:
-			io.WriteString(w, project)
+			io.WriteString(w, second)
 		default:
 			t.Error("unexpected request", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -351,12 +392,10 @@ func TestExecutableLinkPicker(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	env := isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+server.URL, "TERM=xterm")
-	selectOrg := exec.CommandContext(ctx, bin, "org", "switch", "id:"+org)
-	selectOrg.Dir, selectOrg.Env = home, env
-	if out, err := selectOrg.CombinedOutput(); err != nil {
-		t.Fatalf("select Organization: %v %s", err, out)
-	}
-	for _, tc := range []struct{ name, keys string }{{"cancel", "\n"}, {"interrupt", "\x03"}, {"numeric", "1\n"}, {"arrows", "\x1b[A\x1b[B"}} {
+	for _, tc := range []struct{ name, keys string }{
+		{"cancel", "\x1b"}, {"interrupt", "\x03"}, {"search", "stu"},
+		{"no matches", "missing\n"}, {"arrows", "\x1b[A\x1b[A"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			cmd := ttyCommand(ctx, bin, "link")
@@ -382,21 +421,36 @@ func TestExecutableLinkPicker(t *testing.T) {
 					}
 				}
 			}
-			waitFor("2. Create Project")
+			waitFor("+ Create project")
 			io.WriteString(in, tc.keys)
-			if tc.name == "arrows" {
-				waitFor("> 2. Create Project")
-				waitFor("> 1. My Store (store)")
+			binding := filepath.Join(root, ".aimount", "project.json")
+			switch tc.name {
+			case "arrows":
+				waitFor("❯ + Create project")
+				waitFor("❯   store  Online Store")
 				io.WriteString(in, "\n")
+			case "search":
+				waitFor("Search: stu")
+				waitFor("❯   store  Online Store")
+				if _, err := os.Stat(binding); !os.IsNotExist(err) {
+					t.Error("filtering wrote a binding before Enter")
+				}
+				io.WriteString(in, "\n")
+			case "no matches":
+				waitFor("No matches")
+				io.WriteString(in, "\x1b")
 			}
 			err = cmd.Wait()
-			data, readErr := os.ReadFile(filepath.Join(root, ".aimount", "project.json"))
-			if tc.name == "cancel" || tc.name == "interrupt" {
-				if !os.IsNotExist(readErr) || !strings.Contains(out.String(), "cancelled") {
+			data, readErr := os.ReadFile(binding)
+			if tc.name == "cancel" || tc.name == "interrupt" || tc.name == "no matches" {
+				if !os.IsNotExist(readErr) || !strings.Contains(out.String(), "cancelled") || strings.Contains(out.String(), "Project name:") {
 					t.Fatal("expected cancellation", err, out.String())
 				}
-			} else if err != nil || readErr != nil || strings.TrimSpace(string(data)) != `{"project_id":"`+id+`"}` {
-				t.Fatal("wrong selection", err, readErr, out.String())
+			} else {
+				var saved map[string]string
+				if err != nil || readErr != nil || json.Unmarshal(data, &saved) != nil || len(saved) != 2 || saved["project_id"] != id || saved["api_url"] != server.URL {
+					t.Fatal("wrong selection", err, readErr, out.String())
+				}
 			}
 		})
 	}
@@ -409,16 +463,16 @@ func TestExecutableLinkCreateExactRetry(t *testing.T) {
 	defer cancel()
 	const org = "org_0123456789ABCDEF"
 	const id = "prj_0123456789ABCDEF"
-	const project = `{"id":"` + id + `","organization_id":"` + org + `","slug":"store","name":"My Store","status":"active","unknown":"private-field"}`
+	const project = `{"id":"` + id + `",` + testProjectOwner + `"slug":"store","name":"My Store","status":"active","unknown":"private-field"}`
 	type attempt struct{ body, key string }
 	var attempts []attempt
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v0/auth/identity":
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","project_create":true}}`)
-		case "GET /v0/organizations/" + org:
-			io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
-		case "GET /v0/organizations/" + org + "/projects":
+		case "GET /v0/organizations":
+			io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}],"next_cursor":null}`)
+		case "GET /v0/projects":
 			io.WriteString(w, `{"items":[],"next_cursor":null}`)
 		case "POST /v0/organizations/" + org + "/projects":
 			body, _ := io.ReadAll(r.Body)
@@ -437,11 +491,6 @@ func TestExecutableLinkCreateExactRetry(t *testing.T) {
 	}))
 	defer server.Close()
 	env := isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+server.URL)
-	selectOrg := exec.CommandContext(ctx, bin, "org", "switch", "id:"+org)
-	selectOrg.Dir, selectOrg.Env = home, env
-	if out, err := selectOrg.CombinedOutput(); err != nil {
-		t.Fatalf("select Organization: %v %s", err, out)
-	}
 	cmd := ttyCommand(ctx, bin, "link")
 	cmd.Dir, cmd.Env = home, env
 	in, err := cmd.StdinPipe()
@@ -474,7 +523,7 @@ func TestExecutableLinkCreateExactRetry(t *testing.T) {
 	}
 	server.Close()
 	data, err := os.ReadFile(binding)
-	if err != nil || strings.TrimSpace(string(data)) != `{"project_id":"`+id+`"}` || len(attempts) != 2 || attempts[0] != attempts[1] || attempts[0].key == "" || attempts[0].body != `{"name":"My Store","slug":"store"}` || strings.Contains(out.String(), "private-field") || strings.Contains(out.String(), "Choose active Project") {
+	if err != nil || strings.TrimSpace(string(data)) != `{"api_url":"`+server.URL+`","project_id":"`+id+`"}` || len(attempts) != 2 || attempts[0] != attempts[1] || attempts[0].key == "" || attempts[0].body != `{"name":"My Store","slug":"store"}` || strings.Contains(out.String(), "private-field") || strings.Contains(out.String(), id) || strings.Contains(out.String(), "Choose active Project") {
 		t.Fatal("creation did not preserve request and binding", err, out.String())
 	}
 }
@@ -508,7 +557,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 		case r.URL.Path == "/v0/auth/identity":
 			io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case r.URL.Path == "/v0/projects/prj_0123456789ABCDEF":
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
+			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 		case strings.HasSuffix(r.URL.Path, "/stack/bindings"):
 			io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/stack/plan"):
@@ -571,7 +620,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	if plans != 1 || len(writes) != 2 || writes[0] != writes[1] || !strings.Contains(writes[0].body, `"membership_incarnation":"00000000-0000-4000-8000-000000000001"`) || strings.Contains(writes[0].body, "synthetic-private") || strings.Contains(output.String(), "synthetic-private") {
 		t.Fatal("original operation not retained", plans, len(writes))
 	}
-	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, `"name":"Reviewed app"`) || !strings.Contains(writes[0].body, `"etag":"original-app-etag"`) || !strings.Contains(output.String(), "~ app product") || !strings.Contains(output.String(), `name: "Saved app" → "Reviewed app"`) {
+	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, `"name":"Reviewed app"`) || !strings.Contains(writes[0].body, `"etag":"original-app-etag"`) || !strings.Contains(output.String(), "~ product") || !strings.Contains(output.String(), `Name: Saved app → Reviewed app`) {
 		t.Fatal("App graph/read-set/review not retained")
 	}
 }
@@ -591,7 +640,7 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 		case "/v0/auth/identity":
 			io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case "/v0/projects/prj_0123456789ABCDEF":
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
+			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 		case "/v0/projects/prj_0123456789ABCDEF/stack":
 			io.WriteString(w, `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{}}}]}`)
 		case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
@@ -670,7 +719,7 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 				case "/v0/auth/identity":
 					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 				case "/v0/projects/prj_0123456789ABCDEF":
-					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","status":"active","name":"Safe"}`)
+					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
 				case "/v0/projects/prj_0123456789ABCDEF/stack/bindings":
 					io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"},{"kind":"app","slug":"old","id":"app_0123456789ABCDEF"}]}`)
 				case "/v0/projects/prj_0123456789ABCDEF/stack":
@@ -782,7 +831,7 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 func TestExecutableLogoutCanonicalHostPreservesForeignPAT(t *testing.T) {
 	bin := buildBinary(t)
 	for _, tc := range [][2]string{{"https://[0:0:0:0:0:0:0:1]", "https://[::1]"}, {"https://[2001:0db8:0:0:0:0:0:1]", "https://[2001:db8::1]"}, {"https://%65xample.com", "https://example.com"}, {"https://%62%C3%BCcher.example", "https://xn--bcher-kva.example"}, {"http://127.1", "http://127.0.0.1"}, {"https://0177.0.0.1", "https://127.0.0.1"}} {
-		for _, selection := range []string{"flag", "env", "config"} {
+		for _, selection := range []string{"flag", "env"} {
 			t.Run(selection+"/"+tc[1], func(t *testing.T) {
 				home := t.TempDir()
 				dir := filepath.Join(home, "config", "aimount")
@@ -809,11 +858,7 @@ func TestExecutableLogoutCanonicalHostPreservesForeignPAT(t *testing.T) {
 					args = append(args, "--api-url", tc[0])
 				case "env":
 					env = append(env, "AIMOUNT_API_URL="+tc[0])
-				case "config":
-					config, _ := json.Marshal(map[string]string{"api_url": tc[0]})
-					if e = os.WriteFile(filepath.Join(dir, "config.json"), config, 0600); e != nil {
-						t.Fatal(e)
-					}
+
 				}
 				c := exec.CommandContext(ctx, bin, args...)
 				c.Env = env
@@ -1155,7 +1200,11 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 					if scenario != "missing-grant" {
 						scope = `,"scope":"app_credentials model_credentials project_create"`
 					}
-					io.WriteString(w, `{"token_type":"Bearer","expires_in":3600,"access_token":"`+pat+`"`+scope+`}`)
+					patID := "pat_0123456789ABCDEF"
+					if pat == otherPAT {
+						patID = "pat_0000000000000001"
+					}
+					io.WriteString(w, `{"token_type":"Bearer","expires_in":3600,"aimount_pat_id":"`+patID+`","access_token":"`+pat+`"`+scope+`}`)
 				default:
 					t.Errorf("unexpected request: %s", r.URL.Path)
 					w.WriteHeader(404)
@@ -1235,15 +1284,11 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 				t.Fatal("unexpected scoped authorization count/prompt or disclosed a PAT")
 			}
 			configAfter, configErr := os.ReadFile(config)
-			if err == nil || scenario == "other-login" {
-				if configErr != nil || !bytes.Contains(configAfter, []byte("org_0123456789ABCDEF")) || !bytes.Contains(configAfter, []byte("usr_0123456789ABCDEF")) {
-					t.Fatal("login did not select or retain the Organization", configErr)
-				}
-				if err == nil && (!bytes.Contains(out, []byte("Demo Store")) || !bytes.Contains(out, []byte("App credentials: true"))) {
-					t.Fatal("login did not show Organization and credential permission")
-				}
-			} else if configErr != nil || !bytes.Equal(configAfter, configBefore) {
-				t.Fatal("failed login changed Organization context", configErr)
+			if scenario == "first-login" && !os.IsNotExist(configErr) || scenario != "first-login" && (configErr != nil || !bytes.Equal(configAfter, configBefore)) {
+				t.Fatal("login wrote global configuration")
+			}
+			if err == nil && (!bytes.Contains(out, []byte("Signed in")) || bytes.Contains(out, []byte("Demo Store"))) {
+				t.Fatal("login must not select an Organization")
 			}
 			after, readErr := os.ReadFile(path)
 			var auth struct{ Tokens map[string]string }
@@ -1262,6 +1307,9 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 				wantToken, wantError = "", "Saved authorization changed"
 			case "other-login":
 				wantToken, wantError = otherPAT, "Saved authorization changed"
+			}
+			if wantError != "" && scenario != "denied" && (!bytes.Contains(out, []byte("revoke")) || !bytes.Contains(out, []byte("pat_0123456789ABCDEF"))) {
+				t.Fatal("missing unsaved token recovery guidance", scenario)
 			}
 			if auth.Tokens[s.URL] != wantToken || (err != nil) != (wantError != "") || !bytes.Contains(out, []byte(wantError)) {
 				t.Fatal("wrong scoped login result or saved authorization", err)
@@ -1360,7 +1408,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 					}
 					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+scope+`}}`)
 				case "GET " + base:
-					io.WriteString(w, `{"id":"`+project+`","slug":"example","name":"Example","status":"active"}`)
+					io.WriteString(w, `{"id":"`+project+`","slug":"example","name":"Example",`+testProjectOwner+`"status":"active"}`)
 				case "GET " + base + "/stack/bindings":
 					io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"paperdesk","id":"`+app+`"}]}`)
 				case "POST " + route:

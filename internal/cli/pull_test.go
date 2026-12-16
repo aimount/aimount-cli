@@ -296,7 +296,7 @@ func TestRecoveryOfflineAndPendingCommandsRefuseBeforeNetwork(t *testing.T) {
 	writeFiles(t, root, map[string]string{pullJournal + "/manifest.json": "{}"})
 	for _, command := range []string{"plan", "apply"} {
 		r := runner{ctx: context.Background()}
-		_, err := r.run(Options{Command: command, Root: root, NonInteractive: true, API: "https://unreachable.invalid"})
+		_, err := r.run(Options{Command: command, Root: root, NonInteractive: command == "apply", API: "https://unreachable.invalid"})
 		if err == nil || !strings.Contains(err.Error(), "--recover") {
 			t.Fatal("pending state used or auth/network entered", err)
 		}
