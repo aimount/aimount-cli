@@ -108,8 +108,15 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		root.AddCommand(cmd)
 		return cmd
 	}
+	version := root.Flags().BoolP("version", "v", false, "Print the installed Aimount CLI version")
 	root.Args = noArgs
-	root.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+	root.RunE = func(cmd *cobra.Command, _ []string) error {
+		if *version {
+			o.Command = "version"
+			return nil
+		}
+		return cmd.Help()
+	}
 	auth := group("auth", "Sign in and manage local App authorization")
 	leaf(auth, "login", "Approve Project creation and App and Model credential management in your browser", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
 	leaf(auth, "logout", "Remove local authorization for the selected API", "")
@@ -231,6 +238,9 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		} else if o.Command != "completion" {
 			o.Command = "help"
 		}
+		return o, nil
+	}
+	if o.Command == "version" {
 		return o, nil
 	}
 	if o.Command == "link" && len(o.Args) > 0 {

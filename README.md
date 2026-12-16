@@ -19,7 +19,14 @@ make candidates       # Four CGO_ENABLED=0 binaries plus dist/SHA256SUMS
 make test             # Unit/process/native tests, race detector and vet
 ```
 
-Candidate preparation does not publish releases, tags, packages or deployments.
+Check the installed CLI offline with `aimount --version` or `aimount -v`.
+`aimount --version --json` reports the CLI version in `result.version`; the
+outer `version` is the automation protocol version. Go installs report the
+embedded module version. Builds without version metadata report `dev`.
+
+For release assets, run `make candidates VERSION=<tag>` with the intended tag
+(including the `v` prefix) so builds made before tagging show the release version
+rather than a Go pseudo-version. This does not publish a release or create a tag.
 
 ## Commands
 

@@ -103,6 +103,8 @@ func printText(out io.Writer, result Result, o Options) {
 		line("Create Projects", auth["project_create"] == true)
 	}
 	switch result.Command {
+	case "version":
+		fmt.Fprintln(out, "aimount", textValue(str(value["version"])))
 	case "auth login":
 		line("API", value["api"])
 		account()

@@ -144,6 +144,43 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 	}
 }
 
+func TestExecutableVersionOffline(t *testing.T) {
+	bin := buildBinary(t)
+	home := t.TempDir()
+	if err := os.Symlink("missing", filepath.Join(home, "aimount")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "PATH=/nonexistent", "AIMOUNT_API_URL=", "AIMOUNT_ACCESS_TOKEN="}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || stderr.Len() != 0 {
+			t.Fatalf("%v: %v, stderr=%q", args, err, &stderr)
+		}
+		return string(out)
+	}
+	var response struct {
+		Version int
+		Command string
+		OK      bool
+		Result  struct{ Version string }
+	}
+	if err := json.Unmarshal([]byte(run("--version", "--json")), &response); err != nil || response.Version != 1 || response.Command != "version" || !response.OK || response.Result.Version == "" {
+		t.Fatalf("invalid version envelope: %+v, %v", response, err)
+	}
+	for _, arg := range []string{"-v", "--version"} {
+		if got := run(arg); got != "aimount "+response.Result.Version+"\n" {
+			t.Errorf("%s: %q", arg, got)
+		}
+	}
+}
+
 func TestExecutableStandardHelp(t *testing.T) {
 	bin := buildBinary(t)
 	for _, args := range [][]string{nil, {"auth"}, {"auth", "-h"}, {"--help"}, {"help", "apply"}} {
