@@ -865,7 +865,6 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 			}
 			return object{"slug": slug, "archived": archived, "spec": maps.Clone(obj(doc["spec"]))}
 		}
-		projectModels := map[string]object{}
 		for _, f := range inv.models {
 			collect(&errs, func() {
 				path := "models/" + f
@@ -953,7 +952,6 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				}
 				sortConnections(connections)
 				s["connections"] = connections
-				projectModels[str(m["slug"])] = s
 				g.Models = append(g.Models, m)
 			})
 		}
@@ -1075,7 +1073,6 @@ func load(root string, env map[string]string, pull bool) (g graph, err error) {
 				path := "apps/" + f
 				a := parent(parsed[path], "app", path)
 				a["spec"] = appSpec(a["spec"], path)
-				validateModelPolicies(obj(a["spec"]), projectModels, path)
 				if loc, ok := obj(obj(parsed[path]["spec"])["tool_endpoint"])["var"]; ok {
 					g.inputs = append(g.inputs, stackInput{parent: a, locator: str(loc), url: obj(obj(a["spec"])["tool_endpoint"])})
 				}

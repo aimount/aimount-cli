@@ -84,21 +84,6 @@ func TestQuotaStackRoundTrip(t *testing.T) {
 	}
 }
 
-func TestQuotaPlanEffortWithRemoteModel(t *testing.T) {
-	root := t.TempDir()
-	for _, tc := range []struct {
-		policy string
-		valid  bool
-	}{
-		{"allowed: [high]", true}, {"allowed: [max]", false}, {"default: low", false},
-	} {
-		writeFiles(t, root, map[string]string{"apps/portal.yaml": strings.Replace(quotaApp, "allowed: [high]", tc.policy, 1)})
-		if _, err := load(root, nil, false); (err == nil) != tc.valid {
-			t.Errorf("%q: expected valid=%v: %v", tc.policy, tc.valid, err)
-		}
-	}
-}
-
 func TestQuotaInvalidConfiguration(t *testing.T) {
 	root := t.TempDir()
 	for _, tc := range [][2]string{
@@ -109,7 +94,7 @@ func TestQuotaInvalidConfiguration(t *testing.T) {
 		{"multiplier: 0.000001", "multiplier: 1, input: 2, output: 3"}, {"multiplier: 0.000001", "multiplier: '-1'"}, {"cached_input: 0", "cached_input: 0.0000001"}, {"input: 0.000001, output: 0", "input: 0"},
 		{"min_output_tokens: 16", "min_output_tokens: 0"}, {"min_output_tokens: 16", "min_output_tokens: 1025"}, {"      cost:", "      effort: {allowed: [high]}\n      cost:"},
 		{"provider: openai", "provider: openai_compatible\n      api: chat_completions\n      base_url: https://example.test\n      thinking: disabled"},
-		{", default: none", ""}, {"[none, high, max]", "[none, high, high]"}, {"[none, high, max]", "[none, high, turbo]"}, {"[none, high]", "[high, max]"}, {"[none, high]", "[none, low]"}, {"allowed: [none, high]", "default: high"}, {"[high]", "[max]"}, {"default: high", "default: max"}, {"default: high", "selectable: true"}, {"models: {fast:", "models: {ghost:"},
+		{", default: none", ""}, {"[none, high, max]", "[none, high, high]"}, {"[none, high, max]", "[none, high, turbo]"}, {"[none, high]", "[high, high]"}, {"[high]", "[unknown]"}, {"default: high", "selectable: true"}, {"models: {fast:", "models: {ghost:"},
 	} {
 		model, app := strings.Replace(quotaModel, tc[0], tc[1], 1), strings.Replace(quotaApp, tc[0], tc[1], 1)
 		if model == quotaModel && app == quotaApp {
@@ -118,41 +103,6 @@ func TestQuotaInvalidConfiguration(t *testing.T) {
 		writeFiles(t, root, map[string]string{"models/smart.yaml": model, "apps/portal.yaml": app})
 		if _, err := load(root, nil, false); err == nil {
 			t.Errorf("accepted %s -> %s", tc[0], tc[1])
-		}
-	}
-}
-
-func TestQuotaRouteCoverage(t *testing.T) {
-	root := t.TempDir()
-	model := strings.Replace(modelYAML, "  connections:", "  connections:\n    - slug: backup\n      name: Backup\n      provider: openai\n      model: test\n      cost: {input: 0, output: 1}\n      credentials: {api_key: {var: BACKUP}}", 1)
-	app := `version: 1
-kind: app
-slug: portal
-spec:
-  name: Portal
-  models:
-    - {model: smart, as: fixed, pricing: {input: 0, output: 0}}
-    - {model: smart, as: derived, pricing: {multiplier: 1}}
-  default_model: fixed
-  agents: [{agent: assistant}, {agent: form, models: [fixed]}]
-  quotas:
-    usage:
-      metric: price_usd
-      period: 1h
-`
-	for _, tc := range []struct {
-		extra string
-		valid bool
-	}{
-		{"", false},
-		{"      agents: [form]", true},
-		{"  plans: {only: {agents: {assistant: {input: false}}}}", true},
-		{"  plans: {only: {agents: {assistant: {models: {allowed: [fixed]}}}}}", true},
-		{"  plans: {only: {}}", false},
-	} {
-		writeFiles(t, root, map[string]string{"models/smart.yaml": model, "apps/portal.yaml": app + tc.extra})
-		if _, err := load(root, nil, false); (err == nil) != tc.valid {
-			t.Errorf("%q: expected valid=%v: %v", tc.extra, tc.valid, err)
 		}
 	}
 }

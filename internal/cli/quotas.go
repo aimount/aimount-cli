@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -128,111 +127,4 @@ func readEffort(from, to object, model bool, path string, remote bool) {
 		fail(path, "effort.default: required for multiple Model levels")
 	}
 	to["effort"] = m
-}
-
-// Resolve defaults for validation only. Never materialize inherited settings
-// in the graph: a later change to a parent must still reach its children.
-func narrowEffort(policy object, capabilities, offer []any, inherited string, path, field string) ([]any, string) {
-	if policy != nil && len(capabilities) == 0 {
-		fail(path, field+": Model does not declare effort")
-	}
-	if allowed := list(policy["allowed"]); allowed != nil {
-		for _, level := range allowed {
-			if !slices.Contains(capabilities, level) {
-				fail(path, field+".allowed: level not permitted by parent")
-			}
-		}
-		offer = allowed
-	}
-	if d := str(policy["default"]); d != "" {
-		if !slices.Contains(offer, any(d)) {
-			fail(path, field+".default: level outside effective list")
-		}
-		return offer, d
-	}
-	if len(offer) == 1 {
-		return offer, str(offer[0])
-	}
-	if inherited != "" && len(offer) > 1 && !slices.Contains(offer, any(inherited)) {
-		fail(path, field+".default: required when excluding inherited default")
-	}
-	return offer, inherited
-}
-
-func validateModelPolicies(app object, projectModels map[string]object, path string) {
-	models := obj(app["models"])
-	for _, key := range slices.Sorted(maps.Keys(models)) {
-		local := obj(models[key])
-		model := projectModels[str(obj(local["model"])["slug"])]
-		field := "spec.models." + key
-		// An explicit App offer constrains Plans even if only the server
-		// can resolve the Model capabilities and inherited default.
-		policy := obj(local["effort"])
-		offer, def := list(policy["allowed"]), str(policy["default"])
-		if model == nil && offer == nil {
-			continue
-		}
-		if model != nil {
-			parent := obj(model["effort"])
-			levels, d := list(parent["allowed"]), str(parent["default"])
-			var initial []any
-			if len(levels) > 0 {
-				if len(levels) == 1 {
-					d = str(levels[0])
-				}
-				initial = []any{d}
-			}
-			offer, def = narrowEffort(policy, levels, initial, d, path, field+".effort")
-		}
-		for plan, p := range obj(app["plans"]) {
-			rule := obj(obj(obj(p)["models"])[key])
-			if rule != nil {
-				narrowEffort(obj(rule["effort"]), offer, offer, def, path, "spec.plans."+plan+".models."+key+".effort")
-			}
-		}
-		if model["cost"] != nil {
-			continue
-		}
-		for _, c := range objects(model["connections"]) {
-			if c["enabled"] == false || c["cost"] != nil {
-				continue
-			}
-			if quota := requiresCost(app, key, obj(local["pricing"])); quota != "" {
-				fail(path, field+": missing cost for Connection "+str(c["slug"])+" required by Quota "+quota)
-			}
-			break
-		}
-	}
-}
-
-func requiresCost(app object, key string, pricing object) string {
-	plans := obj(app["plans"])
-	for agent, raw := range obj(app["agents"]) {
-		if allowed := list(obj(raw)["models"]); allowed != nil && !slices.Contains(allowed, any(key)) {
-			continue
-		}
-		// With Plans, at least one must allow this Agent/Model pair.
-		permitted := len(plans) == 0
-		for _, p := range plans {
-			rule := obj(obj(obj(p)["agents"])[agent])
-			allowed := list(obj(rule["models"])["allowed"])
-			if rule["input"] != false && (allowed == nil || slices.Contains(allowed, any(key))) {
-				permitted = true
-				break
-			}
-		}
-		if !permitted {
-			continue
-		}
-		for k, raw := range obj(app["quotas"]) {
-			q := obj(raw)
-			if q["metric"] == "requests" || q["metric"] == "price_usd" && pricing["input"] != nil {
-				continue
-			}
-			if scoped := list(q["agents"]); scoped == nil || slices.Contains(scoped, any(agent)) {
-				return k
-			}
-		}
-	}
-	return ""
 }

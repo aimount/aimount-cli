@@ -411,7 +411,10 @@ Rates are USD per million tokens. A Connection's `cost` replaces the whole
 Model card. Each card needs `input` and `output`; cache rates default to input,
 `reasoning` to output. Local Model `pricing` is a full card, a `multiplier` of
 cost, or omitted to use cost. Monetary Quotas need rates on **every** eligible
-route, including fallback. Independent price-only tracking needs no provider
+route, including fallback. The API checks route coverage and effort inheritance
+across the complete graph during plan and apply. `missing_quota_cost` points to
+the Connection by index; `invalid_effort` identifies the App models or plans
+collection whose override conflicts with its parent. Independent price-only tracking needs no provider
 cost. Use plain decimals or quoted digits (up to six fractional digits, 32
 characters, no exponents or signs). The CLI sends exact strings for USD limits,
 rates and multipliers, and integers for requests and tokens. `min_output_tokens`
