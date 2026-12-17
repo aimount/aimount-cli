@@ -6,10 +6,24 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 )
+
+// Release artifacts can be built before their tag exists. Go installs carry the module version.
+var releaseVersion string
+
+func installedVersion() string {
+	if releaseVersion != "" {
+		return releaseVersion
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
 
 // Main renders one version-1 envelope in JSON mode and returns its process exit.
 func Main(ctx context.Context, args []string, env map[string]string, in *os.File, out, errOut io.Writer) int {
@@ -19,14 +33,17 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 		out = terminalOutput(out)
 		errOut = terminalOutput(errOut)
 	}
-	if o.Verbose && o.Output != "json" && selected && o.Help == "" {
+	if o.Verbose && o.Output != "json" && selected && o.Help == "" && o.Command != "version" {
 		fmt.Fprintf(errOut, "Command: %s; interactive: %t; directory: %s\n", textValue(o.Command), !o.NonInteractive, textValue(o.Root))
 	}
 	var result Result
 	if e == nil {
-		if o.Help != "" {
+		switch {
+		case o.Help != "":
 			result = Result{Command: o.Command, Value: o.Help, Warnings: []string{}}
-		} else {
+		case o.Command == "version":
+			result = Result{Command: o.Command, Value: object{"version": installedVersion()}, Warnings: []string{}}
+		default:
 			r := runner{ctx: ctx, in: in, errOut: errOut, env: env}
 			result, e = r.run(o)
 		}
@@ -45,7 +62,15 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 				if _, override := env["AIMOUNT_PROJECT"]; result.Command == "link" && !override {
 					o.Project = ""
 				}
-				printText(out, result, o)
+				if result.Command == "plan" || result.Command == "project list" || result.Command == "org list" {
+					var text strings.Builder
+					printText(&text, result, o)
+					if _, err := pageText(ctx, in, out, env, o, text.String(), false); err != nil {
+						return printFailure(o, true, args, err, out, errOut)
+					}
+				} else {
+					printText(out, result, o)
+				}
 			}
 			for _, w := range result.Warnings {
 				fmt.Fprintln(errOut, "Warning: "+textValue(w))
@@ -53,7 +78,12 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 		}
 		return 0
 	}
-	if result.Project != nil && o.Output != "json" {
+	if result.API != defaultAPI && result.API != "" && o.API == "" {
+		o.API = result.API
+	}
+	if o.Output != "json" && o.Command == "plan" && result.Project != nil {
+		result.writeStackTarget(errOut, o)
+	} else if result.Project != nil && o.Output != "json" && o.Command != "apply" && o.Command != "pull" {
 		fmt.Fprintln(errOut, "Project:", projectLabel(result.Project, o.Verbose))
 	}
 	return printFailure(o, selected, args, e, out, errOut)

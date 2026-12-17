@@ -20,7 +20,10 @@ import (
 	"golang.org/x/net/idna"
 )
 
+const defaultAPI = "https://api.aimount.io"
+
 type Options struct {
+	NoPager, APIFlag, ProjectFlag                bool
 	ProjectName, ProjectSlug                     string
 	Command                                      string
 	Help                                         string
@@ -170,7 +173,8 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if o.Recover || o.Command == "unlink" {
 		return o, nil // Offline recovery needs common local options, not a remote target.
 	}
-	if explicit["api-url"] {
+	o.APIFlag, o.ProjectFlag = explicit["api-url"], explicit["project"]
+	if o.APIFlag {
 		o.API, err = normalizeAPI(o.API)
 	} else if v, ok := env["AIMOUNT_API_URL"]; ok {
 		if strings.TrimSpace(v) == "" {
@@ -181,15 +185,14 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if err != nil {
 		return o, err
 	}
-	usesProject := o.Command != "auth" && o.Command != "org" && o.Command != "project"
-	if v, ok := env["AIMOUNT_PROJECT"]; ok && usesProject && !explicit["project"] {
+	if v, ok := env["AIMOUNT_PROJECT"]; ok && usesBinding(o) && !explicit["project"] {
 		if strings.TrimSpace(v) == "" {
 			return o, errors.New("AIMOUNT_PROJECT is empty")
 		}
 		o.Project = v
 	}
-	if o.Project != "" && !validProjectSelector(o.Project) {
-		return o, errors.New("expected a Project slug, org/project or id:prj_…")
+	if o.Project != "" && !validProjectSelector(o.Project) && !(o.Command == "link" && len(o.Args) == 1 && !o.NonInteractive && nameRE.MatchString(o.Project)) {
+		return o, errors.New("specify org/project or id:prj_…; short slugs are only for interactive link")
 	}
 	if o.Organization != "" && !validSelector(o.Organization, "org") {
 		return o, errors.New("expected an Organization slug or id:org_…")
@@ -342,6 +345,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	connection := strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
 	replace := connection && method == "POST" && strings.HasSuffix(path, "/replace-key")
 	credential := credentialCollection(path)
+	resolving := method == "GET" && strings.HasPrefix(path, "/v0/resolve?")
 	creatingProject := method == "POST" && strings.HasPrefix(path, "/v0/organizations/") && strings.HasSuffix(path, "/projects")
 	mutation := creatingProject || method == "POST" && strings.HasSuffix(path, "/stack/apply")
 	planning := method == "POST" && strings.HasSuffix(path, "/stack/plan")
@@ -398,7 +402,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			return bad(s, "invalid_response")
 		}
 		// Reject ambiguous credential identities, names and conflict details.
-		strict := creatingProject || connection || credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
+		strict := resolving || creatingProject || connection || credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
 		v, err = decodeJSON(raw, strict)
 		if err != nil {
 			return bad(s, "invalid_response")
@@ -480,6 +484,9 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 				return bad(s, "invalid_response")
 			}
 		}
+	}
+	if resolving && s != http.StatusOK {
+		return bad(s, "invalid_response")
 	}
 	if creatingProject {
 		if s != http.StatusCreated || validateDiscoveryResource(m, "prj") != nil || m["status"] != "active" || path != "/v0/organizations/"+str(m["organization_id"])+"/projects" {
@@ -565,6 +572,14 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 				return bad(s, "invalid_response")
 			}
 			projected := fields(r, "kind", "slug", "id", "operation", "archived", "runtime_cascade")
+			if slices.Contains([]string{"DELETE", "ARCHIVE", "RESTORE"}, str(r["operation"])) {
+				if name, ok := r["display_name"].(string); ok {
+					projected["display_name"] = name
+				}
+				if r["kind"] == "tool" && contractRE.MatchString(str(r["current_contract"])) && (r["contract_type"] == "client" || r["contract_type"] == "server_webhook") {
+					projected["contract_type"], projected["current_contract"] = r["contract_type"], r["current_contract"]
+				}
+			}
 			if v, present := r["env_endpoint_changed"]; present {
 				changed, ok := v.(bool)
 				if !ok || (changed && (r["kind"] != "app" || (r["operation"] != "UPDATE" && r["operation"] != "CREATE"))) {
@@ -654,38 +669,37 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 		if !idValid(str(m["id"]), "prj") || str(m["id"]) != strings.TrimPrefix(path, "/v0/projects/") || str(m["status"]) == "" {
 			return bad(s, "invalid_response")
 		}
-		if e := validateDiscoveryResource(m, "prj"); e != nil {
-			return bad(s, "invalid_response")
-		}
-		return fields(m, "id", "organization_id", "slug", "name", "created_at", "updated_at", "version", "status", "deleted_at", "restore_until"), nil
+		return discoveryProject(m)
 	}
-	if method == "GET" && (path == "/v0/organizations" || strings.HasPrefix(path, "/v0/organizations?cursor=") || strings.HasPrefix(path, "/v0/organizations/")) {
-		if strings.Contains(strings.Split(path, "?")[0], "/projects") || path == "/v0/organizations" || strings.HasPrefix(path, "/v0/organizations?cursor=") {
-			a, ok := m["items"].([]any)
-			if !ok {
+	base, _, _ := strings.Cut(path, "?")
+	if method == "GET" && (base == "/v0/projects" || base == "/v0/organizations" || strings.HasPrefix(base, "/v0/organizations/")) {
+		if base != "/v0/organizations" && !strings.HasSuffix(base, "/projects") {
+			if validateDiscoveryResource(m, "org") != nil || m["id"] != strings.TrimPrefix(base, "/v0/organizations/") {
 				return bad(s, "invalid_response")
 			}
-			out := []any{}
-			prefix := "org"
-			if strings.Contains(path, "/projects") {
-				prefix = "prj"
-			}
-			for _, v := range a {
-				r := obj(v)
-				if e := validateDiscoveryResource(r, prefix); e != nil {
+			return fields(m, "id", "slug", "name", "created_at", "updated_at", "version", "role"), nil
+		}
+		items, ok := m["items"].([]any)
+		if _, valid := pageCursor(m); !ok || !valid {
+			return bad(s, "invalid_response")
+		}
+		out := make([]any, 0, len(items))
+		for _, v := range items {
+			item := obj(v)
+			if base == "/v0/organizations" {
+				if validateDiscoveryResource(item, "org") != nil {
 					return bad(s, "invalid_response")
 				}
-				out = append(out, fields(r, "id", "slug", "organization_id", "name", "created_at", "updated_at", "version", "status", "deleted_at", "restore_until", "role"))
+				out = append(out, fields(item, "id", "slug", "name", "created_at", "updated_at", "version", "role"))
+				continue
 			}
-			if _, ok := pageCursor(m); !ok {
+			project, err := discoveryProject(item)
+			if err != nil || project["status"] != "active" || base != "/v0/projects" && base != "/v0/organizations/"+str(project["organization_id"])+"/projects" {
 				return bad(s, "invalid_response")
 			}
-			return object{"items": out, "next_cursor": m["next_cursor"]}, nil
+			out = append(out, project)
 		}
-		if e := validateDiscoveryResource(m, "org"); e != nil || str(m["id"]) != strings.TrimPrefix(path, "/v0/organizations/") {
-			return bad(s, "invalid_response")
-		}
-		return fields(m, "id", "slug", "name", "created_at", "updated_at", "version", "role"), nil
+		return object{"items": out, "next_cursor": m["next_cursor"]}, nil
 	}
 	return m, nil
 }
@@ -865,6 +879,16 @@ func projectReadSet(m object) (object, error) {
 	}
 	return out, nil
 }
+func discoveryProject(m object) (object, error) {
+	owner := fields(obj(m["organization"]), "id", "slug", "name")
+	if validateDiscoveryResource(m, "prj") != nil || validateDiscoveryResource(owner, "org") != nil || owner["id"] != m["organization_id"] {
+		return nil, &APIError{Status: 200, Code: "invalid_response"}
+	}
+	project := fields(m, "id", "organization_id", "slug", "name", "created_at", "updated_at", "version", "status", "deleted_at", "restore_until")
+	project["organization"] = owner
+	return project, nil
+}
+
 func validateDiscoveryResource(m object, prefix string) error {
 	if m == nil || !idValid(str(m["id"]), prefix) || !nameRE.MatchString(str(m["slug"])) || strings.TrimSpace(str(m["name"])) == "" {
 		return errors.New("invalid_response")
@@ -877,7 +901,7 @@ func validateDiscoveryResource(m object, prefix string) error {
 		}
 	}
 	if v, ok := m["version"]; ok {
-		if _, ok := exactInt(v, maxSafe, 1); !ok {
+		if _, ok := exactInt(v, math.MaxInt64, 1); !ok {
 			return errors.New("invalid_response")
 		}
 	}

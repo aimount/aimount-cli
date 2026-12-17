@@ -200,11 +200,7 @@ func TestLocalStateSymlinkMalformedAndFreshAuthRefusal(t *testing.T) {
 	if string(b) != "untouched" {
 		t.Fatal("outside changed")
 	}
-	config := filepath.Join(dir, "config.json")
-	os.WriteFile(config, []byte(`{"contexts":{"https://api.example":{"user_id":"usr_0123456789ABCDEF","organization_id":"foreign","token":"private"}}}`), 0600)
-	if _, e := readState(config, "config"); e == nil {
-		t.Fatal("invalid context accepted")
-	}
+
 }
 
 func TestCancelledAuthCannotPublish(t *testing.T) {

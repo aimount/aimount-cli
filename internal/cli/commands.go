@@ -16,11 +16,13 @@ import (
 )
 
 type Result struct {
-	Command  string
-	Value    any
-	Warnings []string
-	Next     string
-	Project  object // Resolved context for human output, never part of the JSON envelope.
+	Command         string
+	Value           any
+	Warnings        []string
+	Next            string
+	API             string
+	OverrideWarning string
+	Project         object // Resolved context for human output, never part of the JSON envelope.
 }
 type runner struct {
 	ctx    context.Context
@@ -100,7 +102,11 @@ func (r *runner) selectItem(items []any, message string, o Options, single bool)
 	for i, v := range items {
 		m := obj(v)
 		label := m["name"]
-		fmt.Fprintf(r.errOut, "%d. %s (%s)\n", i+1, wire(label), wire(m["id"]))
+		if m["slug"] != nil {
+			fmt.Fprintf(r.errOut, "%d. %s\n", i+1, projectLabel(m, o.Verbose))
+		} else {
+			fmt.Fprintf(r.errOut, "%d. %s (%s)\n", i+1, wire(label), wire(m["id"]))
+		}
 	}
 	s, e := r.ask(message+" (empty cancels):", o)
 	if e != nil {
@@ -266,7 +272,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return finish("pull", object{"recovered": true, "files": []string{}})
 		}
 		if err := noPendingPull(o.Root); err != nil {
-			if o.NonInteractive {
+			if o.NonInteractive || o.Command == "plan" {
 				return result, err
 			}
 			if e := r.confirm("Interrupted pull in "+textValue(o.Root)+". Recover local files before continuing?", o, false); e != nil {
@@ -286,7 +292,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return finish("unlink", object{"unlinked": false})
 		}
 		defer root.Close()
-		removed, err := updateBinding(root, "", "")
+		removed, err := updateBinding(r.ctx, root, nil, nil)
 		if err != nil {
 			return result, err
 		}
@@ -296,23 +302,32 @@ func (r *runner) run(o Options) (Result, error) {
 	if e != nil {
 		return result, e
 	}
-	configPath, authPath := filepath.Join(directory, "config.json"), filepath.Join(directory, "auth.json")
-	config := object{}
-	if o.API == "" || o.Project != "" && nameRE.MatchString(o.Project) || slices.Contains([]string{"auth", "org", "project", "status", "link"}, o.Command) {
-		config, e = readState(configPath, "config")
+	authPath := filepath.Join(directory, "auth.json")
+	var bindingRoot *os.File
+	var binding object
+	if usesBinding(o) || o.Command == "project" && o.Args[0] == "list" {
+		bindingRoot, e = openStackDirectory(o.Root)
+		if e != nil {
+			return result, e
+		}
+		if bindingRoot != nil {
+			defer bindingRoot.Close()
+		}
+		binding, e = currentBinding(bindingRoot)
 		if e != nil {
 			return result, e
 		}
 	}
-	api := o.API
-	if api == "" {
-		value := "https://api.aimount.io"
-		if v, ok := config["api_url"]; ok {
-			value = str(v)
-		}
-		api, e = normalizeAPI(value)
-		if e != nil {
-			return result, e
+	api, e := o.targetAPI(binding, r.env)
+	if e != nil {
+		return result, e
+	}
+	result.API = api
+	implicitCustom := api != defaultAPI && o.API == ""
+	if implicitCustom {
+		o.API = api // Recovery hints for auth and discovery must use this installation too.
+		if o.FromEnv != "" {
+			return result, explicitAPIRequired()
 		}
 	}
 	_, explicitToken := r.env["AIMOUNT_ACCESS_TOKEN"]
@@ -364,214 +379,142 @@ func (r *runner) run(o Options) (Result, error) {
 			return bad("interactive_login_required", "Supply AIMOUNT_ACCESS_TOKEN or run in an interactive terminal: "+o.suggest("auth login", ""))
 		}
 		previousUser := str(obj(identity["principal"])["user_id"])
-		token, e = deviceLogin(r.ctx, api, r.errOut)
+		grant, e := deviceLogin(r.ctx, api, r.errOut)
 		if e != nil {
 			return result, e
 		}
+		// A local failure cannot undo Device issuance. Preserve the original exit category.
+		unsaved := func(err error) (Result, error) { return result, fmt.Errorf("%w. %s", err, revokeHint(grant.patID)) }
 		if r.ctx.Err() != nil {
-			return result, commandError("cancelled", "Device login cancelled; no local publication", 3)
+			return unsaved(commandError("cancelled", "Device login cancelled; no local publication", 3))
 		}
-		client = newClient(api, token)
+		client = newClient(api, grant.token)
 		defer client.http.CloseIdleConnections()
 		identity, e = client.request(r.ctx, "GET", "/v0/auth/identity", "", "")
-		if e != nil {
-			return result, e
-		}
 		if r.ctx.Err() != nil {
-			return result, commandError("cancelled", "Device login cancelled; no local publication", 3)
+			return unsaved(commandError("cancelled", "Device login cancelled; no local publication", 3))
+		}
+		if e != nil {
+			return unsaved(e)
+		}
+		if id := str(obj(identity["authentication"])["pat_id"]); idValid(id, "pat") {
+			grant.patID = id
 		}
 		if !hasCLIGrants(identity) {
-			return bad("device_consent_required", "Device login did not grant all requested permissions; saved authorization was not replaced")
+			return unsaved(commandError("device_consent_required", "Device login did not grant all requested permissions; saved authorization was not replaced", 1))
 		}
 		if previousUser != "" && previousUser != obj(identity["principal"])["user_id"] {
-			return bad("account_changed", "Device consent came from a different account; saved authorization was not replaced")
+			return unsaved(commandError("account_changed", "Device consent came from a different account; saved authorization was not replaced", 1))
 		}
-		if e = updateAuthContext(r.ctx, authPath, api, token, false, &savedToken); e != nil {
-			return result, e
+		if e = updateAuthContext(r.ctx, authPath, api, grant.token, false, &savedToken); e != nil {
+			return unsaved(e)
 		}
-		prior := obj(obj(config["contexts"])[api])
-		orgs, e := client.pages(r.ctx, "/v0/organizations")
-		if e != nil {
-			return result, e
-		}
-		var chosen object
-		if prior["user_id"] == obj(identity["principal"])["user_id"] {
-			for _, v := range orgs {
-				if obj(v)["id"] == prior["organization_id"] {
-					chosen = obj(v)
-					break
-				}
-			}
-		}
-		if chosen == nil {
-			chosen, e = r.selectItem(orgs, "Choose Organization", o, true)
-			if e != nil {
-				return result, e
-			}
-		}
-		contexts := obj(config["contexts"])
-		if contexts == nil {
-			contexts = object{}
-			config["contexts"] = contexts
-		}
-		context := object{"user_id": obj(identity["principal"])["user_id"]}
-		if chosen != nil {
-			context["organization_id"] = chosen["id"]
-		}
-		contexts[api] = context
-		if e = atomicJSON(configPath, config); e != nil {
-			return result, e
-		}
-		if chosen == nil {
-			result.Warnings = append(result.Warnings, "Ask for an Organization invitation in Aimount Cloud, then run "+o.suggest("org switch", ""))
-		} else {
-			result.Next = o.suggest("link", "")
-		}
-		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "organization": chosen})
+		result.Next = o.linkHint(api, "")
+		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "credential_source": "saved PAT"})
 	}
 	if token == "" || str(obj(identity["principal"])["user_id"]) == "" {
-		return bad("authentication_required", "Supply AIMOUNT_ACCESS_TOKEN or run: "+o.suggest("auth login", ""))
-	}
-	organization := ""
-	context := obj(obj(config["contexts"])[api])
-	if context["user_id"] == obj(identity["principal"])["user_id"] {
-		organization = str(context["organization_id"])
+		return bad("authentication_required", "Not signed in. Run: "+o.suggest("auth login", ""))
 	}
 	if login {
-		if organization != "" {
-			result.Next = o.suggest("link", "")
-		}
+		result.Next = o.linkHint(api, "")
 		return finish("auth login", object{"api": api, "identity": identity, "credential_source": source})
 	}
-	if o.Command == "org" && o.Args[0] == "list" {
+	if o.Command == "org" {
 		items, err := client.pages(r.ctx, "/v0/organizations")
 		if err != nil {
 			return result, err
 		}
-		return finish("org list", object{"api": api, "organization_id": nullable(organization), "items": items})
+		return finish("org list", object{"api": api, "items": items})
 	}
-	if o.Organization != "" {
-		organization, e = client.orgID(r.ctx, o, o.Organization)
-		if e != nil {
-			return result, e
-		}
-	}
-	if o.Command == "org" && o.Args[0] == "switch" {
-		var chosen object
-		if o.Organization != "" {
-			chosen, e = client.request(r.ctx, "GET", "/v0/organizations/"+organization, "", "")
-		} else {
-			var items []any
-			items, e = client.pages(r.ctx, "/v0/organizations")
-			if e == nil {
-				chosen, e = r.selectItem(items, "Choose Organization", o, false)
-			}
-		}
-		if e != nil {
-			return result, e
-		}
-		if chosen == nil {
-			return bad("organization_required", "Obtain Organization access in Aimount Cloud, then run: "+o.suggest("org switch", ""))
-		}
-		if !idValid(str(chosen["id"]), "org") {
-			return result, &APIError{Status: 200, Code: "invalid_response"}
-		}
-		contexts := obj(config["contexts"])
-		if contexts == nil {
-			contexts = object{}
-			config["contexts"] = contexts
-		}
-		contexts[api] = object{"user_id": obj(identity["principal"])["user_id"], "organization_id": chosen["id"]}
-		config["api_url"] = api
-		if e = atomicJSON(configPath, config); e != nil {
-			return result, e
-		}
-		return finish("org switch", object{"api": api, "organization": chosen})
-	}
-	if o.Command == "project" && o.Args[0] == "create" {
-		project, err := r.createProject(client, identity, organization, o)
-		if err != nil {
-			return result, err
-		}
-		return finish("project create", object{"api": api, "organization_id": organization, "project": project})
-	}
-	var bindingRoot *os.File
-	binding := object{}
-	if !(o.Project != "" && !slices.Contains([]string{"status", "link", "project"}, o.Command)) {
-		bindingRoot, e = openStackDirectory(o.Root)
-		if e != nil {
-			return result, e
-		}
-		if bindingRoot != nil {
-			defer bindingRoot.Close()
-		}
-		binding, e = currentBinding(bindingRoot)
-		if e != nil {
-			return result, e
-		}
+	if o.Output != "json" && api != defaultAPI && (o.Command == "link" || o.Command == "project" && o.Args[0] == "create") && !o.NonInteractive {
+		fmt.Fprintln(r.errOut, "API:", textValue(api))
 	}
 	if o.Command == "project" {
-		if organization == "" {
-			return bad("organization_required", "Specify --org or run: "+o.suggest("org switch", ""))
+		if o.Args[0] == "create" {
+			project, err := r.createProject(client, identity, nil, o)
+			if err != nil {
+				return result, err
+			}
+			return finish("project create", object{"api": api, "organization_id": project["organization_id"], "project": project})
 		}
-		items, e := client.projects(r.ctx, o, organization)
-		if e != nil {
-			return result, e
-		}
-		return finish("project list", object{"api": api, "organization_id": organization, "items": items, "saved_project": binding["project_id"]})
-	}
-	selected := projectTarget{id: str(binding["project_id"])}
-	if o.Project != "" {
-		selected, e = client.resolveProject(r.ctx, o, organization)
-		if e != nil {
-			return result, e
-		}
-	} else if o.Command == "link" {
-		if organization == "" {
-			return bad("organization_required", "Specify org/project or run: "+o.suggest("org switch", ""))
-		}
-		items, e := client.projects(r.ctx, o, organization)
-		if e != nil {
-			return result, e
-		}
-		chosen, e := r.pickProject(items, obj(identity["authentication"])["project_create"] == true, organization, o)
-		if e != nil {
-			return result, e
-		}
-		if chosen == nil {
-			chosen, e = r.createProject(client, identity, organization, o)
+		var organization string
+		if o.Organization != "" {
+			organization, e = client.organizationID(r.ctx, o, o.Organization)
 			if e != nil {
 				return result, e
 			}
-			fmt.Fprintf(r.errOut, "Created Project %s. If linking does not complete, run: %s\n", chosen["id"], o.suggest("link id:"+str(chosen["id"]), ""))
 		}
-		selected = projectTarget{id: str(chosen["id"]), organization: organization}
+		items, err := client.projects(r.ctx, o, organization)
+		if err != nil {
+			return result, err
+		}
+		return finish("project list", object{"api": api, "items": items, "saved_project": binding["project_id"], "saved_api": binding["api_url"]})
+	}
+	saved := str(binding["project_id"])
+	if binding["api_url"] != api {
+		saved = ""
+	}
+	selected := projectTarget{id: saved}
+	if o.Project != "" || o.Command == "link" {
+		selected, e = r.resolveProject(client, o, identity, saved)
+		if e != nil {
+			return result, e
+		}
 	}
 	projectID := selected.id
+	if selected.created {
+		defer func() {
+			if result.Value == nil {
+				fmt.Fprintln(r.errOut, "Project created but not linked. Run:", o.linkHint(api, "id:"+projectID))
+			}
+		}()
+	}
 	if projectID == "" {
 		if o.Command == "status" {
-			return finish("status", object{"api": api, "identity": identity, "credential_source": source, "dir": o.Root, "organization_id": nullable(organization), "saved_project": binding["project_id"], "project": nil})
+			return finish("status", object{"api": api, "identity": identity, "credential_source": source, "dir": o.Root, "saved_project": binding["project_id"], "saved_api": binding["api_url"], "project": nil})
 		}
-		return bad("project_required", "No Project selected. Specify --project or run: "+o.suggest("link", ""))
+		return bad("project_required", "No Project selected. Specify --project or run: "+o.linkHint(api, ""))
 	}
 	if !idValid(projectID, "prj") {
 		return result, &APIError{Status: 200, Code: "invalid_response"}
 	}
 	project, e := client.request(r.ctx, "GET", "/v0/projects/"+projectID, "", "")
+	if r.ctx.Err() != nil {
+		return result, commandError("cancelled", "Cancelled", 3)
+	}
 	if e != nil {
 		if failure, ok := e.(*APIError); ok && (failure.Status == 403 || failure.Status == 404) {
 			next := "org list"
 			if selected.organization != "" {
 				next = "project list --org id:" + selected.organization
 			}
-			return result, fmt.Errorf("Project %s: %w Check access with: %s", projectID, failure, o.suggest(next, ""))
+			return result, fmt.Errorf("Project: %w Check access with: %s", failure, o.suggest(next, ""))
 		}
 		return result, e
+	}
+	if selected.organization != "" && selected.organization != project["organization_id"] {
+		return result, &APIError{Status: 200, Code: "invalid_response"}
 	}
 	if project["status"] != "active" {
 		return bad("project_unavailable", "Target Project is inactive")
 	}
 	result.Project = project
+	differs := binding["project_id"] != nil && saved != projectID
+	if differs && slices.Contains([]string{"status", "plan", "apply", "pull", "link"}, o.Command) {
+		var linked string
+		if saved != "" && (o.Command == "apply" || o.Command == "link" || o.Command == "pull") {
+			// Only actions need the previous label. Never query a different installation for it.
+			previous, err := client.request(r.ctx, "GET", "/v0/projects/"+saved, "", "")
+			if r.ctx.Err() != nil {
+				return result, commandError("cancelled", "Cancelled", 3)
+			}
+			linked = "Unavailable"
+			if err == nil && previous["status"] == "active" {
+				linked = qualifiedName(previous)
+			}
+		}
+		result.OverrideWarning = targetWarning(api, str(binding["api_url"]), linked, project)
+	}
 	projectSource := "local binding"
 	if o.Project != "" {
 		projectSource = "--project/AIMOUNT_PROJECT"
@@ -584,13 +527,16 @@ func (r *runner) run(o Options) (Result, error) {
 		v := maps.Clone(target)
 		v["identity"] = identity
 		v["dir"] = o.Root
-		v["organization_id"] = nullable(organization)
+		v["saved_api"] = binding["api_url"]
 		v["saved_project"] = binding["project_id"]
 		return finish("status", v)
 	}
 	if o.Command == "model" {
 		if obj(identity["authentication"])["model_credentials"] != true {
 			return bad("model_credentials_required", "Use a token granted Model credential management or unset AIMOUNT_ACCESS_TOKEN and run: "+o.suggest("auth login", ""))
+		}
+		if o.Args[0] != "info" && o.Output != "json" {
+			writeTarget(r.errOut, api, project, o)
 		}
 		v, err := r.model(client, o, projectID)
 		if err != nil {
@@ -625,6 +571,10 @@ func (r *runner) run(o Options) (Result, error) {
 		if o.Command == "app" {
 			return finish("app info", object{"app_id": app, "selector": slug, "project": project, "api": api})
 		}
+		if o.Output != "json" && o.Args[0] != "list" {
+			writeTarget(r.errOut, api, project, o)
+			fmt.Fprintln(r.errOut, "App:", textValue(slug))
+		}
 		v, e := r.manageAppCredentials(client, o, projectID, app)
 		if e != nil {
 			return result, e
@@ -635,30 +585,35 @@ func (r *runner) run(o Options) (Result, error) {
 		return finish(o.Command+" "+o.Args[0], v)
 	}
 	if o.Command == "link" {
-		if binding["project_id"] != projectID {
-			if binding["project_id"] != nil {
-				if e = r.confirm("Replace Project "+wire(binding["project_id"])+" with "+wire(projectID)+"?", o, o.Yes); e != nil {
-					return result, e
-				}
+		if differs {
+			if o.Output != "json" {
+				fmt.Fprint(r.errOut, result.OverrideWarning)
 			}
-			if bindingRoot == nil {
-				if e = os.MkdirAll(o.Root, 0700); e != nil {
-					return bad("binding_unavailable", "Cannot create Stack directory")
-				}
-				bindingRoot, e = openStackDirectory(o.Root)
-				if e != nil || bindingRoot == nil {
-					return bad("binding_unavailable", "Cannot open Stack directory")
-				}
-				defer bindingRoot.Close()
-			}
-			if _, e = updateBinding(bindingRoot, str(binding["project_id"]), projectID); e != nil {
+			if e = r.confirm("Replace this directory binding?", o, o.Yes); e != nil {
 				return result, e
 			}
-			if ignoreBinding(bindingRoot) != nil {
-				result.Warnings = append(result.Warnings, ".gitignore could not be updated; binding was saved")
+		}
+		if bindingRoot == nil {
+			if e = os.MkdirAll(o.Root, 0700); e != nil {
+				return bad("binding_unavailable", "Cannot create Stack directory")
 			}
+			bindingRoot, e = openStackDirectory(o.Root)
+			if e != nil || bindingRoot == nil {
+				return bad("binding_unavailable", "Cannot open Stack directory")
+			}
+			defer bindingRoot.Close()
+		}
+		changed, err := updateBinding(r.ctx, bindingRoot, binding, object{"api_url": api, "project_id": projectID})
+		if err != nil {
+			return result, err
+		}
+		if changed && ignoreBinding(bindingRoot) != nil {
+			result.Warnings = append(result.Warnings, ".gitignore could not be updated; binding was saved")
 		}
 		return finish("link", target)
+	}
+	if o.Output != "json" && (o.Command == "apply" || o.Command == "pull") {
+		result.writeStackTarget(r.errOut, o)
 	}
 	if o.Command == "pull" {
 		var baseline object
@@ -689,7 +644,7 @@ func (r *runner) run(o Options) (Result, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := r.reviewPull(o, api, project, local.files, files); err != nil {
+			if err := r.reviewPull(o, local.files, files); err != nil {
 				return nil, err
 			}
 			return files, nil
@@ -724,11 +679,7 @@ func (r *runner) run(o Options) (Result, error) {
 	if e != nil {
 		return result, e
 	}
-	plan, e := r.planStack(o, client, path, loaded, project)
-	if e != nil {
-		return result, e
-	}
-	needed, e := requiredInputs(loaded, plan, r.env)
+	plan, needed, e := r.planStack(o, client, path, loaded, project, implicitCustom)
 	if e != nil {
 		return result, e
 	}
@@ -738,41 +689,11 @@ func (r *runner) run(o Options) (Result, error) {
 	if o.Command != "apply" {
 		return bad("command_invalid", "Unsupported command")
 	}
-	if !o.Prune {
-		var deletions []string
-		for _, change := range objects(plan["changes"]) {
-			if change["operation"] == "DELETE" {
-				deletions = append(deletions, str(change["kind"])+"/"+str(change["slug"]))
-			}
-		}
-		if len(deletions) > 0 {
-			return result, commandError("stack_prune_required", "Would delete "+strings.Join(deletions, ", ")+". Review with "+o.suggest("plan", projectID)+". Only if intended, run: "+o.suggest("apply --prune", projectID), 1)
-		}
-	}
-	if o.RequireEmpty {
-		readSet := obj(plan["read_set"])
-		// Credential conditions can represent new keys, not existing Stack state.
-		if len(list(readSet["resources"])) != 0 || len(list(readSet["bindings"])) != 0 {
-			return result, commandError("stack_not_empty", "Project already has Stack resources or bindings; apply was not sent", 2)
-		}
-		if len(list(plan["changes"])) == 0 {
-			return bad("stack_plan_empty", "The empty Project plan contains no changes; apply was not sent")
-		}
-	}
-	if o.Output == "text" {
-		if preview := semantic(plan, o.Verbose); preview != "" {
-			fmt.Fprintf(r.errOut, "API: %s\nProject: %s\n", textValue(api), projectLabel(project, true))
-			if o.Prune {
-				fmt.Fprintln(r.errOut, "Whole Project: --prune allows irreversible deletion of omitted resources, even from a partial directory.")
-			}
-			fmt.Fprint(r.errOut, preview)
-		}
-	}
 	if e = checkRequired(needed, r.env, o.NonInteractive); e != nil {
 		return result, e
 	}
 	if len(list(plan["changes"])) > 0 {
-		if e = r.confirm("Apply this complete Project plan?", o, o.Yes); e != nil {
+		if e = r.confirm("Apply these changes?", o, o.Yes); e != nil {
 			return result, e
 		}
 	}
@@ -798,7 +719,7 @@ func (r *runner) run(o Options) (Result, error) {
 			}
 			if ack["changed"] == true {
 				if slug := createdActiveApp(loaded.Apps, objects(plan["changes"])); slug != "" {
-					result.Next = o.suggest("app connect "+slug, projectID)
+					result.Next = o.next("app connect "+slug, project)
 				}
 			}
 			return finish("apply", out)
@@ -844,11 +765,4 @@ func (r *runner) confirmRetry(o Options, a *APIError) error {
 		}
 	}
 	return r.confirm("Retry the identical request/key/preconditions?", o, false)
-}
-
-func nullable(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }
