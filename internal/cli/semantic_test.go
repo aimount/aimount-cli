@@ -133,13 +133,13 @@ func TestReviewPlanAccessAndLimits(t *testing.T) {
 		}
 		return object{"plans": object{"free": object{
 			"agents": object{"support": agent},
-			"limits": []any{object{"requests": requests, "agents": []any{"help", "support"}, "period": "1m"}},
+			"limits": object{"messages": requests},
 		}}}
 	}
 	plan := object{"changes": []any{object{"kind": "app", "slug": "shop", "operation": "UPDATE",
 		"before": app(1, nil, []any{"fast", "smart"}), "after": app(2, object{"allowed": []any{}}, []any{"smart", "fast"})}}}
 	got := semantic(plan, false)
-	if !strings.Contains(got, "Plan free · Agent support · Tools: (inherited) → (none)") || !strings.Contains(got, "Request limits: -1/1m for help, support, +2/1m for help, support") || strings.Contains(got, "Models") {
+	if !strings.Contains(got, "Plan free · Agent support · Tools: (inherited) → (none)") || !strings.Contains(got, "Plan free · Quota messages: 1 → 2") || strings.Contains(got, "Models") {
 		t.Fatal(got)
 	}
 }

@@ -508,6 +508,18 @@ spec:
       default_model: fast
       storages: []
       memory: none
+  quotas:
+    forms:
+      agents:
+        - form
+        - text
+      metric: requests
+      period: 1m
+    messages:
+      agents:
+        - main
+      metric: requests
+      period: 1m
   default_plan: free
   plans:
     free:
@@ -515,13 +527,9 @@ spec:
         main:
           input: false
       limits:
-        - agents:
-            - form
-            - text
-          requests: 10
-          period: 1m
+        forms: 10
     plus:
-      display_name: Plus
+      name: Plus
       agents:
         main:
           models:
@@ -533,15 +541,8 @@ spec:
               - documents_read
           memory: read
       limits:
-        - agents:
-            - main
-          requests: 10
-          period: 1m
-        - agents:
-            - form
-            - text
-          requests: 100
-          period: 1m
+        forms: 100
+        messages: 10
     pro:
       agents:
         main:
@@ -549,7 +550,7 @@ spec:
           tools:
             allowed: []
           memory: read_write
-      limits: []
+      limits: {}
 `
 
 const paperdeskAuthored = `version: 1
@@ -576,28 +577,28 @@ spec:
       default_model: fast
       storages: []
       memory: none
+  quotas:
+    messages: {agents: [main], metric: requests, period: 1m}
+    forms: {agents: [text, form], metric: requests, period: 1m}
   default_plan: free
   plans:
     free:
       agents:
         main: {input: false}
-      limits:
-        - {agents: [text, form], requests: 10, period: 1m}
+      limits: {forms: 10}
     plus:
-      display_name: Plus
+      name: Plus
       agents:
         main:
           default_model: fast
           models: {allowed: [fast]}
           memory: read
           tools: {allowed: [documents_read]}
-      limits:
-        - {agents: [main], requests: 10, period: 1m}
-        - {agents: [form, text], requests: 100, period: 1m}
+      limits: {messages: 10, forms: 100}
     pro:
       agents:
         main: {memory: read_write, default_model: smart, tools: {allowed: []}}
-      limits: []
+      limits: {}
 `
 
 func TestAppFilesStrictFixedDepthAndCanonical(t *testing.T) {
@@ -731,10 +732,10 @@ func TestAppLocalValidationNamesTheField(t *testing.T) {
 		{"            allowed:\n              - fast\n", "            allowed: []\n", "spec.plans.plus.agents.main.models.allowed: expected 1 to 100 items"},
 		{"        main:\n          input: false\n", "        form:\n          models: {allowed: [smart]}\n", "spec.plans.free.agents.form.models.allowed: unknown local key smart"},
 		{"        main:\n          input: false\n", "        main:\n          input: 0\n", "spec.plans.free.agents.main.input: expected boolean"},
-		{"        - agents:\n            - main\n", "        - agents:\n            - ghost\n", "spec.plans.plus.limits[0].agents: unknown local key ghost"},
-		{"          requests: 10\n          period: 1m\n    plus:", "          requests: 0\n          period: 1m\n    plus:", "spec.plans.free.limits[0].requests: expected a positive integer"},
-		{"          requests: 10\n          period: 1m\n    plus:", "          requests: 10\n          period: 31d\n    plus:", "spec.plans.free.limits[0].period"},
-		{"          requests: 10\n          period: 1m\n    plus:", "          requests: 10\n          period: 1w\n    plus:", "spec.plans.free.limits[0].period"},
+		{"        - main\n", "        - ghost\n", "spec.quotas.messages.agents: unknown local key ghost"},
+		{"forms: 10", "forms: -1", "spec.plans.free.limits.forms"},
+		{"period: 1m", "period: 31d", "spec.quotas.forms.period"},
+		{"period: 1m", "period: 1w", "spec.quotas.forms.period"},
 		{"    pro:\n", "    pro:\n      archived: true\n", "spec.plans.pro: invalid or unknown fields"},
 		{"    - model: economy_model\n      as: fast\n", "    - model: economy_model\n      as: fast\n      default: true\n", "spec.models.fast: invalid or unknown fields"},
 		{"      as: form", "      as: Form", "spec.agents[0].as"},

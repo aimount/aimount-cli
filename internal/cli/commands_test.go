@@ -662,7 +662,7 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 		"models": object{"fast": object{"model": ref("economy")}},
 		"agents": object{"main": object{"agent": ref("main_assistant")}, "form": object{"agent": ref("form_assistant"), "models": []any{"fast"}}},
 		"plans": object{
-			"free": object{"agents": object{"main": object{"models": object{"allowed": []any{"fast"}}}}, "limits": []any{object{"agents": []any{"form"}, "requests": 2, "period": "1m"}, object{"agents": []any{"main"}, "requests": 1, "period": "1m"}}},
+			"free": object{"agents": object{"main": object{"models": object{"allowed": []any{"fast"}}}}, "limits": object{"forms": 2, "messages": 1}},
 			"old":  object{},
 		},
 		"default_plan": "free",
@@ -672,7 +672,7 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 		"default_model": "fast",
 		"agents":        object{"main": object{"agent": ref("main_assistant"), "storages": []any{ref("docs")}, "memory": "read"}, "form": object{"agent": ref("form_assistant"), "models": []any{"fast"}}},
 		"plans": object{
-			"free": object{"agents": object{"main": object{"models": object{"allowed": []any{"fast"}}}}, "limits": []any{object{"agents": []any{"form"}, "requests": 2, "period": "1m"}, object{"agents": []any{"main"}, "requests": 1, "period": "1m"}}},
+			"free": object{"agents": object{"main": object{"models": object{"allowed": []any{"fast"}}}}, "limits": object{"forms": 2, "messages": 1}},
 		},
 	}
 	plan := object{"changes": []any{
@@ -705,7 +705,6 @@ func TestAppSemanticSetsAndAccurateErasureScope(t *testing.T) {
 	if strings.Index(out, "- old") > strings.Index(out, "~ other") {
 		t.Fatal("wrong semantic order", out)
 	}
-
 }
 
 func TestAppWholeProjectPruneReadSetAndEmptyGuards(t *testing.T) {

@@ -40,6 +40,16 @@ func planSummary(plan object) string {
 		summary += fmt.Sprintf(", %d to %s", counts[op], strings.ToLower(textValue(op)))
 	}
 	slices.Sort(warnings)
+	if resets := objects(plan["quota_resets"]); len(resets) > 0 {
+		warnings = append(warnings, "  ! Quota retirement: current usage and outstanding Grants do not transfer. History and in-flight settlement stay with the original period.\n")
+		for _, reset := range resets {
+			line := str(reset["app"]) + "/" + str(reset["key"]) + ": " + str(reset["reason"])
+			if before, after := str(reset["before"]), str(reset["after"]); before != "" || after != "" {
+				line += " (" + before + " → " + after + ")"
+			}
+			warnings = append(warnings, "    "+textValue(line)+"\n")
+		}
+	}
 	return summary + ".\n" + strings.Join(warnings, "")
 }
 
@@ -281,9 +291,11 @@ func enabledLabel(c object) string {
 }
 
 func (r *review) model(before, after object) {
-	for _, field := range []struct{ key, name string }{{"context_window_tokens", "Context window (tokens)"}, {"max_output_tokens", "Max output (tokens)"}} {
+	for _, field := range []struct{ key, name string }{{"context_window_tokens", "Context window (tokens)"}, {"max_output_tokens", "Max output (tokens)"}, {"min_output_tokens", "Min output (tokens)"}} {
 		r.field(field.name, setting(obj(before["limits"]), field.key, ""), setting(obj(after["limits"]), field.key, ""))
 	}
+	r.schema("Cost", before["cost"], after["cost"])
+	r.schema("Effort", before["effort"], after["effort"])
 	for _, key := range modalityFields {
 		a, b := references(obj(before["capabilities"])[key]), references(obj(after["capabilities"])[key])
 		if before == nil && !r.verbose && slices.Equal(b, []string{"text"}) {
@@ -345,6 +357,7 @@ func (r *review) model(before, after object) {
 			return str(obj(c["credentials"])["mode"])
 		}
 		r.field("  Authentication", mode(a), mode(b))
+		r.schema("  Cost", a["cost"], b["cost"])
 	}
 }
 
@@ -516,6 +529,9 @@ func (r *review) app(before, after object) {
 			}
 			if ref == "agent" {
 				r.localAgent("Agent "+key+" · ", before, after, x, y)
+			} else {
+				r.schema("Model "+key+" · Pricing", x["pricing"], y["pricing"])
+				r.schema("Model "+key+" · Effort", x["effort"], y["effort"])
 			}
 		}
 		if group.kind == "Agent" && before != nil && r.Len() != start {
@@ -523,6 +539,9 @@ func (r *review) app(before, after object) {
 		}
 	}
 	r.field("Default Model", appDefault(before, "models", "default_model"), appDefault(after, "models", "default_model"))
+	for _, key := range reviewKeys(obj(before["quotas"]), obj(after["quotas"])) {
+		r.schema("Quota "+key, obj(before["quotas"])[key], obj(after["quotas"])[key])
+	}
 	left, right := obj(before["plans"]), obj(after["plans"])
 	removed := false
 	for _, key := range reviewKeys(left, right) {
@@ -535,8 +554,13 @@ func (r *review) app(before, after object) {
 			continue
 		}
 		prefix := "Plan " + key + " · "
-		r.field(prefix+"Name", str(x["display_name"]), str(y["display_name"]))
-		r.set(prefix+"Request limits", limits(x), limits(y), x != nil)
+		r.field(prefix+"Name", str(x["name"]), str(y["name"]))
+		for _, quota := range reviewKeys(obj(x["limits"]), obj(y["limits"])) {
+			r.field(prefix+"Quota "+quota, setting(obj(x["limits"]), quota, "unlimited"), setting(obj(y["limits"]), quota, "unlimited"))
+		}
+		for _, model := range reviewKeys(obj(x["models"]), obj(y["models"])) {
+			r.schema(prefix+"Model "+model+" · Effort", obj(obj(x["models"])[model])["effort"], obj(obj(y["models"])[model])["effort"])
+		}
 		a, b := obj(x["agents"]), obj(y["agents"])
 		for _, name := range reviewKeys(a, b) {
 			r.rule(prefix+"Agent "+name+" · ", obj(a[name]), obj(b[name]))
@@ -575,15 +599,6 @@ func (r *review) localAgent(prefix string, before, after, a, b object) {
 	if a["memory"] != nil || b["memory"] != nil {
 		r.field(prefix+"Memory", setting(a, "memory", "none"), setting(b, "memory", "none"))
 	}
-}
-
-func limits(p object) []string {
-	var rules []string
-	for _, l := range objects(p["limits"]) {
-		rules = append(rules, fmt.Sprintf("%v/%s for %s", l["requests"], l["period"], strings.Join(references(l["agents"]), ", ")))
-	}
-	slices.Sort(rules)
-	return rules
 }
 
 func (r *review) rule(prefix string, a, b object) {

@@ -725,7 +725,7 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 				case "/v0/projects/prj_0123456789ABCDEF/stack":
 					app, models, tools, agents := `"models":{},"agents":{}`, "[]", "[]", "[]"
 					if mode == "connected" {
-						app = `"models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF","slug":"smart"}}},"agents":{"main":{"agent":{"id":"agt_0123456789ABCDEF","slug":"zulu"}},"helper":{"agent":{"slug":"zulu"}},"form":{"agent":{"slug":"alpha"},"models":["fast"],"storages":[{"id":"sto_0123456789ABCDEF","slug":"docs"}],"memory":"read_write"}},"plans":{"plus":{"display_name":"Plus","agents":{"main":{"input":false},"form":{"memory":"read"}},"limits":[{"agents":["helper","form"],"requests":5,"period":"1h"}],"users":["never-output"]}}`
+						app = `"models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF","slug":"smart"}}},"agents":{"main":{"agent":{"id":"agt_0123456789ABCDEF","slug":"zulu"}},"helper":{"agent":{"slug":"zulu"}},"form":{"agent":{"slug":"alpha"},"models":["fast"],"storages":[{"id":"sto_0123456789ABCDEF","slug":"docs"}],"memory":"read_write"}},"quotas":{"messages":{"agents":["helper","form"],"metric":"requests","period":"1h"}},"plans":{"plus":{"name":"Plus","agents":{"main":{"input":false},"form":{"memory":"read"}},"limits":{"messages":5},"users":["never-output"]}}`
 						models = `[{"slug":"smart","spec":{"name":"Smart","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"connections":[{"slug":"primary","name":"Primary","provider":"openai_compatible","api":"responses","base_url":"https://provider.example/v1","model":"test","credentials":{"mode":"none"}}]}}]`
 						tools = `[{"slug":"lookup","spec":{"name":"Lookup Tool","enabled":true,"current_contract":"v1","contracts":[{"name":"v1","description":"Lookup","type":"client","input_schema":{"type":"object","additionalProperties":false},"output_schema":{}}]}}]`
 						agents = `[{"slug":"zulu","spec":{"name":"Zulu Assistant","instruction":"Help","tools":[{"slug":"lookup","contract":"v1","id":"tol_0123456789ABCDEF"}]}},{"slug":"alpha","spec":{"name":"Alpha","instruction":"Help","tools":[{"slug":"lookup"}]}}]`
@@ -786,7 +786,7 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 				data, err := os.ReadFile(filepath.Join(root, "apps/product.yaml"))
 				want := "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models: []\n  agents: []\n"
 				if mode == "connected" {
-					want = "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models:\n    - model: smart\n      as: fast\n  agents:\n    - agent: alpha\n      as: form\n      models:\n        - fast\n      storages:\n        - docs\n      memory: read_write\n    - agent: zulu\n      as: helper\n    - agent: zulu\n      as: main\n  plans:\n    plus:\n      display_name: Plus\n      agents:\n        form:\n          memory: read\n        main:\n          input: false\n      limits:\n        - agents:\n            - form\n            - helper\n          requests: 5\n          period: 1h\n"
+					want = "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models:\n    - model: smart\n      as: fast\n  agents:\n    - agent: alpha\n      as: form\n      models:\n        - fast\n      storages:\n        - docs\n      memory: read_write\n    - agent: zulu\n      as: helper\n    - agent: zulu\n      as: main\n  quotas:\n    messages:\n      agents:\n        - form\n        - helper\n      metric: requests\n      period: 1h\n  plans:\n    plus:\n      name: Plus\n      agents:\n        form:\n          memory: read\n        main:\n          input: false\n      limits:\n        messages: 5\n"
 				}
 				if err != nil || string(data) != want {
 					t.Fatal("noncanonical App published", err, string(data))
@@ -1342,6 +1342,8 @@ func TestExecutableAppCredentials(t *testing.T) {
 		name, group, scenario, expectedCode string
 	}{
 		{"runtime", "api-key", "success", ""},
+		{"quota-write", "api-key", "success", ""},
+		{"missing-scope", "api-key", "missing-scope", "credential_create_unknown"},
 		{"webhook", "webhook-secret", "success", ""},
 		{"scope", "api-key", "unscoped", "app_credentials_required"},
 		{"app-guard", "api-key", "guard", "app_not_found"},
@@ -1387,6 +1389,10 @@ func TestExecutableAppCredentials(t *testing.T) {
 				value = "aim_runtime_" + tokenID + "_" + secret
 			}
 			meta := `{"id":"` + id + `","created_at":"` + stamp + `","app_id":"` + app + `","name":"Production backend","future_hash":"` + value + `"}`
+			withScope := tc.name == "quota-write" || tc.scenario == "missing-scope"
+			if tc.name == "quota-write" {
+				meta = strings.TrimSuffix(meta, "}") + `,"scopes":["quotas:write"]}`
+			}
 			if tc.scenario == "wrong-target" {
 				meta = strings.Replace(meta, app, "app_0000000000000001", 1)
 			} else if tc.scenario == "wrong-name" {
@@ -1414,7 +1420,11 @@ func TestExecutableAppCredentials(t *testing.T) {
 				case "POST " + route:
 					attempt := posts.Add(1)
 					body, _ := io.ReadAll(r.Body)
-					if string(body) != `{"name":"Production backend"}` || r.Header.Get("Content-Type") != "application/json" {
+					want := `{"name":"Production backend"}`
+					if withScope {
+						want = `{"name":"Production backend","scopes":["quotas:write"]}`
+					}
+					if string(body) != want || r.Header.Get("Content-Type") != "application/json" {
 						t.Error("wrong credential create wire body")
 					}
 					entries, err := filepath.Glob(filepath.Join(home, ".aimount-credential-*"))
@@ -1570,6 +1580,9 @@ func TestExecutableAppCredentials(t *testing.T) {
 				return envelope.Result
 			}
 			args := []string{"--out", final, "--name", "Production backend"}
+			if withScope {
+				args = append(args, "--quotas-write")
+			}
 			cmd := command("create", args...)
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
@@ -1667,6 +1680,9 @@ func TestExecutableAppCredentials(t *testing.T) {
 				}
 				raw, err := command("list").CombinedOutput()
 				items, _ := parse(raw, err, "list", "")["items"].([]any)
+				if withScope && (!bytes.Contains(raw, []byte(`"scopes":["quotas:write"]`)) || result["scopes"] == nil) {
+					t.Fatal("quota write privilege not disclosed")
+				}
 				pages := int32(1)
 				if runtimeKey {
 					pages = 2

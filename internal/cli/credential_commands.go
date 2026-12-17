@@ -22,6 +22,9 @@ func addCredentialCommands(app *cobra.Command, o *Options, inputs map[string]*st
 	add := func(parent *cobra.Command, command, action, summary string) {
 		cmd := &cobra.Command{Use: action + " <app>", Short: summary + " (App slug or id:app_…)"}
 		parent.AddCommand(cmd)
+		if command == connect || command == apiKeys && action == "create" {
+			cmd.Flags().BoolVar(&o.QuotasWrite, "quotas-write", false, "Grant quotas:write to the new App API key (Owner or Administrator only)")
+		}
 		flag := func(name, shorthand, usage string, target *string) {
 			input := &stringOption{target: target}
 			inputs[cmd.CommandPath()+"/"+name] = input

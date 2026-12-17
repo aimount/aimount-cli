@@ -285,6 +285,9 @@ func printText(out io.Writer, result Result, o Options) {
 			line("API key ID", value["api_key_id"])
 			line("Webhook signing secret ID", value["webhook_secret_id"])
 		}
+		if len(list(value["api_key_scopes"])) > 0 {
+			line("API key scope", quotaWriteScope)
+		}
 		switch {
 		case value["changed"] != true:
 			fmt.Fprintln(out, "No changes needed.")
@@ -297,6 +300,9 @@ func printText(out io.Writer, result Result, o Options) {
 		line("App", value["app_id"])
 		line("Credential ID", value["id"])
 		line("Name", value["name"])
+		if len(list(value["scopes"])) > 0 {
+			line("Scope", quotaWriteScope)
+		}
 		if value["revoked"] == true {
 			fmt.Fprintln(out, "Credential revoked.")
 		} else {
@@ -312,9 +318,13 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 		table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 		if result.Command == "app api-key list" {
-			fmt.Fprintln(table, "ID\tNAME\tCREATED\tEXPIRES\tREVOKED")
+			fmt.Fprintln(table, "ID\tNAME\tCREATED\tEXPIRES\tREVOKED\tSCOPES")
 			for _, item := range items {
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", item["id"], item["name"], item["created_at"], str(item["expires_at"]), str(item["revoked_at"]))
+				scope := "-"
+				if len(list(item["scopes"])) > 0 {
+					scope = quotaWriteScope
+				}
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", item["id"], item["name"], item["created_at"], str(item["expires_at"]), str(item["revoked_at"]), scope)
 			}
 		} else {
 			fmt.Fprintln(table, "ID\tNAME\tCREATED")

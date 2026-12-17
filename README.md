@@ -267,6 +267,8 @@ aimount app connect id:app_0123456789ABCDEF --name "Production backend" \
 # Manual rotation: issue, switch and verify every receiver, then revoke the old ID.
 mkdir -m 700 ./local-secrets  # Keep secrets and dotenv files out of version control
 aimount app api-key create paperdesk --name "Backend v2" --out ./local-secrets/key
+# Optional: issue a separate key allowed to Reset or Grant User Quotas.
+aimount app api-key create paperdesk --name "Support" --quotas-write -o ./local-secrets/support
 aimount app webhook-secret create paperdesk --name "Signing v2" -o ./local-secrets/signing
 aimount app api-key list paperdesk --json
 aimount app webhook-secret list paperdesk --json
@@ -290,6 +292,13 @@ the value. Use a user-owned directory without group/other write permissions.
 `create` saves the raw value with no newline to a new `0600` file, never replacing
 an existing entry. JSON create/revoke results include `.result.id` and
 `.result.app_id`; list exposes `.result.items` and `.result.app_id`.
+
+App API keys can read Quota balances and history for their App. Only an Owner
+or Administrator can add `--quotas-write` to `app api-key create` or `app connect`
+to allow Reset and Grant. This sends `scopes: ["quotas:write"]` only when issuing
+a new key. The default grants no adjustment authority. `connect` never upgrades
+an existing key. Create and list show granted `scopes`; `connect` reports them
+as `api_key_scopes` for a newly issued key. Key privileges are outside Stack.
 
 Only `connect` may atomically extend an explicitly chosen dotenv file. The file
 summary shows the absolute destination before approval and distinguishes a
@@ -350,8 +359,11 @@ spec:
   models:
     - model: economy_model
       as: fast
+      pricing: {input: 1, cached_input: 0, output: 4}
     - model: reasoning_model
       as: smart
+      pricing: {multiplier: 1.5}
+      effort: {allowed: [low, medium, high]}
   default_model: fast            # required with two or more Models
   agents:
     - agent: form_assistant
@@ -365,24 +377,23 @@ spec:
       storages:
         - product_documentation
       memory: read_write         # none (default), read or read_write
+  quotas:
+    forms: {agents: [form], metric: requests, period: 1m}
+    weekly: {name: Weekly allowance, metric: price_usd, period: 7d, visible: true}
   default_plan: free             # required with two or more Plans
   plans:
     free:
       agents:
         main:
           input: false
-      limits:
-        - agents:
-            - form
-          requests: 10
-          period: 1m             # positive s/m/h/d window, at most 30d
+      limits: {forms: 10, weekly: 0}
     plus:
-      display_name: Plus
+      name: Plus
+      limits: {weekly: '12.50'}
+      models:
+        smart: {effort: {default: high}}
       agents:
         main:
-          models:
-            allowed:
-              - fast
           default_model: fast
           tools:
             allowed:             # empty list denies every Tool
@@ -409,6 +420,59 @@ dictionaries and sets, and keeps omitted local Agent `models`/`default_model`
 omitted, since only omission inherits later App Models. Only fixed-depth `.yaml` files
 participate; `.yml` and deeper examples remain unmanaged. An empty App
 uses `models: []` and `agents: []`.
+
+### Quotas, prices and reasoning effort
+
+Define up to 100 Quotas under App `spec.quotas`. Plans and Quotas take optional
+`name` labels, not `display_name`. Use their keys for references. Replace inline
+lists of request rules with `plans.<key>.limits` maps as above. Omit `agents` to
+include all current and future Local Agents, or supply a fixed nonempty list.
+Each User shares usage across Plans and Sessions. The period (`s`, `m`, `h`, `d`,
+up to 30 days) starts at first use. A missing threshold tracks usage without a
+ceiling, including when there are no Plans. Zero gives no base allowance.
+Only `visible: true` exposes a balance to the User. Organization billing is separate.
+
+`requests` counts accepted Inputs exactly and only supports `hard`. `cost_usd`
+tracks provider cost and defaults to `hard`; `price_usd` tracks the User price
+and defaults to `soft`. Hard monetary enforcement reduces the output cap to fit
+an estimate with a margin. Soft requires a positive balance for paid calls but
+does not shorten output. Actual spend can exceed either monetary limit.
+`aimount plan` and the apply preview warn before removing a Quota or changing
+its key, metric or effective duration. Usage and Grants do not transfer. A label
+or threshold edit, or changing `24h` to `1d`, keeps the existing period.
+
+Example fields for the `reasoning_model` Project Model `spec`:
+
+```yaml
+limits: {context_window_tokens: 200000, max_output_tokens: 16384, min_output_tokens: 1024}
+cost: {input: 3, cached_input: 0.30, cache_write: 3.75, output: 15}
+effort: {allowed: [low, medium, high, xhigh], default: medium}
+```
+
+Rates are USD per million tokens. A Connection's `cost` replaces the whole
+Model card. Each card needs `input` and `output`; cache rates default to input,
+`reasoning` to output. Local Model `pricing` is a full card, a `multiplier` of
+cost, or omitted to use cost. Monetary Quotas need rates on **every** eligible
+route, including fallback. The API checks route coverage and effort inheritance
+across the complete graph during plan and apply. `missing_quota_cost` points to
+the Connection by index; `invalid_effort` identifies the App models or plans
+collection whose override conflicts with its parent. Independent price-only tracking needs no provider
+cost. Use plain decimals or quoted digits (up to six fractional digits, 32
+characters, no exponents or signs). The CLI sends exact strings for USD limits,
+rates and multipliers, and integers for requests and tokens. `min_output_tokens`
+is the minimum affordable capacity, not a required response length; it defaults
+to the smaller of 1024 and `max_output_tokens`.
+
+Declare only native effort levels supported by every Connection: `none`,
+`minimal`, `low`, `medium`, `high`, `xhigh`, `max`. The Model needs a default
+unless its list has one entry. Omit `effort` to delegate to the provider and
+disable downstream settings. `none` is explicit. Connection-level effort and
+combining effort with `thinking: disabled` are invalid. The App offers just the
+Model default unless `allowed` exposes a subset. Plans inherit or narrow that
+offer. A `default` never expands a list; choose one explicitly if several levels
+remain and the inherited default is excluded. A singleton fixes the level.
+
+### Webhooks and Connections
 
 Optional `tool_endpoint` receives every `server_webhook` Tool call of the
 App's local Agents; the receiver routes by `tool.id` or `tool.invocation_name`. Use
