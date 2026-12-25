@@ -12,6 +12,26 @@ import (
 	"testing"
 )
 
+func TestAppExecutionLimits(t *testing.T) {
+	local := object{"agent": "help", "max_steps": json.Number("1")}
+	s := object{"name": "Support", "max_concurrent_runs": json.Number("3"), "models": []any{object{"model": "fast"}}, "agents": []any{local, object{"agent": "help", "as": "returns"}}}
+	if err := caught(func() {
+		api := appSpec(s, "app")
+		pulled := authoredApp("support", remoteApp(api, false, false), nil)
+		if !numberIs(pulled["max_concurrent_runs"], 3) || !numberIs(obj(pulled["agents"].([]any)[0])["max_steps"], 1) || obj(pulled["agents"].([]any)[1])["max_steps"] != nil {
+			t.Fatal(pulled)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []any{json.Number("0"), json.Number("101"), json.Number("1.5"), nil} {
+		local["max_steps"] = bad
+		if caught(func() { appSpec(s, "app") }) == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}
+
 func inspect(root string) (pullSnapshot, error) {
 	return readPullSnapshot(context.Background(), root, true)
 }

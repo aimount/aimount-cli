@@ -421,9 +421,15 @@ func appSpec(v any, path string) object {
 		}
 		return out
 	}
-	s := at(v, "name models default_model agents quotas default_plan plans tool_endpoint", "name models agents", "spec")
+	s := at(v, "name models default_model agents quotas default_plan plans tool_endpoint max_concurrent_runs", "name models agents", "spec")
 	display(s, "name", path)
 	out := object{"name": s["name"]}
+	if v, ok := s["max_concurrent_runs"]; ok {
+		if _, valid := exactInt(v, maxSafe, 1); !valid {
+			fail(path, "spec.max_concurrent_runs: expected a positive integer")
+		}
+		out["max_concurrent_runs"] = v
+	}
 	models = localBindings(s["models"], "model")
 	modelKeys := slices.Sorted(maps.Keys(models))
 	bindings := object{}
@@ -453,8 +459,14 @@ func appSpec(v any, path string) object {
 	for _, k := range agentKeys {
 		v := agents[k]
 		f := "spec.agents." + k
-		a := at(v, "agent models default_model storages memory", "agent", f)
+		a := at(v, "agent models default_model storages memory max_steps", "agent", f)
 		local := object{"agent": object{"slug": name(a["agent"], f+".agent")}}
+		if v, ok := a["max_steps"]; ok {
+			if _, valid := exactInt(v, 100, 1); !valid {
+				fail(path, f+".max_steps: expected an integer from 1 to 100")
+			}
+			local["max_steps"] = v
+		}
 		ceilings[k] = modelKeys
 		if v, ok := a["models"]; ok {
 			ceilings[k] = set(v, f+".models", 1, 100, modelKeys, true)
@@ -1187,9 +1199,9 @@ func orderedKeys(m object) []string {
 	case m["timeout_seconds"] != nil:
 		order = strings.Fields("timeout_seconds invocation_name")
 	case list(m["models"]) != nil && list(m["agents"]) != nil:
-		order = strings.Fields("name models default_model agents quotas default_plan plans tool_endpoint")
+		order = strings.Fields("name max_concurrent_runs models default_model agents quotas default_plan plans tool_endpoint")
 	case m["agent"] != nil:
-		order = strings.Fields("agent as models default_model storages memory")
+		order = strings.Fields("agent as max_steps models default_model storages memory")
 	case m["model"] != nil:
 		order = strings.Fields("model as pricing effort")
 	case m["metric"] != nil:
@@ -1335,7 +1347,7 @@ func authoredApp(slug string, s object, locator func(string, string, string, str
 		}
 		return out
 	}
-	out := fields(s, "name", "default_model", "default_plan")
+	out := fields(s, "name", "default_model", "default_plan", "max_concurrent_runs")
 	if v, ok := s["quotas"]; ok {
 		out["quotas"] = keyed(obj(v))
 	}
@@ -1345,7 +1357,7 @@ func authoredApp(slug string, s object, locator func(string, string, string, str
 		for _, k := range slices.Sorted(maps.Keys(refs)) {
 			ref := obj(refs[k])
 			slug := str(obj(ref[kind])["slug"])
-			local := fields(ref, "models", "default_model", "memory", "pricing", "effort")
+			local := fields(ref, "models", "default_model", "memory", "pricing", "effort", "max_steps")
 			local[kind] = slug
 			if k != slug {
 				local["as"] = k
@@ -1461,6 +1473,12 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 	out := object{}
 	present(s, "name", !partial)
 	displayName(s, out, "name")
+	if v, ok := s["max_concurrent_runs"]; ok {
+		if _, valid := exactInt(v, maxSafe, 1); !valid {
+			bad()
+		}
+		out["max_concurrent_runs"] = v
+	}
 	for _, k := range []string{"default_model", "default_plan"} {
 		if v, ok := s[k]; ok {
 			out[k] = key(v)
@@ -1477,6 +1495,12 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 	if present(s, "agents", !partial) {
 		out["agents"] = dict(s["agents"], func(a object) object {
 			local := object{"agent": ref(a["agent"])}
+			if v, ok := a["max_steps"]; ok {
+				if _, valid := exactInt(v, maxSafe, 1); !valid {
+					bad()
+				}
+				local["max_steps"] = v
+			}
 			if v, ok := a["models"]; ok {
 				local["models"] = keys(v)
 			}

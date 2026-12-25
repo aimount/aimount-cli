@@ -567,6 +567,9 @@ func (r *review) app(before, after object) {
 		}
 	}
 	r.field("Default Plan", appDefault(before, "plans", "default_plan"), appDefault(after, "plans", "default_plan"))
+	if before["max_concurrent_runs"] != nil || after["max_concurrent_runs"] != nil {
+		r.field("Concurrent Runs", setting(before, "max_concurrent_runs", "Organization limit"), setting(after, "max_concurrent_runs", "Organization limit"))
+	}
 	if removed {
 		r.line("Impact: removed Plans deny tokens and queued inputs bound to them; Users/Sessions/accounting are kept.")
 	}
@@ -596,6 +599,9 @@ func (r *review) localAgent(prefix string, before, after, a, b object) {
 		r.field(prefix+"Default Model", reviewDefault(str(a["default_model"]), str(before["default_model"]), x), reviewDefault(str(b["default_model"]), str(after["default_model"]), y))
 	}
 	r.set(prefix+"Storages", references(a["storages"]), references(b["storages"]), a != nil || before != nil)
+	if a["max_steps"] != nil || b["max_steps"] != nil {
+		r.field(prefix+"Agent Steps per Run", setting(a, "max_steps", "default (20)"), setting(b, "max_steps", "default (20)"))
+	}
 	if a["memory"] != nil || b["memory"] != nil {
 		r.field(prefix+"Memory", setting(a, "memory", "none"), setting(b, "memory", "none"))
 	}

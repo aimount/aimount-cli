@@ -356,6 +356,7 @@ kind: app
 slug: paperdesk
 spec:
   name: Paperdesk Assistant
+  max_concurrent_runs: 3         # optional App ceiling, no reserved slots
   models:
     - model: economy_model
       as: fast
@@ -368,6 +369,7 @@ spec:
   agents:
     - agent: form_assistant
       as: form
+      max_steps: 10              # optional, 1–100 on Free/Pro; omitted means 20
       models:                    # explicit set; does not follow later additions
         - fast
       storages:
