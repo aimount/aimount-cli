@@ -10,8 +10,64 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+func TestEnvironmentApplyManualReplay(t *testing.T) {
+	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
+	const path = managementBase + "apps/" + app + "/environments/" + env + "/stack/"
+	for _, tc := range []struct {
+		name, input string
+		ci          bool
+		want        int
+	}{{"explicit retry", "y\n", false, 2}, {"decline", "n\n", false, 1}, {"CI", "y\n", true, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var attempts, plans int
+			var firstBody, firstKey string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				body, _ := io.ReadAll(req.Body)
+				result := object{"app_id": app, "environment_id": env, "changed": true, "changes": []any{object{"kind": "storage", "operation": "create", "slug": "manual"}}, "retained": []any{}, "endpoints_hidden": false}
+				switch req.URL.Path {
+				case path + "plan":
+					plans++
+					result["read_set"] = object{"environment_id": env, "membership_incarnation": "instance", "membership_version": 1, "membership_access_epoch": 1, "app_lifecycle_epoch": 1, "graph_digest": strings.Repeat("a", 64), "resources": []any{}, "credentials": []any{}}
+				case path + "apply":
+					attempts++
+					key := req.Header.Get("Idempotency-Key")
+					if attempts == 1 {
+						firstBody, firstKey = string(body), key
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						conn.Close()
+						return
+					}
+					if key != firstKey || string(body) != firstBody || !strings.HasPrefix(key, "s1.") || !strings.Contains(firstBody, "read_set") {
+						t.Error("retry changed operation")
+					}
+				default:
+					t.Error(req.URL.Path)
+				}
+				io.WriteString(w, wire(result))
+			}))
+			defer srv.Close()
+			var diag strings.Builder
+			r := runner{ctx: t.Context(), in: strings.NewReader(tc.input), errOut: &diag}
+			_, err := r.syncStack(newClient(srv.URL, "synthetic"), Options{Command: "apply", Yes: true, NonInteractive: tc.ci}, app, env, object{"storages": object{"manual": object{"name": "Manual", "enabled": true}}}, false)
+			mu.Lock()
+			defer mu.Unlock()
+			if (err == nil) != (tc.want == 2) || attempts != tc.want || plans != 1 {
+				t.Fatal("wrong manual recovery", err, attempts, plans)
+			}
+		})
+	}
+}
 
 func TestEnvironmentPlanExplainsChanges(t *testing.T) {
 	app, env := "app_0123456789ABCDEF", "env_0123456789ABCDEF"
