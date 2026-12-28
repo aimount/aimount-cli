@@ -4,11 +4,43 @@ import (
 	"encoding/json"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestRemoteTypesMatchLocalWithoutReadingPrivateFields(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, assistantFiles())
+	local, _, err := buildEnvironment(t.Context(), root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
+	const response = `{"app_id":"app_0123456789ABCDEF","environment_id":"env_0123456789ABCDEF","agents":{"help":["pro","quick"]},"plans":["free"],"quotas":["daily"],"tools":{"lookup":{"future":"SECRET_VALUE","input_schema":{"type":"object","properties":{"sku":{"type":"string"}},"required":["sku"],"additionalProperties":false},"output_schema":{"type":"number","minimum":1.1234567890123456789}}}}`
+	for i, body := range []string{response, strings.Replace(response, env, "env_0000000000000001", 1), strings.Replace(response, `"pro"`, `"quick"`, 1), strings.Replace(response, `"input_schema"`, `"missing"`, 1), strings.Replace(response, `"plans":["free"]`, `"plans":null`, 1)} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != managementBase+"apps/"+app+"/environments/"+env+"/stack/types" {
+				t.Error("wrong remote target")
+			}
+			w.Write([]byte(body))
+		}))
+		remote, err := newClient(srv.URL, "fixture").remoteTypes(t.Context(), app, env)
+		srv.Close()
+		if i > 0 {
+			if err == nil {
+				t.Fatal("accepted malformed or misdirected snapshot", i)
+			}
+			continue
+		}
+		if err != nil || tsTypes(remote) != tsTypes(local) || goTypes(remote, "gen") != goTypes(local, "gen") || strings.Contains(wire(remote), "SECRET_VALUE") {
+			t.Fatal("inconsistent type generation", err)
+		}
+	}
+}
 
 func TestEnvironmentGenerate(t *testing.T) {
 	parent := t.TempDir()

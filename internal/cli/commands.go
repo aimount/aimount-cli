@@ -259,8 +259,8 @@ func (r *runner) run(o Options) (Result, error) {
 		return result, nil
 	}
 	bad := func(code, message string) (Result, error) { return result, commandError(code, message, 1) }
-	offline := o.Command == "render" || o.Command == "generate"
-	if o.Command == "pull" || o.Command == "plan" || o.Command == "apply" || offline {
+	offline := o.Command == "render" || o.Command == "generate" && !o.Remote
+	if o.Command == "pull" || o.Command == "plan" || o.Command == "apply" || offline || o.Remote {
 		root, lock, err := openResourceRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -274,7 +274,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return finish("pull", object{"recovered": true, "files": []string{}})
 		}
 		if err := noPendingPull(o.Root); err != nil {
-			if o.NonInteractive || o.Command == "plan" || offline {
+			if o.NonInteractive || o.Command == "plan" || offline || o.Remote {
 				return result, err
 			}
 			if e := r.confirm("Interrupted pull in "+textValue(o.Root)+". Recover local files before continuing?", o, false); e != nil {
@@ -284,7 +284,7 @@ func (r *runner) run(o Options) (Result, error) {
 				return result, e
 			}
 		}
-		if !offline {
+		if !offline && !o.Remote {
 			if err := rejectEnvironmentStack(root); err != nil {
 				return result, err
 			}
@@ -341,7 +341,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	var team object
-	if (o.Command == "link" || o.Command == "status" || o.appInfo()) && bindingRoot != nil {
+	if (o.Command == "link" || o.Command == "status" || o.appInfo() || o.Remote) && bindingRoot != nil {
 		root, err := os.OpenRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -355,7 +355,7 @@ func (r *runner) run(o Options) (Result, error) {
 			o.Layer = str(team["environment"])
 		}
 	}
-	appTarget := (o.Command == "status" || o.Command == "link") && (o.AppPicker || o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
+	appTarget := o.Remote || (o.Command == "status" || o.Command == "link") && (o.AppPicker || o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
 	if o.appInfo() {
 		appTarget = len(o.Args) == 1 || o.App != "" || binding["app_id"] != nil || team["app"] != nil
 		if appTarget && len(o.Args) > 1 && !appAddress(o.Args[1]) {
@@ -572,6 +572,25 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, err
 		}
 		target["api"], target["dir"] = api, o.Root
+		if o.Remote {
+			app, env := str(obj(target["app"])["id"]), str(obj(target["environment"])["id"])
+			stack, err := client.remoteTypes(r.ctx, app, env)
+			if err != nil {
+				return result, err
+			}
+			if !o.Check && binding["app_id"] != nil && (binding["app_id"] != app || binding["api_url"] != api) {
+				warning := "Using " + api + " " + app + " / " + env + " instead of the saved App for this command only."
+				if o.Output == "json" {
+					result.Warnings = append(result.Warnings, warning)
+				}
+				fmt.Fprintln(r.errOut, "Warning: "+textValue(warning))
+			}
+			files, err := generateTypes(r.ctx, o, stack, team)
+			if err != nil {
+				return result, err
+			}
+			return finish(o.Command, object{"files": files, "checked": o.Check, "app_id": app, "environment_id": env})
+		}
 		if o.appInfo() {
 			return finish("app info", target)
 		}

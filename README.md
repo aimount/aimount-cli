@@ -83,6 +83,11 @@ replaces the full instruction. The CLI validates references after merging.
 Paths are relative to the Stack, within its parent tree. Use `--check` in CI
 to fail on missing or stale outputs. Generation does not overwrite handwritten
 files. Types describe common JSON shapes; Cloud validates the actual schemas.
+Use `aimount generate --remote --env production` to generate from a linked App
+instead of the local definitions. This reads Agent and Mode names, Tool schemas,
+and Plan and Quota names, including disabled resources. It requires read access
+to Agents, Tools and Access. Only output settings and target constraints come
+from `aimount.yaml`. Add `--check` to compare without writing files.
 Remote Project commands below cannot publish this Environment layout.
 
 ## Commands

@@ -33,7 +33,7 @@ type Options struct {
 	Recover, RequireEmpty                        bool
 	ExplicitDir                                  string
 	Layer                                        string
-	Check                                        bool
+	Check, Remote                                bool
 	AppCreate, Development                       bool
 	AppPicker                                    bool
 	App                                          string
@@ -174,8 +174,8 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 			return o, errors.New("Cannot inspect aimount directory")
 		}
 	}
-	if o.Command == "render" || o.Command == "generate" {
-		if explicit["project"] || explicit["api-url"] || o.Yes {
+	if o.Command == "render" || o.Command == "generate" && !o.Remote {
+		if explicit["project"] || explicit["api-url"] || o.App != "" || o.Yes {
 			return o, errors.New("offline commands do not accept a remote target or approval")
 		}
 		return o, nil
@@ -184,7 +184,7 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 		return o, nil // Offline recovery needs common local options, not a remote target.
 	}
 	o.APIFlag, o.ProjectFlag = explicit["api-url"], explicit["project"]
-	if o.Command == "link" || o.Command == "status" || o.appInfo() {
+	if o.Command == "link" || o.Command == "status" || o.appInfo() || o.Remote {
 		o.AppFlag = o.App != ""
 		if app, ok := env["AIMOUNT_APP"]; ok && o.App == "" && o.Project == "" {
 			if !appAddress(app) {
