@@ -14,6 +14,15 @@ import (
 	"testing"
 )
 
+func TestEnvironmentQuotaPeriodReview(t *testing.T) {
+	impact := object{"removed_plans": []any{}, "removed_quotas": []any{}, "retired_quotas": []any{"daily"}, "affected_users": 4, "closing_balances": 3, "cancelled_pending_grants": 1, "reassigned_users": 0}
+	var out strings.Builder
+	writeEnvironmentPlan(&out, object{"read_set": object{"access_impact": impact}})
+	if !strings.Contains(out.String(), "daily") || !strings.Contains(out.String(), "Close active balances: 3") || !strings.Contains(out.String(), "Cancel pending Grants: 1") {
+		t.Fatal("wrong retirement review", out.String())
+	}
+}
+
 func TestEnvironmentApplyManualReplay(t *testing.T) {
 	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
 	const path = managementBase + "apps/" + app + "/environments/" + env + "/stack/"
@@ -144,7 +153,7 @@ func TestEnvironmentApplyDestinationConsent(t *testing.T) {
 					t.Error("secret in plan")
 				}
 				result["read_set"] = object{"environment_id": env, "membership_incarnation": "instance", "membership_version": 1, "membership_access_epoch": 1, "app_lifecycle_epoch": 1, "graph_digest": strings.Repeat("a", 64), "resources": []any{}, "credentials": []any{object{"slug": "smart", "id": "mdl_0123456789ABCDEF", "target": "primary", "action": "replace", "expected_version": 2, "previous_destination": "openai_compatible https://example.org", "destination": "openai", "destination_digest": strings.Repeat("a", 64)}}}
-				obj(result["read_set"])["access_impact"] = object{"removed_plans": []any{"trial"}, "removed_quotas": []any{"monthly"}, "affected_users": 12, "fallback_plan": "free"}
+				obj(result["read_set"])["access_impact"] = object{"removed_plans": []any{"trial"}, "removed_quotas": []any{"monthly"}, "affected_users": 12, "fallback_plan": "free", "retired_quotas": []any{"monthly"}, "reassigned_users": 2, "closing_balances": 4, "cancelled_pending_grants": 1}
 			} else {
 				writes++
 				if !strings.Contains(string(data), `"allow_access_removal":true`) {

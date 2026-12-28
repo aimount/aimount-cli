@@ -152,7 +152,7 @@ func (r *runner) mergeEnvironment(c *Client, o Options, target object) (object, 
 		}
 		input["allow_delete"] = true
 	}
-	if read["access_impact"] != nil {
+	if removesAccess(read) {
 		if err := r.confirm("Remove the reviewed Plans or Quotas? (--allow-access-removal)", o, o.AllowAccessRemoval); err != nil {
 			return nil, err
 		}

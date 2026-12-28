@@ -36,7 +36,13 @@ func writeEnvironmentPlan(w io.Writer, plan object) {
 	}
 	if impact := obj(obj(plan["read_set"])["access_impact"]); impact != nil {
 		fmt.Fprintln(w, "Affected users:", impact["affected_users"])
+		if len(list(impact["retired_quotas"])) > 0 {
+			fmt.Fprintln(w, "Retire old Quota periods:", impact["retired_quotas"])
+			fmt.Fprintln(w, "Close active balances:", impact["closing_balances"])
+			fmt.Fprintln(w, "Cancel pending Grants:", impact["cancelled_pending_grants"])
+		}
 		if len(list(impact["removed_plans"])) > 0 {
+			fmt.Fprintln(w, "Clear explicit user assignments:", impact["reassigned_users"])
 			fallback := str(impact["fallback_plan"])
 			if fallback == "" {
 				fallback = "baseline access (no Plan)"
@@ -142,13 +148,15 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 	}
 	if raw, ok := rs["access_impact"]; ok {
 		impact := obj(raw)
-		if _, ok := exactInt(impact["affected_users"], 1<<63-1, 0); !ok {
-			return nil, invalid
+		for _, key := range []string{"affected_users", "reassigned_users", "closing_balances", "cancelled_pending_grants"} {
+			if _, ok := exactInt(impact[key], 1<<63-1, 0); !ok {
+				return nil, invalid
+			}
 		}
 		if impact["fallback_plan"] != "" && !nameRE.MatchString(str(impact["fallback_plan"])) {
 			return nil, invalid
 		}
-		for _, key := range []string{"removed_plans", "removed_quotas"} {
+		for _, key := range []string{"removed_plans", "removed_quotas", "retired_quotas"} {
 			if list(impact[key]) == nil {
 				return nil, invalid
 			}
@@ -158,11 +166,16 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 				}
 			}
 		}
-		read["access_impact"] = fields(impact, "removed_plans", "removed_quotas", "affected_users", "fallback_plan")
+		read["access_impact"] = fields(impact, "removed_plans", "removed_quotas", "affected_users", "fallback_plan", "retired_quotas", "reassigned_users", "closing_balances", "cancelled_pending_grants")
 	}
 	read["resources"], read["credentials"] = resources, creds
 	result["read_set"] = read
 	return result, nil
+}
+
+func removesAccess(read object) bool {
+	impact := obj(read["access_impact"])
+	return len(list(impact["removed_plans"]))+len(list(impact["removed_quotas"])) > 0
 }
 
 func bindStackInputs(graph object) map[string]stackInput {
@@ -286,7 +299,7 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 		}
 		input["allow_key_destination_change"] = true
 	}
-	if read["access_impact"] != nil {
+	if removesAccess(read) {
 		if o.NonInteractive && !o.AllowAccessRemoval {
 			return nil, commandError("access_removal_required", "Review the affected users with aimount plan and supply --allow-access-removal separately", 3)
 		}
