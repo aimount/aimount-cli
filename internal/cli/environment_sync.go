@@ -115,8 +115,24 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 	inputs := bindStackInputs(graph)
 	for _, k := range []string{"tool_endpoint", "event_endpoint"} {
 		dest := obj(obj(graph["app"])[k])
-		if dest["var"] != nil {
-			return nil, commandError("endpoint_input_required", "Variable-backed webhook destinations require explicit resolution", 1)
+		if dest == nil {
+			continue
+		}
+		if k == "event_endpoint" && dest["events"] == nil {
+			dest["events"] = []any{"run.completed", "run.failed", "run.cancelled"}
+		}
+		if name := str(dest["var"]); name != "" {
+			delete(dest, "var")
+			dest["url_source"] = "env"
+			if value, ok := r.env[name]; ok {
+				if implicitCustom {
+					return nil, explicitAPIRequired()
+				}
+				if err := caught(func() { stackEndpoint(value, name) }); err != nil {
+					return nil, commandError("invalid_endpoint", "Check webhook variable "+name, 1)
+				}
+				dest["url"] = value
+			}
 		}
 	}
 	input := object{"graph": graph, "prune": o.Prune || o.Command == "plan"}

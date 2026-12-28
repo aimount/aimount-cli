@@ -62,6 +62,15 @@ func TestEnvironmentApplyDestinationConsent(t *testing.T) {
 	}
 }
 
+func TestEnvironmentPullVariableDestinations(t *testing.T) {
+	graph := object{"models": object{}, "agents": object{}, "tools": object{}, "storages": object{}, "app": object{"tool_endpoint": object{"url_source": "env"}, "event_endpoint": object{"url_source": "env", "events": []any{"run.failed"}}}}
+	local := object{"app": object{"tool_endpoint": object{"var": "CUSTOM_TOOLS"}}}
+	s, err := portableStack(graph, local, false)
+	if err != nil || !strings.Contains(wire(s), "CUSTOM_TOOLS") || !strings.Contains(wire(s), "AIMOUNT_EVENT_URL") || strings.Contains(wire(s), "url_source") {
+		t.Fatal("wrong endpoint locators", err)
+	}
+}
+
 func TestEnvironmentEndpointRemovalIsExplicit(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"app.yaml": "tool_endpoint: {var: TOOLS_URL}\nevent_endpoint: {var: EVENTS_URL, events: [run.completed]}", "environments/dev/app.yaml": "tool_endpoint: null"})

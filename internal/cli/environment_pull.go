@@ -180,9 +180,13 @@ func portableStack(remote, local object, hidden bool) (object, error) {
 			if configured {
 				settings[key] = prior
 			}
-		} else if dest := obj(settings[key]); dest != nil && obj(prior)["var"] != nil {
+		} else if dest := obj(settings[key]); dest != nil && (dest["url_source"] == "env" || obj(prior)["var"] != nil) {
 			settings[key] = fields(dest, "events")
-			obj(settings[key])["var"] = obj(prior)["var"]
+			name := str(obj(prior)["var"])
+			if name == "" {
+				name = map[string]string{"tool_endpoint": "AIMOUNT_TOOL_URL", "event_endpoint": "AIMOUNT_EVENT_URL"}[key]
+			}
+			obj(settings[key])["var"] = name
 		}
 	}
 	if len(settings) > 0 {
