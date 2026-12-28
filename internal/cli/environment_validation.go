@@ -242,7 +242,13 @@ func validateEnvironment(stack object) {
 	}
 	if v, ok := stack["app"]; ok {
 		const p = "app.yaml"
-		app := strictObject(v, strings.Fields("tool_endpoint event_endpoint transcription"), nil, p)
+		app := maps.Clone(obj(v))
+		for _, key := range []string{"tool_endpoint", "event_endpoint"} {
+			if app[key] == nil {
+				delete(app, key)
+			}
+		}
+		strictObject(app, strings.Fields("tool_endpoint event_endpoint transcription"), nil, p)
 		for _, k := range []string{"tool_endpoint", "event_endpoint"} {
 			if raw, ok := app[k]; ok {
 				allowed := []string{"url", "var"}

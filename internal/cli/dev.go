@@ -39,9 +39,9 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 			if settings["tool_endpoint"] != nil || settings["event_endpoint"] != nil {
 				fmt.Fprintln(r.errOut, "Warning: Skipping hosted webhook addresses for Personal. Only local receivers can receive deliveries.")
 				events = list(obj(settings["event_endpoint"])["events"])
-				delete(settings, "tool_endpoint")
-				delete(settings, "event_endpoint")
 			}
+			delete(settings, "tool_endpoint")
+			delete(settings, "event_endpoint")
 			if len(settings)+len(obj(stack["models"]))+len(obj(stack["agents"]))+len(obj(stack["tools"]))+len(obj(stack["storages"])) > 0 || stack["access"] != nil {
 				return nil, commandError("dev_sync_required", "This Stack needs remote synchronization before starting Personal", 1)
 			}

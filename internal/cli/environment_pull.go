@@ -174,15 +174,15 @@ func portableStack(remote, local object, hidden bool) (object, error) {
 		settings = fields(obj(v), "transcription", "tool_endpoint", "event_endpoint")
 	}
 	for _, key := range []string{"tool_endpoint", "event_endpoint"} {
-		prior := obj(obj(local["app"])[key])
+		prior, configured := obj(local["app"])[key]
 		if hidden {
 			delete(settings, key)
-			if prior != nil {
+			if configured {
 				settings[key] = prior
 			}
-		} else if dest := obj(settings[key]); dest != nil && prior["var"] != nil {
+		} else if dest := obj(settings[key]); dest != nil && obj(prior)["var"] != nil {
 			settings[key] = fields(dest, "events")
-			obj(settings[key])["var"] = prior["var"]
+			obj(settings[key])["var"] = obj(prior)["var"]
 		}
 	}
 	if len(settings) > 0 {
@@ -238,6 +238,16 @@ func (r *runner) pullEnvironment(c *Client, o Options, target, team object) ([]s
 	stack, err := portableStack(obj(response["graph"]), local, hidden)
 	if err != nil {
 		return nil, hidden, err
+	}
+	if parent != nil && !hidden && env["type"] != "personal" {
+		for _, key := range []string{"tool_endpoint", "event_endpoint"} {
+			if obj(parent["app"])[key] != nil && obj(stack["app"])[key] == nil {
+				if stack["app"] == nil {
+					stack["app"] = object{}
+				}
+				obj(stack["app"])[key] = nil
+			}
+		}
 	}
 	files := layerFiles(parent, stack, prefix)
 	if err := r.reviewPull(o, managed, files); err != nil {

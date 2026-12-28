@@ -12,6 +12,20 @@ import (
 	"testing"
 )
 
+func TestEnvironmentEndpointRemovalIsExplicit(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"app.yaml": "tool_endpoint: {var: TOOLS_URL}\nevent_endpoint: {var: EVENTS_URL, events: [run.completed]}", "environments/dev/app.yaml": "tool_endpoint: null"})
+	g, _, err := buildEnvironment(t.Context(), root, "dev")
+	if err != nil || !strings.Contains(wire(g), `"tool_endpoint":null`) || !strings.Contains(wire(g), "EVENTS_URL") {
+		t.Fatal("lost explicit intent", err)
+	}
+	writeFiles(t, root, map[string]string{"app.yaml": "tool_endpoint: null"})
+	g, _, err = buildEnvironment(t.Context(), root, "")
+	if err != nil || !strings.Contains(wire(g), `"tool_endpoint":null`) {
+		t.Fatal("explicit base removal rejected", err)
+	}
+}
+
 func TestPullEnvironmentLayerPreservesBase(t *testing.T) {
 	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
 	dir := t.TempDir()

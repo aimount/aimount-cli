@@ -256,7 +256,15 @@ func readEnvironment(ctx context.Context, dir, selected string, source map[strin
 					return
 				case "merge":
 					if docs[rel] != nil {
-						doc = mergeLayer(docs[rel], doc)
+						patch := doc
+						doc = mergeLayer(docs[rel], patch)
+						if rel == "app.yaml" {
+							for _, key := range []string{"tool_endpoint", "event_endpoint"} {
+								if v, explicit := patch[key]; explicit && v == nil {
+									doc[key] = nil
+								}
+							}
+						}
 					}
 				case "replace":
 				default:
