@@ -200,6 +200,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		cmd.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 		cmd.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
 	}
+	apply.Flags().BoolVar(&o.AllowAccessRemoval, "allow-access-removal", false, "Separately approve removal of reviewed Plans and Quotas")
 	apply.Flags().BoolVar(&o.AllowKeyDestinationChange, "allow-key-destination-change", false, "Approve sending replacement keys to changed provider origins")
 	apply.Flags().BoolVar(&o.Prune, "prune", false, "Allow irreversible deletion of omitted resources and owned data")
 	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Require an empty Project")

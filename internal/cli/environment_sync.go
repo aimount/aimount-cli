@@ -25,6 +25,19 @@ func writeEnvironmentPlan(w io.Writer, plan object) {
 	if plan["endpoints_hidden"] == true {
 		fmt.Fprintln(w, hiddenEndpoints)
 	}
+	if impact := obj(obj(plan["read_set"])["access_impact"]); impact != nil {
+		fmt.Fprintln(w, "Affected users:", impact["affected_users"])
+		if len(list(impact["removed_plans"])) > 0 {
+			fallback := str(impact["fallback_plan"])
+			if fallback == "" {
+				fallback = "baseline access (no Plan)"
+			}
+			fmt.Fprintln(w, "Remove Plans:", impact["removed_plans"], "— assignments will revert to", fallback)
+		}
+		if len(list(impact["removed_quotas"])) > 0 {
+			fmt.Fprintln(w, "Remove Quotas:", impact["removed_quotas"], "— these limits will no longer apply")
+		}
+	}
 	for _, item := range objects(obj(plan["read_set"])["credentials"]) {
 		fmt.Fprintln(w, "KEY", item["action"], item["slug"], item["target"], textValue(str(item["previous_destination"])), "→", textValue(str(item["destination"])), item["var"])
 	}
@@ -88,6 +101,26 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 			return nil, invalid
 		}
 		creds = append(creds, fields(v, "slug", "id", "target", "action", "expected_version", "destination_digest", "previous_destination", "destination"))
+	}
+	if raw, ok := rs["access_impact"]; ok {
+		impact := obj(raw)
+		if _, ok := exactInt(impact["affected_users"], 1<<63-1, 0); !ok {
+			return nil, invalid
+		}
+		if impact["fallback_plan"] != "" && !nameRE.MatchString(str(impact["fallback_plan"])) {
+			return nil, invalid
+		}
+		for _, key := range []string{"removed_plans", "removed_quotas"} {
+			if list(impact[key]) == nil {
+				return nil, invalid
+			}
+			for _, slug := range list(impact[key]) {
+				if !nameRE.MatchString(str(slug)) {
+					return nil, invalid
+				}
+			}
+		}
+		read["access_impact"] = fields(impact, "removed_plans", "removed_quotas", "affected_users", "fallback_plan")
 	}
 	read["resources"], read["credentials"] = resources, creds
 	result["read_set"] = read
@@ -211,6 +244,15 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 			return nil, err
 		}
 		input["allow_key_destination_change"] = true
+	}
+	if read["access_impact"] != nil {
+		if o.NonInteractive && !o.AllowAccessRemoval {
+			return nil, commandError("access_removal_required", "Review the affected users with aimount plan and supply --allow-access-removal separately", 3)
+		}
+		if err := r.confirm("Remove these Plans or Quotas and change access for the affected users?", o, o.AllowAccessRemoval); err != nil {
+			return nil, err
+		}
+		input["allow_access_removal"] = true
 	}
 	if len(needed) > 0 {
 		values, err := r.stackValues(needed, o, c.token)

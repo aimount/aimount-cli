@@ -359,8 +359,8 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	if o.stackCommand() {
 		appTarget = o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil || team["environment"] != nil
-		if !appTarget && o.AllowKeyDestinationChange {
-			return bad("app_required", "Select an App for a provider destination change")
+		if !appTarget && (o.AllowKeyDestinationChange || o.AllowAccessRemoval) {
+			return bad("app_required", "Select an App for separate Stack approvals")
 		}
 		if !appTarget {
 			if err := rejectEnvironmentStack(o.Root); err != nil {

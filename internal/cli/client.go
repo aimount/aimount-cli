@@ -23,6 +23,7 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	AllowAccessRemoval                           bool
 	WatchState                                   string
 	AllowKeyDestinationChange                    bool
 	ForwardTo, EventsTo                          string

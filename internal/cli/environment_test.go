@@ -37,8 +37,12 @@ func TestEnvironmentApplyDestinationConsent(t *testing.T) {
 					t.Error("secret in plan")
 				}
 				result["read_set"] = object{"environment_id": env, "membership_incarnation": "instance", "membership_version": 1, "membership_access_epoch": 1, "app_lifecycle_epoch": 1, "graph_digest": strings.Repeat("a", 64), "resources": []any{}, "credentials": []any{object{"slug": "smart", "id": "mdl_0123456789ABCDEF", "target": "primary", "action": "replace", "expected_version": 2, "previous_destination": "openai_compatible https://example.org", "destination": "openai", "destination_digest": strings.Repeat("a", 64)}}}
+				obj(result["read_set"])["access_impact"] = object{"removed_plans": []any{"trial"}, "removed_quotas": []any{"monthly"}, "affected_users": 12, "fallback_plan": "free"}
 			} else {
 				writes++
+				if !strings.Contains(string(data), `"allow_access_removal":true`) {
+					t.Error("missing separate Access approval")
+				}
 				if !strings.Contains(string(data), `"allow_key_destination_change":true`) || !strings.Contains(string(data), `"credentials":{"smart":{"primary":"fixture-key"}}`) || !strings.HasPrefix(r.Header.Get("Idempotency-Key"), "s1.") {
 					t.Error("missing approval or credentials")
 				}
@@ -50,10 +54,10 @@ func TestEnvironmentApplyDestinationConsent(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	for i, args := range [][]string{{"plan"}, {"apply", "--yes"}, {"apply", "--yes", "--allow-key-destination-change"}} {
+	for i, args := range [][]string{{"plan"}, {"apply", "--yes"}, {"apply", "--yes", "--allow-key-destination-change"}, {"apply", "--yes", "--allow-key-destination-change", "--allow-access-removal"}} {
 		var out, diag strings.Builder
 		code := Main(t.Context(), append(args, "--dir", dir, "--app", "id:"+app, "--env", "staging", "--json"), map[string]string{"AIMOUNT_API_URL": srv.URL, "AIMOUNT_ACCESS_TOKEN": "synthetic", "OPENAI_TEST": "fixture-key"}, os.Stdin, &out, &diag)
-		if (code == 0) != (i != 1) || strings.Contains(out.String()+diag.String(), "fixture-key") || strings.Contains(out.String(), "private-field") || i == 1 && !strings.Contains(out.String(), "destination_change") {
+		if (code == 0) != (i == 0 || i == 3) || strings.Contains(out.String()+diag.String(), "fixture-key") || strings.Contains(out.String(), "private-field") || i == 1 && !strings.Contains(out.String(), "destination_change") || i == 2 && !strings.Contains(out.String(), "access_removal") {
 			t.Fatal("wrong approval", code, out.String(), diag.String())
 		}
 	}
