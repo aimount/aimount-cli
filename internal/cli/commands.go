@@ -326,7 +326,8 @@ func (r *runner) run(o Options) (Result, error) {
 	authPath := filepath.Join(directory, "auth.json")
 	var bindingRoot *os.File
 	var binding object
-	if usesBinding(o) || o.Command == "project" && o.Args[0] == "list" {
+	appList := o.Command == "app" && len(o.Args) > 0 && o.Args[0] == "list"
+	if usesBinding(o) || appList || o.Command == "project" && o.Args[0] == "list" {
 		bindingRoot, e = openStackDirectory(o.Root)
 		if e != nil {
 			return result, e
@@ -340,7 +341,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	var team object
-	if (o.Command == "link" || o.Command == "status") && bindingRoot != nil {
+	if (o.Command == "link" || o.Command == "status" || o.appInfo()) && bindingRoot != nil {
 		root, err := os.OpenRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -355,6 +356,12 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	appTarget := (o.Command == "status" || o.Command == "link") && (o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
+	if o.appInfo() {
+		appTarget = len(o.Args) == 1 || o.App != "" || binding["app_id"] != nil || team["app"] != nil
+		if appTarget && len(o.Args) > 1 && !appAddress(o.Args[1]) {
+			return bad("app_required", "Provide an App as org/app or id:app_…")
+		}
+	}
 	if appTarget {
 		if o.Command == "link" && o.App == "" {
 			return bad("app_required", "Provide an App to link as org/app or id:app_…")
@@ -492,12 +499,22 @@ func (r *runner) run(o Options) (Result, error) {
 		result.Next = o.linkHint(api, "")
 		return finish("auth login", object{"api": api, "identity": identity, "credential_source": source})
 	}
+	if appList {
+		items, err := client.listApps(r.ctx, o.Organization)
+		if err != nil {
+			return result, err
+		}
+		return finish("app list", object{"items": items, "api": api, "saved_app": binding["app_id"], "saved_api": binding["api_url"]})
+	}
 	if appTarget {
 		target, err := client.appTarget(r.ctx, o, binding, team)
 		if err != nil {
 			return result, err
 		}
 		target["api"], target["dir"] = api, o.Root
+		if o.appInfo() {
+			return finish("app info", target)
+		}
 		if o.Command == "link" {
 			if binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
 				if err := r.confirm("Replace the directory binding with "+textValue(str(obj(target["organization"])["slug"])+"/"+str(obj(target["app"])["slug"]))+" at "+textValue(api)+"?", o, o.Yes); err != nil {

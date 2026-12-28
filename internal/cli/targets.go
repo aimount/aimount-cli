@@ -49,20 +49,77 @@ func checkAppSelectors(o Options, binding, team object) error {
 	return nil
 }
 
-func (c *Client) appTarget(ctx context.Context, o Options, binding, team object) (object, error) {
-	const base = "/v1/management/"
-	invalid := &APIError{Status: 200, Code: "invalid_response"}
-	resolve := func(path, prefix, slug string) (string, error) {
-		item, err := c.request(ctx, "GET", base+path+"/resolve?slug="+slug, "", "")
-		if err != nil {
-			return "", err
-		}
-		id := str(item["id"])
-		if !idValid(id, prefix) || !nameRE.MatchString(str(item["slug"])) || item["alias"] != (slug != item["slug"]) {
-			return "", invalid
-		}
-		return id, nil
+const managementBase = "/v1/management/"
+
+func (o Options) appInfo() bool { return o.Command == "app" && len(o.Args) > 0 && o.Args[0] == "info" }
+
+func (c *Client) resolveAddress(ctx context.Context, path, prefix, slug string) (string, error) {
+	item, err := c.request(ctx, "GET", managementBase+path+"/resolve?slug="+slug, "", "")
+	if err != nil {
+		return "", err
 	}
+	id := str(item["id"])
+	if !idValid(id, prefix) || !nameRE.MatchString(str(item["slug"])) || item["alias"] != (slug != item["slug"]) {
+		return "", &APIError{Status: 200, Code: "invalid_response"}
+	}
+	return id, nil
+}
+
+func (c *Client) listApps(ctx context.Context, selector string) ([]any, error) {
+	path := managementBase + "organizations"
+	var owners []any
+	if selector != "" {
+		id, ok := strings.CutPrefix(selector, "id:")
+		if !ok {
+			var err error
+			id, err = c.resolveAddress(ctx, "organizations", "org", selector)
+			if err != nil {
+				return nil, err
+			}
+		}
+		org, err := c.request(ctx, "GET", path+"/"+id, "", "")
+		if err != nil {
+			return nil, err
+		}
+		if org["id"] != id {
+			return nil, &APIError{Status: 200, Code: "invalid_response"}
+		}
+		owners = []any{org}
+	} else {
+		var err error
+		owners, err = c.pages(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+	}
+	items := []any{}
+	seen := map[string]bool{}
+	for _, v := range owners {
+		org := obj(v)
+		if validateDiscoveryResource(org, "org") != nil {
+			return nil, &APIError{Status: 200, Code: "invalid_response"}
+		}
+		apps, err := c.pages(ctx, path+"/"+str(org["id"])+"/apps")
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range apps {
+			app := obj(v)
+			id := str(app["id"])
+			if validateDiscoveryResource(app, "app") != nil || app["organization_id"] != org["id"] || app["status"] != "active" || app["type"] != "assistant" || seen[id] || len(items) >= 100000 {
+				return nil, &APIError{Status: 200, Code: "invalid_response"}
+			}
+			seen[id] = true
+			item := fields(app, "id", "slug", "name", "organization_id", "type", "status")
+			item["organization"] = fields(org, "id", "slug", "name")
+			items = append(items, item)
+		}
+	}
+	return items, nil
+}
+
+func (c *Client) appTarget(ctx context.Context, o Options, binding, team object) (object, error) {
+	invalid := &APIError{Status: 200, Code: "invalid_response"}
 	appID := str(binding["app_id"])
 	var orgID string
 	address := o.App
@@ -71,11 +128,11 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 	}
 	if owner, slug, pair := strings.Cut(address, "/"); pair {
 		var err error
-		orgID, err = resolve("organizations", "org", owner)
+		orgID, err = c.resolveAddress(ctx, "organizations", "org", owner)
 		if err != nil {
 			return nil, err
 		}
-		appID, err = resolve("organizations/"+orgID+"/apps", "app", slug)
+		appID, err = c.resolveAddress(ctx, "organizations/"+orgID+"/apps", "app", slug)
 		if err != nil {
 			return nil, err
 		}
@@ -93,7 +150,7 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 	if !o.AppFlag && binding["app_id"] != nil && binding["app_id"] != appID {
 		return nil, commandError("binding_conflict", "App differs from the directory binding", 1)
 	}
-	path := base + "apps/" + appID
+	path := managementBase + "apps/" + appID
 	a, err := c.request(ctx, "GET", path, "", "")
 	if err != nil {
 		return nil, err
@@ -105,7 +162,7 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 		return nil, commandError("app_unavailable", "Target App is inactive", 1)
 	}
 	orgID = str(a["organization_id"])
-	org, err := c.request(ctx, "GET", base+"organizations/"+orgID, "", "")
+	org, err := c.request(ctx, "GET", managementBase+"organizations/"+orgID, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +170,8 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 		return nil, invalid
 	}
 	result := object{"app": fields(a, "id", "slug", "name", "organization_id", "type", "status"), "organization": fields(org, "id", "slug", "name")}
-	if o.Command == "link" {
+	if o.Command == "link" || o.appInfo() {
+		result["app_id"] = appID
 		return result, nil
 	}
 	path += "/environments/resolve"
@@ -145,6 +203,9 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 }
 
 func usesBinding(o Options) bool {
+	if o.Command == "app" && len(o.Args) > 0 && o.Args[0] == "list" {
+		return false
+	}
 	return o.Command != "auth" && o.Command != "org" && o.Command != "project"
 }
 

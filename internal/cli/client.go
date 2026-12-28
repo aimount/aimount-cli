@@ -182,7 +182,7 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 		return o, nil // Offline recovery needs common local options, not a remote target.
 	}
 	o.APIFlag, o.ProjectFlag = explicit["api-url"], explicit["project"]
-	if o.Command == "link" || o.Command == "status" {
+	if o.Command == "link" || o.Command == "status" || o.appInfo() {
 		o.AppFlag = o.App != ""
 		if app, ok := env["AIMOUNT_APP"]; ok && o.App == "" && o.Project == "" {
 			if !appAddress(app) {

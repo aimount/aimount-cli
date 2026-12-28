@@ -224,6 +224,28 @@ func printText(out io.Writer, result Result, o Options) {
 		context(value)
 		fmt.Fprintln(out, "\n  ✓ Project created")
 		line("Next", o.linkHint(result.API, qualifiedName(obj(value["project"]))))
+	case "app list":
+		context(value)
+		saved := ""
+		if value["api"] == value["saved_api"] {
+			saved = str(value["saved_app"])
+		}
+		items := list(value["items"])
+		var b strings.Builder
+		owners := writeProjects(&b, groupedProjects(items), saved, o.Verbose, -1)
+		if owners == 0 {
+			fmt.Fprintln(out, "No active Apps.")
+			return
+		}
+		fmt.Fprint(out, b.String())
+		fmt.Fprintf(out, "\n  %d App", len(items))
+		if len(items) != 1 {
+			fmt.Fprint(out, "s")
+		}
+		if owners > 1 {
+			fmt.Fprintf(out, " · %d organizations", owners)
+		}
+		fmt.Fprintln(out)
 	case "project list":
 		context(value)
 		saved := ""
@@ -314,6 +336,11 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 		printModel(out, result.Command, value, o)
 	case "app info":
+		if app := obj(value["app"]); app != nil {
+			row(out, "Organization", projectLabel(obj(value["organization"]), o.Verbose))
+			row(out, "App", projectLabel(app, o.Verbose))
+			return
+		}
 		context(value)
 		line("App", value["selector"])
 		line("App ID", value["app_id"])

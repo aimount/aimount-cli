@@ -167,12 +167,18 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		}
 	}
 	app := group("app", "Inspect an App and manage its integration")
+	apps := leaf(app, "list", "List accessible Apps by Organization", "  aimount app list --org acme")
+	apps.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
 	addCredentialCommands(app, &o, inputs)
-	info := leaf(app, "info", "Show an App summary", "  aimount app info storefront")
-	info.Use = "info <slug|id:app_…>"
+	info := leaf(app, "info", "Show an App and its owner", "  aimount app info acme/store")
+	info.Use = "info [org/app | id:app_…]"
+	info.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 	info.Args = func(_ *cobra.Command, args []string) error {
-		if len(args) != 1 || !validSelector(args[0], "app") {
-			return commandError("command_invalid", "Provide an App slug or id:app_…", 1)
+		if len(args) > 1 || len(args) == 1 && (o.App != "" || !validSelector(args[0], "app") && !appAddress(args[0])) {
+			return commandError("command_invalid", "Provide one App as org/app or id:app_…", 1)
+		}
+		if len(args) == 1 && appAddress(args[0]) {
+			o.App = args[0]
 		}
 		return nil
 	}

@@ -310,6 +310,12 @@ func TestAppLinkAndStatus(t *testing.T) {
 			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
 		case "/v1/management/organizations/resolve?slug=acme":
 			io.WriteString(w, `{"id":"`+org+`","slug":"acme","alias":false}`)
+		case "/v1/management/organizations":
+			io.WriteString(w, `{"items":[{"id":"`+org+`","name":"Acme","slug":"acme"}],"next_cursor":null}`)
+		case "/v1/management/organizations/" + org + "/apps":
+			io.WriteString(w, `{"items":[{"id":"`+app+`","name":"Shop","slug":"shop","type":"assistant","organization_id":"`+org+`","status":"active","extra":"private-field"}],"next_cursor":"next"}`)
+		case "/v1/management/organizations/" + org + "/apps?cursor=next":
+			io.WriteString(w, `{"items":[{"id":"`+other+`","name":"Other","slug":"other","type":"assistant","organization_id":"`+org+`","status":"active"}],"next_cursor":null}`)
 		case "/v1/management/organizations/" + org + "/apps/resolve?slug=old":
 			io.WriteString(w, `{"id":"`+app+`","slug":"shop","alias":true}`)
 		case "/v1/management/organizations/" + org:
@@ -347,6 +353,17 @@ func TestAppLinkAndStatus(t *testing.T) {
 	settings["AIMOUNT_APP"] = "id:" + app
 	run(true, "link")
 	delete(settings, "AIMOUNT_APP")
+	for _, args := range [][]string{{"app", "list"}, {"app", "list", "--org", "acme"}} {
+		got := run(true, args...)
+		if !strings.Contains(got, `"saved_app":"`+app+`"`) || !strings.Contains(got, other) || !strings.Contains(got, `"organization":{"id":"`+org+`"`) {
+			t.Fatal(got)
+		}
+	}
+	for _, args := range [][]string{{"app", "info"}, {"app", "info", "acme/old"}, {"app", "info", "--app", "id:" + app}} {
+		if got := run(true, args...); !strings.Contains(got, `"app_id":"`+app+`"`) {
+			t.Fatal(got)
+		}
+	}
 	path := filepath.Join(root, ".aimount/app.json")
 	original, e := os.ReadFile(path)
 	if e != nil || !bytes.Contains(original, []byte(app)) || bytes.Contains(original, []byte(env)) {

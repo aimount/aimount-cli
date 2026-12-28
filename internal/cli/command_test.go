@@ -43,7 +43,7 @@ func TestOfflineCommandHelp(t *testing.T) {
 		{[]string{"apply", "--help"}, "--yes"},
 		{[]string{"completion", "--help"}, "zsh"},
 		{[]string{"app"}, "info"},
-		{[]string{"app", "info", "--help"}, "info <slug|id:app_…>"},
+		{[]string{"app", "info", "--help"}, "info [org/app | id:app_…]"},
 		{[]string{"status", "--help"}, "aimount status"},
 		{[]string{"apply", "--help"}, "--require-empty"},
 	} {
@@ -105,7 +105,7 @@ func TestCobraFlagCompatibility(t *testing.T) {
 		{"apply", "--require-empty", "--prune"},
 		{"apply", "--stack"},
 		{"status", "--stack"},
-		{"app", "info"},
+		{"app", "info", "--app", "id:app_0123456789ABCDEF", "acme/store"},
 		{"app", "info", "first", "second"},
 	} {
 		if _, err := parseOptions(args, nil, false); err == nil {

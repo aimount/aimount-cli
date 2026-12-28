@@ -62,7 +62,7 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 				if _, override := env["AIMOUNT_PROJECT"]; result.Command == "link" && !override {
 					o.Project = ""
 				}
-				if result.Command == "plan" || result.Command == "project list" || result.Command == "org list" {
+				if result.Command == "plan" || result.Command == "project list" || result.Command == "app list" || result.Command == "org list" {
 					var text strings.Builder
 					printText(&text, result, o)
 					if _, err := pageText(ctx, in, out, env, o, text.String(), false); err != nil {
