@@ -151,6 +151,30 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	dev.Flags().Var(&stringOption{target: &o.ForwardTo}, "forward-to", "Local HTTP(S) Tool receiver with explicit port")
 	dev.Flags().Var(&stringOption{target: &o.EventsTo}, "events-to", "Local HTTP(S) Event receiver with explicit port")
 	dev.Flags().BoolVar(&o.NoWatch, "no-watch", false, "Disable Stack file watching")
+	envs := group("env", "Compare and merge Environment configuration")
+	diff := leaf(envs, "diff", "Compare source and target Environments", "  aimount env diff staging production")
+	diff.Use = "diff <source> <target>"
+	merge := leaf(envs, "merge", "Review and merge selected resources into another Environment", "  aimount env merge staging --into production --take agent/support --keep tool/search")
+	merge.Use = "merge <source> --into <target>"
+	merge.Flags().Var(&stringOption{target: &o.Layer}, "into", "Target Environment slug or id:env_…")
+	merge.Flags().StringArrayVar(&o.Take, "take", nil, "Take source configuration for kind/slug or access (repeatable)")
+	merge.Flags().StringArrayVar(&o.Keep, "keep", nil, "Accept current target for a conflict (repeatable)")
+	merge.Flags().BoolVar(&o.IncludeLocal, "include-local", false, "Include explicitly selected Local resources")
+	merge.Flags().BoolVar(&o.AllowDelete, "allow-delete", false, "Approve reviewed resource deletions")
+	merge.Flags().BoolVar(&o.AllowKeyDestinationChange, "allow-key-destination-change", false, "Approve clearing keys for changed provider origins")
+	merge.Flags().BoolVar(&o.AllowAccessRemoval, "allow-access-removal", false, "Approve reviewed Plan or Quota removals")
+	for _, cmd := range []*cobra.Command{diff, merge} {
+		cmd.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+		cmd.Args = func(c *cobra.Command, args []string) error {
+			if c == diff && len(args) == 2 {
+				o.Layer = args[1]
+			}
+			if (c == diff && len(args) != 2) || (c == merge && len(args) != 1) || !validSelector(args[0], "env") || !validSelector(o.Layer, "env") || args[0] == o.Layer {
+				return commandError("command_invalid", "Provide different source and target Environments", 1)
+			}
+			return nil
+		}
+	}
 	model := group("model", "Inspect remote Model connections and manage provider keys")
 	for _, action := range []struct{ name, help string }{
 		{"info", "Show Connections, provider key state and dependent Runs without a provider request"},

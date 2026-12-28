@@ -13,6 +13,24 @@ import (
 	"testing"
 )
 
+func TestEnvironmentMergeSelection(t *testing.T) {
+	diffs := []object{{"kind": "tool", "slug": "lookup", "decision": "update"}, {"kind": "agent", "slug": "private", "decision": "conflict", "local": true}, {"kind": "access", "slug": "", "decision": "keep"}}
+	for _, o := range []Options{{Yes: true}, {Take: []string{"agent/private"}, IncludeLocal: true}, {Keep: []string{"agent/private"}, IncludeLocal: true}} {
+		s, err := mergeSelections(o, diffs)
+		if err != nil || len(s) != 1 {
+			t.Fatal("selection", err, s)
+		}
+		if len(o.Take)+len(o.Keep) == 0 && obj(s[0])["slug"] != "lookup" || len(o.Keep) > 0 && obj(s[0])["resolution"] != "target" {
+			t.Fatal("wrong selection", s)
+		}
+	}
+	for _, o := range []Options{{Take: []string{"agent/private"}}, {Take: []string{"access"}}, {Take: []string{"tool/lookup"}, Keep: []string{"tool/lookup"}}, {Take: []string{"agent/missing"}}, {IncludeLocal: true}} {
+		if _, err := mergeSelections(o, diffs); err == nil {
+			t.Fatal("unsafe selection", o)
+		}
+	}
+}
+
 func TestEnvironmentApplyDestinationConsent(t *testing.T) {
 	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
 	dir := t.TempDir()

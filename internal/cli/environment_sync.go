@@ -39,7 +39,14 @@ func writeEnvironmentPlan(w io.Writer, plan object) {
 		}
 	}
 	for _, item := range objects(obj(plan["read_set"])["credentials"]) {
-		fmt.Fprintln(w, "KEY", item["action"], item["slug"], item["target"], textValue(str(item["previous_destination"])), "→", textValue(str(item["destination"])), item["var"])
+		fmt.Fprint(w, "KEY ", item["action"], " ", item["slug"], " ", item["target"])
+		if item["destination"] != nil {
+			fmt.Fprint(w, " ", textValue(str(item["previous_destination"])), " → ", textValue(str(item["destination"])))
+		}
+		if item["var"] != nil {
+			fmt.Fprint(w, " ", item["var"])
+		}
+		fmt.Fprintln(w)
 	}
 }
 
@@ -91,7 +98,7 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 		resources = append(resources, fields(v, "kind", "slug", "id", "etag"))
 	}
 	for _, v := range objects(rs["credentials"]) {
-		if !nameRE.MatchString(str(v["slug"])) || !nameRE.MatchString(str(v["target"])) || v["id"] != "" && !idValid(str(v["id"]), "mdl") || !slices.Contains([]string{"retain", "remove", "replace"}, str(v["action"])) {
+		if !nameRE.MatchString(str(v["slug"])) || !nameRE.MatchString(str(v["target"])) || v["id"] != "" && !idValid(str(v["id"]), "mdl") || !slices.Contains([]string{"retain", "remove", "replace", "clear", "unconfigured"}, str(v["action"])) {
 			return nil, invalid
 		}
 		if _, ok := exactInt(v["expected_version"], maxSafe, 0); !ok {
@@ -190,6 +197,9 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 	var needed []stackInput
 	changedOrigin := false
 	for _, cred := range objects(read["credentials"]) {
+		if cred["action"] == "clear" || cred["action"] == "unconfigured" {
+			return nil, &APIError{Status: 200, Code: "invalid_response"}
+		}
 		if cred["action"] != "replace" {
 			continue
 		}
@@ -265,7 +275,10 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 		delete(v, "var")
 	}
 	input["read_set"] = read
-	body = wire(input)
+	return r.applyReviewed(c, o, path, app, env, wire(input))
+}
+
+func (r *runner) applyReviewed(c *Client, o Options, path, app, env, body string) (object, error) {
 	if len(body) > 16<<20 {
 		return nil, commandError("payload_too_large", "Stack with supplied credentials exceeds 16 MiB", 1)
 	}

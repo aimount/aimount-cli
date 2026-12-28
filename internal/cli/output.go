@@ -416,6 +416,13 @@ func printText(out io.Writer, result Result, o Options) {
 			}
 		}
 		table.Flush()
+	case "env diff":
+		writeComparison(out, value)
+	case "env merge":
+		fmt.Fprintln(out, "Merge complete.")
+		for _, v := range objects(value["unconfigured"]) {
+			fmt.Fprintln(out, "Configure the provider key in the target Environment:", v["slug"], v["target"])
+		}
 	case "plan":
 		target := obj(value["target"])
 		if target["environment"] != nil {

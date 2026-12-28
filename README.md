@@ -49,6 +49,28 @@ binding. Optional team settings
 `app` and `environment` in `aimount.yaml` must agree with the selected target.
 Use `--project` explicitly for a qualified Project address on the older API.
 
+## Compare and merge Environments
+
+```sh
+aimount env diff staging production
+aimount env merge staging --into production --take agent/support --take tool/search
+aimount env merge production --into staging --keep agent/support
+```
+
+Both Environments must belong to the same App. With no selection, merge proposes
+source changes, skips Local resources and stops at unresolved conflicts, even
+with `--yes`. Repeating `--take` or `--keep` selects only the named resources.
+Use `access` for the whole Access configuration. Add `--include-local` to
+explicitly select a Local resource. `--keep` accepts the current difference in
+both directions; skipping a resource leaves its previous comparison base intact.
+
+Review the final plan before confirming. In CI, use `--yes` plus `--allow-delete`
+for deletions, `--allow-access-removal` for removed Plans or Quotas, and
+`--allow-key-destination-change` to clear affected keys when a provider origin
+changes. Merge never imports provider keys or webhook addresses. Configure
+missing keys separately in the destination. If either side changes during
+review, compare again.
+
 ## Offline Assistant Stack
 
 Run `aimount render --dir ./aimount` for the base configuration, or add

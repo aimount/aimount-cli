@@ -23,6 +23,8 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	Take, Keep                                   []string
+	AllowDelete, IncludeLocal                    bool
 	AllowAccessRemoval                           bool
 	WatchState                                   string
 	AllowKeyDestinationChange                    bool
@@ -192,7 +194,7 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if o.Command == "dev" && (o.ForwardTo != "" && !localReceiver(o.ForwardTo) || o.EventsTo != "" && !localReceiver(o.EventsTo)) {
 		return o, errors.New("dev receivers require HTTP or HTTPS on loopback with an explicit port")
 	}
-	if o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.stackCommand() || o.appInfo() || o.Remote {
+	if o.Command == "env" || o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.stackCommand() || o.appInfo() || o.Remote {
 		o.AppFlag = o.App != ""
 		if app, ok := env["AIMOUNT_APP"]; ok && o.App == "" && o.Project == "" {
 			if !appAddress(app) {
@@ -384,8 +386,8 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	creatingProject := method == "POST" && strings.HasPrefix(path, "/v0/organizations/") && strings.HasSuffix(path, "/projects")
 	creatingApp := method == "POST" && strings.HasPrefix(path, managementBase+"organizations/") && strings.HasSuffix(path, "/apps")
 	creatingEnvironment := method == "POST" && strings.HasPrefix(path, managementBase+"apps/") && strings.HasSuffix(path, "/environments")
-	mutation := creatingEnvironment || creatingApp || creatingProject || method == "POST" && strings.HasSuffix(path, "/stack/apply")
-	planning := method == "POST" && strings.HasSuffix(path, "/stack/plan")
+	mutation := creatingEnvironment || creatingApp || creatingProject || method == "POST" && (strings.HasSuffix(path, "/stack/apply") || strings.HasSuffix(path, "/merge/apply"))
+	planning := method == "POST" && (strings.HasSuffix(path, "/stack/plan") || strings.HasSuffix(path, "/merge/plan"))
 	bad := func(status int, code string) (object, error) {
 		return nil, &APIError{Status: status, Code: code, Unknown: mutation || replace}
 	}

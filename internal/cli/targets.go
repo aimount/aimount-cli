@@ -208,9 +208,19 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 		result["app_id"] = appID
 		return result, nil
 	}
-	path += "/environments/resolve"
+	resolved, err := c.resolveEnvironment(ctx, appID, o.Layer, str(team["environment"]))
+	if err != nil {
+		return nil, err
+	}
+	result["environment"] = resolved
+	return result, nil
+}
+
+func (c *Client) resolveEnvironment(ctx context.Context, appID string, addresses ...string) (object, error) {
+	invalid := &APIError{Status: 200, Code: "invalid_response"}
+	path := managementBase + "apps/" + appID + "/environments/resolve"
 	selectors := url.Values{}
-	for _, v := range []string{o.Layer, str(team["environment"])} {
+	for _, v := range addresses {
 		if id, ok := strings.CutPrefix(v, "id:"); ok {
 			selectors.Set("id", id)
 		} else if v != "" {
@@ -232,8 +242,7 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 	if env["app_id"] != appID || !idValid(str(env["id"]), "env") || !nameRE.MatchString(str(env["slug"])) || !slices.Contains([]string{"production", "development", "personal"}, str(env["type"])) {
 		return nil, invalid
 	}
-	result["environment"] = fields(env, "id", "slug", "app_id", "type")
-	return result, nil
+	return fields(env, "id", "slug", "app_id", "type"), nil
 }
 
 func usesBinding(o Options) bool {
