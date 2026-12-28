@@ -17,6 +17,27 @@ import (
 	"time"
 )
 
+func TestDevCreateWithSkippedProviderKey(t *testing.T) {
+	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
+	dir := t.TempDir()
+	writeFiles(t, dir, assistantFiles())
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.URL.Path != managementBase+"apps/"+app+"/environments" || !bytes.Contains(raw, []byte(`"graph":`)) || !bytes.Contains(raw, []byte(`"mode":"api_key"`)) || bytes.Contains(raw, []byte("OPENAI_TEST")) {
+			t.Error("not an atomic Personal creation")
+		}
+		w.WriteHeader(201)
+		io.WriteString(w, wire(object{"id": env, "app_id": app, "slug": "mine", "type": "personal"}))
+	}))
+	defer cloud.Close()
+	var diag bytes.Buffer
+	r := runner{ctx: t.Context(), in: strings.NewReader("y\nmine\nn\ny\n"), errOut: &diag}
+	_, err := r.dev(newClient(cloud.URL, "synthetic"), Options{Root: dir, API: cloud.URL, NoWatch: true, Command: "dev"}, object{"app": object{"id": app}, "personal_enabled": true}, nil, object{"authentication": object{"management": object{"app": "write", "resources": object{"provider_credentials": true}}}})
+	if err != nil || !strings.Contains(diag.String(), "smart/primary") || !strings.Contains(diag.String(), "aimount apply") {
+		t.Fatal("missing repair guidance", err)
+	}
+}
+
 func TestDevWatchStopsAtConsoleDivergence(t *testing.T) {
 	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
 	dir := t.TempDir()

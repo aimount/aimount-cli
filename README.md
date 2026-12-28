@@ -1,6 +1,6 @@
 # Aimount App Stack CLI
 
-Standalone Go command `aimount` for the App API v0 control plane. No Bun, Node.js,
+Standalone Go command `aimount` for the App management API. No Bun, Node.js,
 SDK checkout or API source is needed to run the binary. This is not the shipped
 Cloud CLI, Runtime API or Agent API CLI.
 
@@ -88,7 +88,52 @@ instead of the local definitions. This reads Agent and Mode names, Tool schemas,
 and Plan and Quota names, including disabled resources. It requires read access
 to Agents, Tools and Access. Only output settings and target constraints come
 from `aimount.yaml`. Add `--check` to compare without writing files.
-Remote Project commands below cannot publish this Environment layout.
+## Sync an Environment
+
+```sh
+aimount auth login --development
+aimount link acme/store
+aimount pull --env staging
+aimount plan --env staging
+aimount apply --env staging
+```
+
+Pull writes base files in a flat Stack. With local layers it writes differences
+from the selected layer's parent and preserves the base and sibling layers. It
+keeps local variable names for matching Model and Connection slugs. Review
+changes before overwriting local files. Recover interrupted publication with
+`aimount pull --recover`. Hosted destinations hidden by permissions are retained.
+Omitting a channel keeps it; an explicit `tool_endpoint: null` or
+`event_endpoint: null` requests disconnection. Provider key values are sent only
+on apply for reviewed replacements. Changing provider or origin requires a
+second approval (`--allow-key-destination-change` plus `--yes` in CI).
+
+## Develop in your Personal Environment
+
+```yaml
+# aimount/aimount.yaml
+dev:
+  forward_to: http://localhost:8080/tools
+  events_to: http://localhost:8080/events
+  env_file: ../.env.local
+```
+
+Run `aimount dev` from a linked directory. It selects only your own Personal
+and builds the `local` layer when present. On first creation, review the Stack
+and supply or skip missing provider keys. Without local resources, choose a
+snapshot or an empty Personal. Snapshots copy configuration without secrets or
+user data. The CLI offers to add missing Assistant credentials to the dotenv
+file. Keep this file private and out of version control.
+
+Both local handlers are optional. Override them with `--forward-to` and
+`--events-to`. Use an explicit port on `localhost`, `127.0.0.1` or `[::1]`.
+The CLI skips hosted webhook URLs, keeps the Event filter and forwards signed
+bytes; verify signatures in your backend. With a Development PAT, open the
+displayed link and approve the connection for up to eight hours. Replacing
+another CLI requires explicit confirmation. `--no-watch` skips file watching
+but keeps configured handlers connected. Otherwise local edits sync after
+initial approval; review any Console conflict before restarting. Ctrl+C
+disconnects without deleting the Environment or revoking backend credentials.
 
 ## Commands
 

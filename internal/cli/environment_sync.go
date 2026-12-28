@@ -94,8 +94,7 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 	return result, nil
 }
 
-func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, implicitCustom bool) (object, error) {
-	path := managementBase + "apps/" + app + "/environments/" + env + "/stack/"
+func bindStackInputs(graph object) map[string]stackInput {
 	inputs := map[string]stackInput{}
 	for slug, v := range obj(graph["models"]) {
 		for _, n := range objects(obj(v)["connections"]) {
@@ -108,6 +107,12 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 			n["credentials"] = object{"mode": mode}
 		}
 	}
+	return inputs
+}
+
+func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, implicitCustom bool) (object, error) {
+	path := managementBase + "apps/" + app + "/environments/" + env + "/stack/"
+	inputs := bindStackInputs(graph)
 	for _, k := range []string{"tool_endpoint", "event_endpoint"} {
 		dest := obj(obj(graph["app"])[k])
 		if dest["var"] != nil {
@@ -186,20 +191,10 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 		}
 		input["allow_key_destination_change"] = true
 	}
-	if err := checkRequired(needed, r.env, o.NonInteractive); err != nil {
-		return nil, err
-	}
-	if err := r.fillSecrets(needed, o, c.token); err != nil {
-		return nil, err
-	}
 	if len(needed) > 0 {
-		values := map[string]object{}
-		for _, n := range needed {
-			slug := str(n.parent["slug"])
-			if values[slug] == nil {
-				values[slug] = object{}
-			}
-			values[slug][n.target] = objects(n.parent["credential_changes"])[0]["value"]
+		values, err := r.stackValues(needed, o, c.token)
+		if err != nil {
+			return nil, err
 		}
 		input["credentials"] = values
 	}
@@ -229,4 +224,22 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 			return nil, err
 		}
 	}
+}
+
+func (r *runner) stackValues(needed []stackInput, o Options, token string) (map[string]object, error) {
+	if err := checkRequired(needed, r.env, o.NonInteractive); err != nil {
+		return nil, err
+	}
+	if err := r.fillSecrets(needed, o, token); err != nil {
+		return nil, err
+	}
+	values := map[string]object{}
+	for _, n := range needed {
+		slug := str(n.parent["slug"])
+		if values[slug] == nil {
+			values[slug] = object{}
+		}
+		values[slug][n.target] = objects(n.parent["credential_changes"])[0]["value"]
+	}
+	return values, nil
 }

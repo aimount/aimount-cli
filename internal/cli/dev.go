@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,6 +40,9 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 		fmt.Fprintln(r.errOut, "Warning: Skipping hosted webhook addresses for Personal. Only local receivers can receive deliveries.")
 	}
 	grants := obj(obj(identity["authentication"])["management"])
+	created := env == ""
+	local := wire(stack)
+	var unconfigured []string
 	forward := o.ForwardTo != "" || o.EventsTo != ""
 	if forward && obj(grants["resources"])["webhook_endpoint"] != true {
 		return nil, commandError("permission_denied", "Personal delivery requires webhook_endpoint", 1)
@@ -76,10 +81,52 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 		}
 		path := managementBase + "apps/" + app + "/environments"
 		input := object{"type": "personal", "slug": slug}
+		if stack != nil {
+			inputs := bindStackInputs(stack)
+			input["graph"] = stack
+			var needed []stackInput
+			for _, key := range slices.Sorted(maps.Keys(inputs)) {
+				n := inputs[key]
+				fmt.Fprintln(r.errOut, "Connection", key, n.connection["provider"], textValue(keyOrigin(n.connection)), n.locator)
+				if obj(grants["resources"])["provider_credentials"] != true || c.API != defaultAPI && o.API == "" {
+					unconfigured = append(unconfigured, key)
+					continue
+				}
+				if _, present := r.env[n.locator]; !present {
+					answer, err := r.ask("Enter missing "+n.locator+" now? [y/N; skip to configure later]", o)
+					if err != nil {
+						return nil, err
+					}
+					if !strings.EqualFold(answer, "y") {
+						unconfigured = append(unconfigured, key)
+						continue
+					}
+				}
+				needed = append(needed, n)
+			}
+			for _, kind := range []string{"models", "tools", "agents", "storages", "access"} {
+				if entries := sortedKeys(obj(stack[kind])); len(entries) > 0 {
+					fmt.Fprintln(r.errOut, kind, strings.Join(entries, ", "))
+				}
+			}
+			if err := r.confirm("Create Personal "+slug+" with this configuration and the selected keys?", o, false); err != nil {
+				return nil, err
+			}
+			if len(needed) > 0 {
+				values, err := r.stackValues(needed, o, c.token)
+				if err != nil {
+					return nil, err
+				}
+				input["credentials"] = values
+			}
+		}
 		if source != "" {
 			input["from_environment_id"] = source
 		}
 		body, key := wire(input), uuid()
+		if len(body) > 16<<20 {
+			return nil, commandError("payload_too_large", "Initial Stack exceeds 16 MiB", 1)
+		}
 		for retry := false; ; retry = true {
 			ack, err := c.request(r.ctx, "POST", path, body, key)
 			if err == nil && ack["slug"] == slug {
@@ -109,9 +156,32 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 		}
 	}
 	result := object{"app_id": app, "environment_id": env}
-	var baseline, local string
-	if stack != nil {
-		local = wire(stack)
+	var baseline string
+	if created && stack != nil {
+		if len(unconfigured) > 0 {
+			fmt.Fprintln(r.errOut, "Unconfigured Connections:", strings.Join(unconfigured, ", "), "— set provider variables and run aimount apply --env id:"+env)
+		}
+		if team["generate"] != nil {
+			if _, err := generateTypes(r.ctx, o, stack, team); err != nil {
+				return nil, err
+			}
+		}
+		if !o.NoWatch {
+			path := managementBase + "apps/" + app + "/environments/" + env + "/stack/plan"
+			raw, err := c.request(r.ctx, "POST", path, wire(object{"graph": stack, "prune": false}), "")
+			if err != nil {
+				return nil, err
+			}
+			plan, err := stackResponse(raw, app, env, true)
+			if err != nil {
+				return nil, err
+			}
+			baseline = str(plan["state"])
+			if len(baseline) != 64 || plan["changed"] == true && len(unconfigured) == 0 {
+				return nil, commandError("stack_read_set_conflict", "Console changed the new Personal. Review the saved configuration before restarting dev.", 2)
+			}
+		}
+	} else if stack != nil {
 		baseline, err = r.devSync(c, o, app, env, stack, team, "")
 		if err != nil {
 			return nil, err
