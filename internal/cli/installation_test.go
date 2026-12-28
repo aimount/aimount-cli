@@ -294,6 +294,104 @@ func TestProjectCreationOwnerAndSlugConflict(t *testing.T) {
 	}
 }
 
+func TestAppLinkAndStatus(t *testing.T) {
+	const org = "org_0123456789ABCDEF"
+	const app = "app_0123456789ABCDEF"
+	const other = "app_0000000000000001"
+	const env = "env_0123456789ABCDEF"
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer synthetic" {
+			t.Error("unexpected authority")
+		}
+		switch r.URL.RequestURI() {
+		case "/v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+		case "/v1/management/organizations/resolve?slug=acme":
+			io.WriteString(w, `{"id":"`+org+`","slug":"acme","alias":false}`)
+		case "/v1/management/organizations/" + org + "/apps/resolve?slug=old":
+			io.WriteString(w, `{"id":"`+app+`","slug":"shop","alias":true}`)
+		case "/v1/management/organizations/" + org:
+			io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme"}`)
+		case "/v1/management/apps/" + app:
+			io.WriteString(w, `{"id":"`+app+`","name":"Shop","slug":"shop","type":"assistant","organization_id":"`+org+`","status":"active","extra":"private-field"}`)
+		case "/v1/management/apps/" + other:
+			io.WriteString(w, `{"id":"`+other+`","name":"Other","slug":"other","type":"assistant","organization_id":"`+org+`","status":"active"}`)
+		case "/v1/management/apps/" + other + "/environments/resolve":
+			io.WriteString(w, `{"app_id":"`+other+`","id":"env_0000000000000001","slug":"production","type":"production"}`)
+		case "/v1/management/apps/" + app + "/environments/resolve?slug=dev":
+			io.WriteString(w, `{"app_id":"`+app+`","id":"`+env+`","slug":"dev","type":"development"}`)
+		case "/v1/management/apps/" + app + "/environments/resolve":
+			w.WriteHeader(400)
+			io.WriteString(w, `{"error":{"code":"environment_required"}}`)
+		default:
+			t.Error("unexpected route", r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	root := t.TempDir()
+	settings := map[string]string{"AIMOUNT_API_URL": server.URL, "AIMOUNT_ACCESS_TOKEN": "synthetic"}
+	run := func(success bool, args ...string) string {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code := Main(t.Context(), append(args, "-d", root, "--json"), settings, os.Stdin, &out, &diag)
+		if (code == 0) != success || strings.Contains(out.String(), "private-field") {
+			t.Fatal(args, code, out.String(), diag.String())
+		}
+		return out.String()
+	}
+	run(true, "link", "acme/old")
+	run(true, "link", "--app", "id:"+app)
+	settings["AIMOUNT_APP"] = "id:" + app
+	run(true, "link")
+	delete(settings, "AIMOUNT_APP")
+	path := filepath.Join(root, ".aimount/app.json")
+	original, e := os.ReadFile(path)
+	if e != nil || !bytes.Contains(original, []byte(app)) || bytes.Contains(original, []byte(env)) {
+		t.Fatal("wrong binding", e)
+	}
+	if !strings.Contains(run(false, "status"), "environment_required") {
+		t.Fatal("implicit Production")
+	}
+	if !strings.Contains(run(true, "status", "--env", "dev"), env) {
+		t.Fatal("no Environment")
+	}
+	if got := run(true, "status", "--app", "id:"+other); !strings.Contains(got, `"override":true`) {
+		t.Fatal(got)
+	}
+	second := httptest.NewServer(server.Config.Handler)
+	defer second.Close()
+	if got := run(true, "status", "--api-url", second.URL, "--app", "id:"+other); !strings.Contains(got, second.URL) {
+		t.Fatal(got)
+	}
+	before := hits.Load()
+	settings["AIMOUNT_APP"] = "id:" + other
+	run(false, "status")
+	delete(settings, "AIMOUNT_APP")
+	run(false, "link", "acme/old", "--app", "id:"+app)
+	run(false, "link")
+	writeFiles(t, root, map[string]string{"aimount.yaml": "app: id:app_0000000000000001"})
+	run(false, "status", "--env", "dev")
+	writeFiles(t, root, map[string]string{"aimount.yaml": "app: id:" + app + "\nenvironment: dev"})
+	run(false, "status", "--env", "production")
+	run(false, "status", "--app", "id:app_0000000000000001")
+	run(false, "status", "--api-url", "https://conflict.invalid")
+	if hits.Load() != before {
+		t.Fatal("conflicting identity sent")
+	}
+	run(true, "status")
+	current, _ := os.ReadFile(path)
+	if !bytes.Equal(current, original) {
+		t.Fatal("status changed link")
+	}
+	run(true, "unlink")
+	if _, e := os.Stat(path); !os.IsNotExist(e) {
+		t.Fatal("binding survived unlink")
+	}
+}
+
 func TestQualifiedSelectorsResolveOnceBeforePointRead(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -336,14 +434,14 @@ func TestQualifiedSelectorsResolveOnceBeforePointRead(t *testing.T) {
 		return out.String()
 	}
 	for _, slug := range []string{"wrong", "duplicate"} {
-		if got := run(1, "link", "old/"+slug); !strings.Contains(got, "invalid_response") {
+		if got := run(1, "link", "--project", "old/"+slug); !strings.Contains(got, "invalid_response") {
 			t.Fatal(got)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(root, ".aimount/project.json")); !os.IsNotExist(err) {
 		t.Fatal("ambiguous address published")
 	}
-	for _, got := range []string{run(0, "link", "old/shop"), run(0, "project", "list", "--org", "old")} {
+	for _, got := range []string{run(0, "link", "--project", "old/shop"), run(0, "project", "list", "--org", "old")} {
 		if !strings.Contains(got, id) || !strings.Contains(got, `"version":9223372036854775807`) {
 			t.Fatal(got)
 		}

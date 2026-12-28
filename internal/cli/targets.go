@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -23,6 +24,126 @@ func validProjectSelector(s string) bool {
 	return ok && idValid(id, "prj")
 }
 
+func appAddress(s string) bool {
+	if org, slug, pair := strings.Cut(s, "/"); pair {
+		return nameRE.MatchString(org) && nameRE.MatchString(slug)
+	}
+	id, ok := strings.CutPrefix(s, "id:")
+	return ok && idValid(id, "app")
+}
+
+func checkAppSelectors(o Options, binding, team object) error {
+	conflict := commandError("binding_conflict", "Conflicting App or Environment targets", 1)
+	if binding["project_id"] != nil || o.Project != "" {
+		return conflict
+	}
+	if !o.AppFlag && binding["app_id"] != nil && strings.HasPrefix(o.App, "id:") && o.App != "id:"+str(binding["app_id"]) {
+		return conflict
+	}
+	for _, pair := range [][2]string{{o.App, str(team["app"])}, {o.Layer, str(team["environment"])}} {
+		explicit, configured := pair[0], pair[1]
+		if explicit != "" && configured != "" && explicit != configured && strings.HasPrefix(explicit, "id:") == strings.HasPrefix(configured, "id:") {
+			return conflict
+		}
+	}
+	return nil
+}
+
+func (c *Client) appTarget(ctx context.Context, o Options, binding, team object) (object, error) {
+	const base = "/v1/management/"
+	invalid := &APIError{Status: 200, Code: "invalid_response"}
+	resolve := func(path, prefix, slug string) (string, error) {
+		item, err := c.request(ctx, "GET", base+path+"/resolve?slug="+slug, "", "")
+		if err != nil {
+			return "", err
+		}
+		id := str(item["id"])
+		if !idValid(id, prefix) || !nameRE.MatchString(str(item["slug"])) || item["alias"] != (slug != item["slug"]) {
+			return "", invalid
+		}
+		return id, nil
+	}
+	appID := str(binding["app_id"])
+	var orgID string
+	address := o.App
+	if strings.Contains(str(team["app"]), "/") {
+		address = str(team["app"])
+	}
+	if owner, slug, pair := strings.Cut(address, "/"); pair {
+		var err error
+		orgID, err = resolve("organizations", "org", owner)
+		if err != nil {
+			return nil, err
+		}
+		appID, err = resolve("organizations/"+orgID+"/apps", "app", slug)
+		if err != nil {
+			return nil, err
+		}
+	} else if o.App != "" {
+		appID = strings.TrimPrefix(o.App, "id:")
+	}
+	if !idValid(appID, "app") {
+		return nil, commandError("app_required", "Select an App with aimount link org/app", 1)
+	}
+	for _, v := range []string{o.App, str(team["app"])} {
+		if id, ok := strings.CutPrefix(v, "id:"); ok && id != appID {
+			return nil, commandError("binding_conflict", "App address and ID do not match", 1)
+		}
+	}
+	if !o.AppFlag && binding["app_id"] != nil && binding["app_id"] != appID {
+		return nil, commandError("binding_conflict", "App differs from the directory binding", 1)
+	}
+	path := base + "apps/" + appID
+	a, err := c.request(ctx, "GET", path, "", "")
+	if err != nil {
+		return nil, err
+	}
+	if validateDiscoveryResource(a, "app") != nil || a["id"] != appID || a["type"] != "assistant" || !idValid(str(a["organization_id"]), "org") || orgID != "" && a["organization_id"] != orgID {
+		return nil, invalid
+	}
+	if a["status"] != "active" {
+		return nil, commandError("app_unavailable", "Target App is inactive", 1)
+	}
+	orgID = str(a["organization_id"])
+	org, err := c.request(ctx, "GET", base+"organizations/"+orgID, "", "")
+	if err != nil {
+		return nil, err
+	}
+	if validateDiscoveryResource(org, "org") != nil || org["id"] != orgID {
+		return nil, invalid
+	}
+	result := object{"app": fields(a, "id", "slug", "name", "organization_id", "type", "status"), "organization": fields(org, "id", "slug", "name")}
+	if o.Command == "link" {
+		return result, nil
+	}
+	path += "/environments/resolve"
+	selectors := url.Values{}
+	for _, v := range []string{o.Layer, str(team["environment"])} {
+		if id, ok := strings.CutPrefix(v, "id:"); ok {
+			selectors.Set("id", id)
+		} else if v != "" {
+			selectors.Set("slug", v)
+		}
+	}
+	if len(selectors) > 0 {
+		path += "?" + selectors.Encode()
+	}
+	env, err := c.request(ctx, "GET", path, "", "")
+	if err != nil {
+		return nil, err
+	}
+	for k := range selectors {
+		if selectors.Get(k) != env[k] {
+			return nil, invalid
+		}
+	}
+	if env["app_id"] != appID || !idValid(str(env["id"]), "env") || !nameRE.MatchString(str(env["slug"])) || !slices.Contains([]string{"production", "development", "personal"}, str(env["type"])) {
+		return nil, invalid
+	}
+	result["environment"] = fields(env, "id", "slug", "app_id", "type")
+	return result, nil
+}
+
 func usesBinding(o Options) bool {
 	return o.Command != "auth" && o.Command != "org" && o.Command != "project"
 }
@@ -30,6 +151,12 @@ func usesBinding(o Options) bool {
 // A binding is local input, not permission to forward shell credentials.
 func (o Options) targetAPI(binding object, env map[string]string) (string, error) {
 	api := o.API
+	if binding["app_id"] != nil && usesBinding(o) && !(o.APIFlag && o.AppFlag) {
+		if api != "" && api != binding["api_url"] {
+			return "", commandError("api_conflict", "API differs from the linked App. Specify both --api-url and --app for one call, or relink explicitly.", 1)
+		}
+		api = str(binding["api_url"])
+	}
 	if usesBinding(o) && binding["project_id"] != nil {
 		bound := str(binding["api_url"])
 		switch {

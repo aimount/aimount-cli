@@ -253,13 +253,34 @@ func printText(out io.Writer, result Result, o Options) {
 		table.Flush()
 	case "unlink":
 		if value["unlinked"] == true {
-			fmt.Fprintln(out, "Project binding removed. Remote resources were not changed.")
+			fmt.Fprintln(out, "Directory binding removed. Remote resources were not changed.")
 		} else {
 			fmt.Fprintln(out, "Directory already unlinked.")
 		}
 	case "link", "status":
 		if result.Command == "status" {
 			account()
+		}
+		if app := obj(value["app"]); app != nil {
+			if value["override"] == true {
+				fmt.Fprintln(out, "  One-time App override (binding unchanged)")
+				if value["saved_api"] != result.API {
+					row(out, "Linked API", str(value["saved_api"]))
+				}
+			}
+			if result.API != defaultAPI || o.Verbose {
+				row(out, "API", result.API)
+			}
+			row(out, "Organization", projectLabel(obj(value["organization"]), o.Verbose))
+			row(out, "App", projectLabel(app, o.Verbose))
+			if env := obj(value["environment"]); env != nil {
+				row(out, "Environment", projectLabel(env, o.Verbose))
+			}
+			row(out, "Stack", stackPath(o.Root, o.Verbose))
+			if result.Command == "link" {
+				fmt.Fprintln(out, "App linked.")
+			}
+			return
 		}
 		context(value)
 		project := obj(value["project"])

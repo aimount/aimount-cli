@@ -540,7 +540,7 @@ func TestProjectCreationBoundaries(t *testing.T) {
 			case "unknown", "wrong org":
 				want = "project_create_unknown"
 			case "unknown selector":
-				args = []string{"link", "acme/missing", "--json", "-d", root, "--api-url", server.URL}
+				args = []string{"link", "--project", "acme/missing", "--json", "-d", root, "--api-url", server.URL}
 				want, wantWrites = "project_not_found", 0
 			}
 			exit := Main(t.Context(), args, env, os.Stdin, &out, &stderr)

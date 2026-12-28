@@ -69,6 +69,12 @@ func decodeState(b []byte, path, kind string) (object, error) {
 				return bad()
 			}
 		}
+	case "app":
+		api, err := normalizeAPI(str(m["api_url"]))
+		if len(m) != 2 || err != nil || !idValid(str(m["app_id"]), "app") {
+			return bad()
+		}
+		m["api_url"] = api
 	case "binding":
 		if !idValid(str(m["project_id"]), "prj") {
 			return bad()
@@ -159,18 +165,21 @@ func bindingDir(root *os.File, create bool) (*os.File, error) {
 }
 
 func readBinding(dir *os.File, root string) (object, error) {
+	return readBindingFile(dir, root, "project.json", "binding")
+}
+func readBindingFile(dir *os.File, root, name, kind string) (object, error) {
 	if dir == nil {
 		return object{}, nil
 	}
-	raw, err := unix.Openat(int(dir.Fd()), "project.json", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	raw, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return object{}, nil
 	}
-	invalid := errors.New(".aimount/project.json: invalid or unreadable binding file. Check permissions and symlinks. If damaged, move the file aside and run " + Options{ExplicitDir: root}.relinkHint())
+	invalid := errors.New(".aimount/" + name + ": invalid or unreadable binding file. Check permissions and symlinks. If damaged, move the file aside and run " + Options{ExplicitDir: root}.relinkHint())
 	if err != nil {
 		return nil, invalid
 	}
-	f := os.NewFile(uintptr(raw), "project.json")
+	f := os.NewFile(uintptr(raw), name)
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Nlink != 1 {
@@ -180,7 +189,7 @@ func readBinding(dir *os.File, root string) (object, error) {
 	if err != nil || len(data) > 1<<20 {
 		return nil, invalid
 	}
-	binding, err := decodeState(data, ".aimount/project.json", "binding")
+	binding, err := decodeState(data, ".aimount/"+name, kind)
 	if err != nil {
 		return nil, invalid
 	}
@@ -209,7 +218,25 @@ func currentBinding(root *os.File) (object, error) {
 	if dir != nil {
 		defer dir.Close()
 	}
-	return readBinding(dir, root.Name())
+	return directoryBinding(dir, root.Name())
+}
+
+func directoryBinding(dir *os.File, root string) (object, error) {
+	app, err := readBindingFile(dir, root, "app.json", "app")
+	if err != nil {
+		return nil, err
+	}
+	project, err := readBinding(dir, root)
+	if err != nil {
+		return nil, err
+	}
+	if len(app) == 0 {
+		return project, nil
+	}
+	if len(project) != 0 {
+		return nil, commandError("binding_conflict", "Directory contains conflicting App and Project bindings", 1)
+	}
+	return app, nil
 }
 
 // Re-read under a short lock after target selection and approval, never during a prompt.
@@ -218,8 +245,8 @@ func updateBinding(ctx context.Context, root *os.File, expected, next object) (b
 		return false, commandError("cancelled", "Cancelled; binding unchanged", 3)
 	}
 	changed := commandError("binding_changed", "Project binding changed; check the selected directory's binding before linking again", 2)
-	dir, err := bindingDir(root, next != nil && expected["project_id"] == nil)
-	if err == nil && dir == nil && expected["project_id"] != nil {
+	dir, err := bindingDir(root, next != nil && len(expected) == 0)
+	if err == nil && dir == nil && len(expected) != 0 {
 		return false, changed
 	}
 	if err != nil || dir == nil {
@@ -229,27 +256,30 @@ func updateBinding(ctx context.Context, root *os.File, expected, next object) (b
 	if unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		return false, commandError("binding_locked", "Another command is updating the Project binding; retry explicitly", 2)
 	}
-	binding, err := readBinding(dir, root.Name())
+	binding, err := directoryBinding(dir, root.Name())
 	if err != nil {
 		return false, err
 	}
-	id := str(binding["project_id"])
+	name := "project.json"
+	if binding["app_id"] != nil || next["app_id"] != nil {
+		name = "app.json"
+	}
 	if next == nil {
-		if id == "" {
+		if len(binding) == 0 {
 			return false, nil
 		}
-		if unix.Unlinkat(int(dir.Fd()), "project.json", 0) != nil {
-			return false, errors.New("cannot remove Project binding")
+		if unix.Unlinkat(int(dir.Fd()), name, 0) != nil {
+			return false, errors.New("cannot remove directory binding")
 		}
 		return true, nil
 	}
-	if expected["project_id"] != binding["project_id"] || expected["api_url"] != binding["api_url"] {
+	if expected["project_id"] != binding["project_id"] || expected["api_url"] != binding["api_url"] || expected["app_id"] != binding["app_id"] || len(binding) > 0 && (binding["app_id"] != nil) != (next["app_id"] != nil) {
 		return false, changed
 	}
-	if next["project_id"] == binding["project_id"] && next["api_url"] == binding["api_url"] {
+	if next["project_id"] == binding["project_id"] && next["api_url"] == binding["api_url"] && next["app_id"] == binding["app_id"] {
 		return false, nil
 	}
-	if err := atomicJSONAt(ctx, dir, "project.json", next); err != nil {
+	if err := atomicJSONAt(ctx, dir, name, next); err != nil {
 		return false, err
 	}
 	return true, nil

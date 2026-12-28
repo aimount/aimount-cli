@@ -28,6 +28,18 @@ For release assets, run `make candidates VERSION=<tag>` with the intended tag
 (including the `v` prefix) so builds made before tagging show the release version
 rather than a Go pseudo-version. This does not publish a release or create a tag.
 
+## Link an Assistant App
+
+`aimount link acme/store` or `aimount link id:app_0123456789ABCDEF` verifies
+the App and saves its ID and API in `.aimount/app.json`. Run `aimount status
+--env staging` to verify the Environment. Omit `--env` only when the App has
+one Environment, including those hidden from you. `aimount unlink` is offline.
+`--app` selects another App for one invocation. To switch installations for that
+call, also supply `--api-url`. `AIMOUNT_APP` alone cannot override a personal
+binding. Optional team settings
+`app` and `environment` in `aimount.yaml` must agree with the selected target.
+Use `--project` explicitly for a qualified Project address on the older API.
+
 ## Offline Assistant Stack
 
 Run `aimount render --dir ./aimount` for the base configuration, or add

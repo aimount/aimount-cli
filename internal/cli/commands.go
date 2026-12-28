@@ -339,6 +339,35 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 	}
+	var team object
+	if (o.Command == "link" || o.Command == "status") && bindingRoot != nil {
+		root, err := os.OpenRoot(o.Root)
+		if err != nil {
+			return result, err
+		}
+		team, err = stackConfig(root)
+		root.Close()
+		if err != nil {
+			return result, err
+		}
+		if o.Command == "status" && o.Layer == "" {
+			o.Layer = str(team["environment"])
+		}
+	}
+	appTarget := (o.Command == "status" || o.Command == "link") && (o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
+	if appTarget {
+		if o.Command == "link" && o.App == "" {
+			return bad("app_required", "Provide an App to link as org/app or id:app_…")
+		}
+		if o.App == "" {
+			o.App = str(team["app"])
+		}
+		if err := checkAppSelectors(o, binding, team); err != nil {
+			return result, err
+		}
+	} else if binding["app_id"] != nil && usesBinding(o) {
+		return bad("binding_conflict", "Conflicting targets. Check the directory binding and explicit selectors.")
+	}
 	api, e := o.targetAPI(binding, r.env)
 	if e != nil {
 		return result, e
@@ -462,6 +491,42 @@ func (r *runner) run(o Options) (Result, error) {
 	if login {
 		result.Next = o.linkHint(api, "")
 		return finish("auth login", object{"api": api, "identity": identity, "credential_source": source})
+	}
+	if appTarget {
+		target, err := client.appTarget(r.ctx, o, binding, team)
+		if err != nil {
+			return result, err
+		}
+		target["api"], target["dir"] = api, o.Root
+		if o.Command == "link" {
+			if binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
+				if err := r.confirm("Replace the directory binding with "+textValue(str(obj(target["organization"])["slug"])+"/"+str(obj(target["app"])["slug"]))+" at "+textValue(api)+"?", o, o.Yes); err != nil {
+					return result, err
+				}
+			}
+			if bindingRoot == nil {
+				if err := os.MkdirAll(o.Root, 0700); err != nil {
+					return result, err
+				}
+				bindingRoot, err = openStackDirectory(o.Root)
+				if err != nil || bindingRoot == nil {
+					return bad("binding_unavailable", "Cannot open Stack directory")
+				}
+				defer bindingRoot.Close()
+			}
+			changed, err := updateBinding(r.ctx, bindingRoot, binding, object{"api_url": api, "app_id": obj(target["app"])["id"]})
+			if err != nil {
+				return result, err
+			}
+			if changed && ignoreBinding(bindingRoot) != nil {
+				result.Warnings = append(result.Warnings, ".gitignore could not be updated; binding was saved")
+			}
+		} else {
+			target["identity"], target["credential_source"] = identity, source
+			target["saved_app"], target["saved_api"] = binding["app_id"], binding["api_url"]
+			target["override"] = binding["app_id"] != nil && (binding["api_url"] != api || binding["app_id"] != obj(target["app"])["id"])
+		}
+		return finish(o.Command, target)
 	}
 	if o.Command == "org" {
 		items, err := client.pages(r.ctx, "/v0/organizations")

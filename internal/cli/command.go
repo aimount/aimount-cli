@@ -134,12 +134,15 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	inputs["slug"] = &stringOption{target: &o.ProjectSlug}
 	create.Flags().Var(inputs["name"], "name", "Project display name")
 	create.Flags().Var(inputs["slug"], "slug", "Project slug in the selected Organization")
-	link := leaf(root, "link", "Bind a directory to an existing or new Project", "  aimount link acme/store -d ./stack")
-	link.Use = "link [org/project | id:prj_… | slug]"
-	link.Long = "Bind this Stack directory to a Project and its API. A short slug requires interactive selection."
+	link := leaf(root, "link", "Bind a directory to an App", "  aimount link acme/store -d ./stack")
+	link.Use = "link [org/app | id:app_…]"
+	link.Long = "Bind this Stack directory to an App and its API."
 	link.Args = cobra.MaximumNArgs(1)
-	leaf(root, "unlink", "Remove the local Project binding", "")
-	leaf(root, "status", "Check sign-in, Project and local Stack; show the next step", "")
+	link.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	leaf(root, "unlink", "Remove the local directory binding", "")
+	status := leaf(root, "status", "Check sign-in, App and Environment", "  aimount status --env staging")
+	status.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	status.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
 	model := group("model", "Inspect remote Model connections and manage provider keys")
 	for _, action := range []struct{ name, help string }{
 		{"info", "Show Connections, provider key state and dependent Runs without a provider request"},
@@ -248,13 +251,17 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		return o, nil
 	}
 	if o.Command == "link" && len(o.Args) > 0 {
-		if inputs["project"].set {
-			return o, errors.New("Specify the Project once")
+		if inputs["project"].set || o.App != "" {
+			return o, errors.New("Specify the link target once")
 		}
-		o.Project = o.Args[0]
-		inputs["project"].set = true
-		if o.Project == "" {
-			return o, errors.New("Project cannot be empty")
+		if strings.Contains(o.Args[0], "/") || strings.HasPrefix(o.Args[0], "id:app_") {
+			o.App = o.Args[0]
+		} else {
+			o.Project = o.Args[0]
+			inputs["project"].set = true
+			if o.Project == "" {
+				return o, errors.New("Project cannot be empty")
+			}
 		}
 	}
 	if o.Recover && o.Yes {

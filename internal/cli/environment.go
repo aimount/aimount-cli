@@ -118,12 +118,41 @@ func layerOrder(config object, dirs []string, selected string) []string {
 	return layers
 }
 
+func stackConfig(root *os.Root) (object, error) {
+	const p = "aimount.yaml"
+	data, _, err := boundedPullFile(root, p, 256<<10)
+	if err != nil {
+		return nil, commandError("invalid_config", "Cannot read aimount.yaml", 1)
+	}
+	if data == nil {
+		return nil, nil
+	}
+	m, err := parseYAML(string(data), p)
+	if err != nil {
+		return nil, err
+	}
+	err = caught(func() {
+		strictObject(m, strings.Fields("app environment environments dev generate"), nil, p)
+		if v, ok := m["app"]; ok && !appAddress(str(v)) {
+			fail(p, "invalid App address")
+		}
+		if v, ok := m["environment"]; ok && !validSelector(str(v), "env") {
+			fail(p, "invalid Environment address")
+		}
+	})
+	return m, err
+}
+
 func buildEnvironment(ctx context.Context, dir, selected string) (stack, config object, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer root.Close()
+	config, err = stackConfig(root)
+	if err != nil {
+		return nil, nil, err
+	}
 	err = caught(func() {
 		remaining := 32 << 20
 		read := func(p string) []byte {
@@ -160,9 +189,6 @@ func buildEnvironment(ctx context.Context, dir, selected string) (stack, config 
 			}
 			slices.Sort(names)
 			return names
-		}
-		if raw := read("aimount.yaml"); raw != nil {
-			config = strictObject(parse(raw, "aimount.yaml"), strings.Fields("environments dev generate"), nil, "aimount.yaml")
 		}
 		docs := map[string]object{}
 		instructions := map[string]string{}

@@ -23,7 +23,7 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
-	NoPager, APIFlag, ProjectFlag                bool
+	NoPager, APIFlag, ProjectFlag, AppFlag       bool
 	ProjectName, ProjectSlug                     string
 	Command                                      string
 	Help                                         string
@@ -182,6 +182,18 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 		return o, nil // Offline recovery needs common local options, not a remote target.
 	}
 	o.APIFlag, o.ProjectFlag = explicit["api-url"], explicit["project"]
+	if o.Command == "link" || o.Command == "status" {
+		o.AppFlag = o.App != ""
+		if app, ok := env["AIMOUNT_APP"]; ok && o.App == "" && o.Project == "" {
+			if !appAddress(app) {
+				return o, errors.New("invalid AIMOUNT_APP")
+			}
+			o.App = app
+		}
+		if o.App != "" && !appAddress(o.App) || o.Layer != "" && !validSelector(o.Layer, "env") {
+			return o, errors.New("invalid App or Environment selector")
+		}
+	}
 	if o.APIFlag {
 		o.API, err = normalizeAPI(o.API)
 	} else if v, ok := env["AIMOUNT_API_URL"]; ok {
@@ -413,7 +425,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			return bad(s, "invalid_response")
 		}
 		// Reject ambiguous credential identities, names and conflict details.
-		strict := path == currentTokenPath || resolving || creatingProject || connection || credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
+		strict := strings.HasPrefix(path, "/v1/management/") || resolving || creatingProject || connection || credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
 		v, err = decodeJSON(raw, strict)
 		if err != nil {
 			return bad(s, "invalid_response")
@@ -465,6 +477,9 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 		return nil, apiErr
 	}
 	if path == currentTokenPath && s != 204 {
+		return bad(s, "invalid_response")
+	}
+	if method == "GET" && strings.HasPrefix(path, "/v1/management/") && s != 200 {
 		return bad(s, "invalid_response")
 	}
 	if connection {
