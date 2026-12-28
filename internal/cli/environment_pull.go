@@ -114,9 +114,16 @@ func portableStack(remote, local object, hidden bool) (object, error) {
 	invalid := &APIError{Status: 200, Code: "invalid_response"}
 	locators := map[string]string{}
 	for slug, v := range obj(local["models"]) {
+		destinations := indexedMembers(obj(obj(remote["models"])[slug])["connections"], "slug")
 		for _, n := range objects(obj(v)["connections"]) {
 			if name := str(obj(obj(n["credentials"])["api_key"])["var"]); name != "" {
-				locators["model/"+slug+"/"+str(n["slug"])+"/key"] = name
+				key := "model/" + slug + "/" + str(n["slug"]) + "/key"
+				next := obj(destinations[str(n["slug"])])
+				if next["provider"] != n["provider"] || keyOrigin(n) == "" || keyOrigin(n) != keyOrigin(next) {
+					// Reserve even a previously generated name, without reusing it for a new origin.
+					key = "retired/" + key
+				}
+				locators[key] = name
 			}
 		}
 	}

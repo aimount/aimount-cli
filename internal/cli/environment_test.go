@@ -182,6 +182,35 @@ func TestEnvironmentApplyDestinationConsent(t *testing.T) {
 	}
 }
 
+func TestEnvironmentPullRetargetedConnection(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, assistantFiles())
+	local, _, err := buildEnvironment(t.Context(), dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range []bool{false, true} {
+		remote, _, err := buildEnvironment(t.Context(), dir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bindStackInputs(remote)
+		n := objects(obj(obj(remote["models"])["smart"])["connections"])[0]
+		if changed {
+			n["provider"] = "openai_compatible"
+			n["api"] = "responses"
+			n["base_url"] = "https://other.example/api"
+		}
+		pulled, err := portableStack(remote, local, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(wire(pulled), "OPENAI_TEST") == changed {
+			t.Fatal("wrong key locator after origin change", changed)
+		}
+	}
+}
+
 func TestEnvironmentPullVariableDestinations(t *testing.T) {
 	graph := object{"models": object{}, "agents": object{}, "tools": object{}, "storages": object{}, "app": object{"tool_endpoint": object{"url_source": "env"}, "event_endpoint": object{"url_source": "env", "events": []any{"run.failed"}}}}
 	local := object{"app": object{"tool_endpoint": object{"var": "CUSTOM_TOOLS"}}}
