@@ -1,0 +1,194 @@
+package cli
+
+import (
+	"encoding/json"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestEnvironmentGenerate(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "aimount")
+	writeFiles(t, root, assistantFiles())
+	writeFiles(t, root, map[string]string{"aimount.yaml": `generate:
+  - {language: typescript, output: ../ui/app.ts}
+  - {language: go, output: ../backend/gen, package: gen}`,
+		"environments/dev/agents/help/agent.yaml": "spec: {modes: {pro: null}}"})
+	run := func(want bool, args ...string) {
+		t.Helper()
+		offline(t, root, want, append([]string{"generate", "--env", "dev"}, args...)...)
+	}
+	run(false, "--check")
+	if _, err := os.Stat(filepath.Join(parent, "ui")); !os.IsNotExist(err) {
+		t.Fatal("check created output")
+	}
+	run(true)
+	run(true, "--check")
+	file := filepath.Join(parent, "ui/app.ts")
+	ts, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"export type App", "help", "quick", "lookup", "sku", "daily", "free"} {
+		if !strings.Contains(string(ts), word) {
+			t.Fatal(string(ts))
+		}
+	}
+	goFile := filepath.Join(parent, "backend/gen/aimount.gen.go")
+	src, err := os.ReadFile(goFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), goFile, src, parser.AllErrors); err != nil || !strings.Contains(string(src), "LookupInput struct") {
+		t.Fatal(err, string(src))
+	}
+	for _, word := range []string{"pro\"", "OPENAI_TEST", "SECRET_VALUE", "Base instruction"} {
+		if strings.Contains(string(ts)+string(src), word) {
+			t.Fatal(word)
+		}
+	}
+	offline(t, root, false, "generate", "--check")
+	after, _ := os.ReadFile(file)
+	if string(after) != string(ts) {
+		t.Fatal("check wrote stale file")
+	}
+	writeFiles(t, parent, map[string]string{"backend/gen/aimount.gen.go": "package handwritten"})
+	offline(t, root, false, "generate")
+	after, _ = os.ReadFile(file)
+	if string(after) != string(ts) {
+		t.Fatal("partial write before validation")
+	}
+	got, _ := os.ReadFile(goFile)
+	if string(got) != "package handwritten" {
+		t.Fatal("overwrote unrelated code")
+	}
+}
+
+func assistantFiles() map[string]string {
+	return map[string]string{
+		"models/smart.yaml": strings.Replace(modelYAML, "  limits: {", "  type: language\n  limits: {default_output_tokens: 512, ", 1),
+		"agents/help/agent.yaml": `version: 1
+kind: agent
+slug: help
+spec:
+  name: Help
+  tools: [lookup]
+  modes:
+    quick: {name: Quick, model: smart}
+    pro: {name: Pro, model: smart}
+  default_mode: quick`,
+		"agents/help/instruction.md": "Base instruction\n",
+		"tools/lookup.yaml": `version: 1
+kind: tool
+slug: lookup
+spec:
+  name: Lookup
+  description: Look up a product
+  timeout_seconds: 10
+  input_schema: {type: object, properties: {sku: {type: string}}, required: [sku], additionalProperties: false}
+  output_schema: {type: number, minimum: 1.1234567890123456789}`,
+		"access.yaml": "plans: {free: {agents: {help: {modes: [quick]}}}}\nquotas: {daily: {metric: steps, period: 1d, limit: 20}}",
+	}
+}
+
+func offline(t *testing.T, root string, want bool, args ...string) string {
+	t.Helper()
+	var out, diag strings.Builder
+	code := Main(t.Context(), append(args, "--dir", root), map[string]string{"AIMOUNT_API_URL": "bad", "OPENAI_TEST": "SECRET_VALUE", "AIMOUNT_ACCESS_TOKEN": "SECRET_VALUE"}, os.Stdin, &out, &diag)
+	if (code == 0) != want || strings.Contains(out.String()+diag.String(), "SECRET_VALUE") {
+		t.Fatal(args, code, out.String(), diag.String())
+	}
+	return out.String()
+}
+
+func TestEnvironmentRender(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, assistantFiles())
+	if got := offline(t, root, true, "render"); !strings.Contains(got, "1.1234567890123456789") || !strings.Contains(got, "OPENAI_TEST") {
+		t.Fatal(got)
+	}
+	writeFiles(t, root, map[string]string{
+		"aimount.yaml":                                "environments: {dev: {}, local: {extends: dev}, qa: {extends: local}}",
+		"examples/bad/models/wrong.yaml":              "invalid",
+		"environments/dev/agents/help/agent.yaml":     "spec: {name: Developer, modes: {pro: null}, tools: []}",
+		"environments/dev/agents/help/instruction.md": "Inherited\n",
+		"environments/local/agents/help/agent.yaml":   "override: merge\nspec: {modes: {}, memory: read}",
+		"environments/local/access.yaml":              "override: replace\nplans: {}",
+		"environments/local/tools/lookup.yaml":        "override: remove",
+	})
+	got := offline(t, root, true, "render", "--env", "qa", "--json")
+	var response struct{ Result object }
+	if err := json.Unmarshal([]byte(got), &response); err != nil {
+		t.Fatal(err)
+	}
+	a := obj(obj(response.Result["agents"])["help"])
+	if a["instruction"] != "Inherited\n" || a["name"] != "Developer" || a["memory"] != "read" || wire(a["tools"]) != "[]" || len(obj(a["modes"])) != 1 || strings.Contains(got, "lookup") || strings.Contains(got, "daily") || strings.Contains(got, "override") || wire(response.Result["access"]) != `{"plans":{}}` {
+		t.Fatal(got)
+	}
+}
+
+func TestEnvironmentStackCannotUseProjectTransport(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, assistantFiles())
+	for _, cmd := range []string{"plan", "apply", "pull"} {
+		_, err := (&runner{ctx: t.Context()}).run(Options{Command: cmd, Root: root, NonInteractive: true})
+		if e, ok := err.(*CommandError); !ok || e.Code != "environment_stack" {
+			t.Fatal(cmd, err)
+		}
+	}
+}
+
+func TestEnvironmentRejectsDuplicateAgentAndUnsafeOutput(t *testing.T) {
+	root := t.TempDir()
+	files := assistantFiles()
+	writeFiles(t, root, files)
+	writeFiles(t, root, map[string]string{"agents/help.yaml/agent.yaml": files["agents/help/agent.yaml"], "agents/help.yaml/instruction.md": "Different"})
+	offline(t, root, false, "render")
+	root = t.TempDir()
+	writeFiles(t, root, files)
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "out")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, map[string]string{"aimount.yaml": "generate: [{language: typescript, output: out/unsafe.ts}]"})
+	offline(t, root, false, "generate")
+}
+
+func TestEnvironmentRenderRejectsInvalidGraph(t *testing.T) {
+	for name, change := range map[string]map[string]string{
+		"cycle":            {"aimount.yaml": "environments: {dev: {extends: a}, a: {extends: dev}}"},
+		"missing":          {"aimount.yaml": "environments: {dev: {extends: a}}"},
+		"missing mode":     {"agents/help/agent.yaml": "spec: {modes: {quick: null}}"},
+		"bad plan":         {"access.yaml": "plans: {free: {agents: {help: {tools: [missing]}}}}"},
+		"missing model":    {"models/smart.yaml": "override: remove"},
+		"missing tool":     {"tools/lookup.yaml": "override: remove"},
+		"invalid action":   {"tools/lookup.yaml": "override: omit"},
+		"secret":           {"models/smart.yaml": "spec: {connections: [{slug: primary, name: Primary, model: test, provider: openai, credentials: {api_key: SECRET_VALUE}}]}"},
+		"retired":          {"tools/lookup/contracts/v1.yaml": "{}"},
+		"alias":            {"agents/help/agent.yaml": "slug: duplicate"},
+		"connection limit": {"models/smart.yaml": "spec: {limits: {default_output_tokens: 1048576}}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFiles(t, root, assistantFiles())
+			writeFiles(t, root, map[string]string{"aimount.yaml": "environments: {dev: {}}"})
+			for p, v := range change {
+				if p != "aimount.yaml" {
+					p = "environments/dev/" + p
+				}
+				writeFiles(t, root, map[string]string{p: v})
+			}
+			offline(t, root, false, "render", "--env", "dev", "--json")
+		})
+	}
+	root := t.TempDir()
+	writeFiles(t, root, assistantFiles())
+	if err := os.Symlink(root, filepath.Join(root, "environments")); err != nil {
+		t.Fatal(err)
+	}
+	offline(t, root, false, "render", "--env", "agents")
+	offline(t, root, false, "render", "--env", "../other")
+}

@@ -258,7 +258,8 @@ func (r *runner) run(o Options) (Result, error) {
 		return result, nil
 	}
 	bad := func(code, message string) (Result, error) { return result, commandError(code, message, 1) }
-	if o.Command == "pull" || o.Command == "plan" || o.Command == "apply" {
+	offline := o.Command == "render" || o.Command == "generate"
+	if o.Command == "pull" || o.Command == "plan" || o.Command == "apply" || offline {
 		root, lock, err := openResourceRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -272,7 +273,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return finish("pull", object{"recovered": true, "files": []string{}})
 		}
 		if err := noPendingPull(o.Root); err != nil {
-			if o.NonInteractive || o.Command == "plan" {
+			if o.NonInteractive || o.Command == "plan" || offline {
 				return result, err
 			}
 			if e := r.confirm("Interrupted pull in "+textValue(o.Root)+". Recover local files before continuing?", o, false); e != nil {
@@ -282,6 +283,25 @@ func (r *runner) run(o Options) (Result, error) {
 				return result, e
 			}
 		}
+		if !offline {
+			if err := rejectEnvironmentStack(root); err != nil {
+				return result, err
+			}
+		}
+	}
+	if offline {
+		stack, config, err := buildEnvironment(r.ctx, o.Root, o.Layer)
+		if err != nil {
+			return result, err
+		}
+		if o.Command == "generate" {
+			files, err := generateTypes(r.ctx, o, stack, config)
+			if err != nil {
+				return result, err
+			}
+			return finish(o.Command, object{"files": files, "checked": o.Check})
+		}
+		return finish(o.Command, stack)
 	}
 	if o.Command == "unlink" {
 		root, err := openStackDirectory(o.Root)

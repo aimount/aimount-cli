@@ -32,6 +32,8 @@ type Options struct {
 	NonInteractive, Prune, Yes, NoColor, Verbose bool
 	Recover, RequireEmpty                        bool
 	ExplicitDir                                  string
+	Layer                                        string
+	Check                                        bool
 	App                                          string
 	SecretFile, CredentialName, WebhookName      string
 	Connection, FromEnv                          string
@@ -169,6 +171,12 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 		} else if !os.IsNotExist(e) {
 			return o, errors.New("Cannot inspect aimount directory")
 		}
+	}
+	if o.Command == "render" || o.Command == "generate" {
+		if explicit["project"] || explicit["api-url"] || o.Yes {
+			return o, errors.New("offline commands do not accept a remote target or approval")
+		}
+		return o, nil
 	}
 	if o.Recover || o.Command == "unlink" {
 		return o, nil // Offline recovery needs common local options, not a remote target.

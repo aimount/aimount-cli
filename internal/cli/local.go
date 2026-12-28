@@ -112,6 +112,10 @@ func atomicJSONContext(ctx context.Context, path string, data any) error {
 }
 
 func atomicJSONAt(ctx context.Context, dir *os.File, name string, data any) error {
+	return atomicTextAt(ctx, dir, name, wire(data)+"\n")
+}
+
+func atomicTextAt(ctx context.Context, dir *os.File, name, data string) error {
 	tmp := "." + name + "." + uuid()
 	fd := int(dir.Fd())
 	raw, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
@@ -120,7 +124,7 @@ func atomicJSONAt(ctx context.Context, dir *os.File, name string, data any) erro
 	}
 	defer unix.Unlinkat(fd, tmp, 0)
 	f := os.NewFile(uintptr(raw), tmp)
-	_, err = f.WriteString(wire(data) + "\n")
+	_, err = f.WriteString(data)
 	if err == nil {
 		err = f.Sync()
 	}

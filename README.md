@@ -28,6 +28,42 @@ For release assets, run `make candidates VERSION=<tag>` with the intended tag
 (including the `v` prefix) so builds made before tagging show the release version
 rather than a Go pseudo-version. This does not publish a release or create a tag.
 
+## Offline Assistant Stack
+
+Run `aimount render --dir ./aimount` for the base configuration, or add
+`--env local` for one resolved Environment. The default output is YAML;
+`--json` returns the same graph in `result`. Both commands below run offline
+without sign-in. Credentials remain `{var: NAME}` locators.
+
+```yaml
+# aimount/aimount.yaml (optional for render)
+environments:
+  dev: {}
+  local: {extends: dev}
+generate:
+  - {language: typescript, output: ../ui/aimount.generated.ts}
+  - {language: go, output: ../backend/gen, package: gen}
+```
+
+Put `version: 1`, `kind`, `slug`, optional `enabled` and `spec` in
+`models/<slug>.yaml`, `tools/<slug>.yaml`, `storages/<slug>.yaml` and
+`agents/<slug>/agent.yaml`. Put instructions in the adjacent `instruction.md`.
+Use `spec.modes` keyed by Mode slug with `name` and `model` per Mode. Set
+`spec.default_mode` when several exist. `access.yaml` holds Plans and Quotas;
+`app.yaml` holds Environment settings. Both are optional.
+
+Mirror those paths under `environments/dev/` and `environments/local/`.
+Mappings merge in that order, lists replace, `null` removes a field. Use
+`override: replace` with a complete file or `override: remove` alone. Markdown
+replaces the full instruction. The CLI validates references after merging.
+
+`aimount generate --env local` writes `App` for `createAssistant<App>()` and
+`createToolHandler<App>()`, and Go constants and Tool types in `aimount.gen.go`.
+Paths are relative to the Stack, within its parent tree. Use `--check` in CI
+to fail on missing or stale outputs. Generation does not overwrite handwritten
+files. Types describe common JSON shapes; Cloud validates the actual schemas.
+Remote Project commands below cannot publish this Environment layout.
+
 ## Commands
 
 Normal workflow (API selection and login are separate):

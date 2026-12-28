@@ -192,6 +192,16 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 	}
 	switch result.Command {
+	case "render":
+		fmt.Fprint(out, yamlString(value))
+	case "generate":
+		verb := "Generated"
+		if o.Check {
+			verb = "Checked"
+		}
+		for _, name := range value["files"].([]string) {
+			line(verb, name)
+		}
 	case "version":
 		fmt.Fprintln(out, "aimount", textValue(str(value["version"])))
 	case "auth login":

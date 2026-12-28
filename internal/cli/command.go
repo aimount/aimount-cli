@@ -177,6 +177,11 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	apply := leaf(root, "apply", "Review and apply the complete Stack", "  aimount apply")
 	apply.Flags().BoolVar(&o.Prune, "prune", false, "Allow irreversible deletion of omitted resources and owned data")
 	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Require an empty Project")
+	renderCmd := leaf(root, "render", "Build one Assistant Stack offline", "  aimount render --env local")
+	renderCmd.Flags().Var(&stringOption{target: &o.Layer}, "env", "Local Environment configuration")
+	generate := leaf(root, "generate", "Generate Assistant types from the local Stack", "  aimount generate --env local --check")
+	generate.Flags().Var(&stringOption{target: &o.Layer}, "env", "Local Environment configuration")
+	generate.Flags().BoolVar(&o.Check, "check", false, "Fail on missing or stale types without writing them")
 	pull := leaf(root, "pull", "Review and export the Project Stack into local YAML files", "  aimount pull")
 	pull.Flags().BoolVar(&o.Recover, "recover", false, "Recover an interrupted local pull without contacting the API")
 	root.SetHelpCommand(&cobra.Command{
