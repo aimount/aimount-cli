@@ -355,7 +355,7 @@ func (r *runner) run(o Options) (Result, error) {
 			o.Layer = str(team["environment"])
 		}
 	}
-	appTarget := (o.Command == "status" || o.Command == "link") && (o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
+	appTarget := (o.Command == "status" || o.Command == "link") && (o.AppPicker || o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
 	if o.appInfo() {
 		appTarget = len(o.Args) == 1 || o.App != "" || binding["app_id"] != nil || team["app"] != nil
 		if appTarget && len(o.Args) > 1 && !appAddress(o.Args[1]) {
@@ -363,10 +363,10 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	if appTarget {
-		if o.Command == "link" && o.App == "" {
+		if o.Command == "link" && o.App == "" && !o.AppPicker {
 			return bad("app_required", "Provide an App to link as org/app or id:app_…")
 		}
-		if o.App == "" {
+		if o.App == "" && !o.AppPicker {
 			o.App = str(team["app"])
 		}
 		if err := checkAppSelectors(o, binding, team); err != nil {
@@ -523,7 +523,48 @@ func (r *runner) run(o Options) (Result, error) {
 		return finish("app list", object{"items": items, "api": api, "saved_app": binding["app_id"], "saved_api": binding["api_url"]})
 	}
 	if appTarget {
-		target, err := client.appTarget(r.ctx, o, binding, team)
+		var target object
+		var err error
+		if o.AppPicker {
+			if api != defaultAPI {
+				fmt.Fprintln(r.errOut, "API:", textValue(api))
+			}
+			items, e := client.listApps(r.ctx, "")
+			if e != nil {
+				return result, e
+			}
+			if o.App != "" {
+				items = slices.DeleteFunc(items, func(item any) bool { return obj(item)["slug"] != o.App })
+			}
+			canCreate := o.App == "" && team["app"] == nil && obj(identity["authentication"])["app_create"] == true
+			saved := ""
+			if api == binding["api_url"] {
+				saved = str(binding["app_id"])
+			}
+			chosen, e := r.pickProject(items, canCreate, saved, o)
+			if e != nil {
+				return result, e
+			}
+			if chosen == nil {
+				target, err = r.createApp(client, identity, o)
+				if err == nil {
+					defer func() {
+						if result.Value == nil {
+							fmt.Fprintln(r.errOut, "App created but not linked. Run:", o.linkHint(api, "id:"+str(target["app_id"])))
+						}
+					}()
+				}
+			} else {
+				o.App = "id:" + str(chosen["id"])
+				o.AppFlag = true
+				if e := checkAppSelectors(o, binding, team); e != nil {
+					return result, e
+				}
+			}
+		}
+		if target == nil && err == nil {
+			target, err = client.appTarget(r.ctx, o, binding, team)
+		}
 		if err != nil {
 			return result, err
 		}

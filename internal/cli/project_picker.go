@@ -107,11 +107,21 @@ func projectListText(items []any, saved string, verbose bool) string {
 
 // A nil Project without an error means the operator selected Create project.
 func (r *runner) pickProject(items []any, canCreate bool, saved string, o Options) (object, error) {
+	label, article := "project", "a"
+	if o.AppPicker {
+		label, article = "App", "an"
+	}
 	if o.NonInteractive {
 		return nil, commandError("selection_required", "Specify org/project or id:prj_…", 3)
 	}
 	switch len(items) {
 	case 0:
+		if o.AppPicker {
+			if !canCreate {
+				return nil, commandError("app_not_found", "No accessible Apps. Check your Organization access.", 1)
+			}
+			return nil, r.confirm("Create your first App?", o, false)
+		}
 		if !canCreate {
 			return nil, commandError("project_create_required", "No projects available. Ask an organization owner for access or check your roles with: "+o.suggest("org list", ""), 1)
 		}
@@ -124,7 +134,7 @@ func (r *runner) pickProject(items []any, canCreate bool, saved string, o Option
 		var out strings.Builder
 		writeProjects(&out, objects(items), saved, o.Verbose, -1)
 		fmt.Fprint(r.errOut, out.String())
-		if err := r.confirm("Link this project?", o, false); err != nil {
+		if err := r.confirm("Link this "+label+"?", o, false); err != nil {
 			return nil, err
 		}
 		return obj(items[0]), nil
@@ -136,7 +146,7 @@ func (r *runner) pickProject(items []any, canCreate bool, saved string, o Option
 	var selected object
 	err := r.projectPrompt(func(limit int, _ bool) string {
 		var out strings.Builder
-		fmt.Fprintf(&out, "  Choose a project\n  Search: %s\n\n", textValue(query))
+		fmt.Fprintf(&out, "  Choose %s %s\n  Search: %s\n\n", article, label, textValue(query))
 		if len(visible) == 0 {
 			out.WriteString("  No matches. Change your search.\n")
 		} else {
@@ -144,13 +154,13 @@ func (r *runner) pickProject(items []any, canCreate bool, saved string, o Option
 			end := min(start+limit, len(visible))
 			writeProjects(&out, visible[start:end], saved, o.Verbose, cursor-start)
 			if end-start < len(visible) {
-				fmt.Fprintf(&out, "  %d–%d of %d projects\n", start+1, end, len(visible))
+				fmt.Fprintf(&out, "  %d–%d of %d %ss\n", start+1, end, len(visible), label)
 			}
 			if canCreate && query == "" {
 				if cursor == len(visible) {
-					out.WriteString("\n  ❯ + Create project\n")
+					out.WriteString("\n  ❯ + Create " + label + "\n")
 				} else {
-					out.WriteString("\n    + Create project\n")
+					out.WriteString("\n    + Create " + label + "\n")
 				}
 			}
 		}

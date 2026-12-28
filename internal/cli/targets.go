@@ -42,7 +42,7 @@ func checkAppSelectors(o Options, binding, team object) error {
 	}
 	for _, pair := range [][2]string{{o.App, str(team["app"])}, {o.Layer, str(team["environment"])}} {
 		explicit, configured := pair[0], pair[1]
-		if explicit != "" && configured != "" && explicit != configured && strings.HasPrefix(explicit, "id:") == strings.HasPrefix(configured, "id:") {
+		if explicit != "" && configured != "" && explicit != configured && !(o.AppPicker && nameRE.MatchString(explicit)) && strings.HasPrefix(explicit, "id:") == strings.HasPrefix(configured, "id:") {
 			return conflict
 		}
 	}
@@ -397,6 +397,12 @@ func (r *runner) createApp(c *Client, identity object, o Options) (object, error
 		fmt.Fprintln(r.errOut, "API:", textValue(c.API), "Organization:", projectLabel(owner, o.Verbose))
 		if name == "" {
 			name, err = r.ask("App name:", o)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if slug == "" {
+			slug, err = r.ask("App slug (optional):", o)
 			if err != nil {
 				return nil, err
 			}

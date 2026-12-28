@@ -177,7 +177,7 @@ func TestUnknownRootCommandKeepsValidationCode(t *testing.T) {
 }
 
 func TestNextCommandRetainsExplicitStackDirectory(t *testing.T) {
-	o, err := parseOptions([]string{"link", "store", "-d", "/tmp/operator's stack", "--api-url", "https://api.example.test"}, nil, true)
+	o, err := parseOptions([]string{"link", "--project", "acme/store", "-d", "/tmp/operator's stack", "--api-url", "https://api.example.test"}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

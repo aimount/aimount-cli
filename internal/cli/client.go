@@ -35,6 +35,7 @@ type Options struct {
 	Layer                                        string
 	Check                                        bool
 	AppCreate                                    bool
+	AppPicker                                    bool
 	App                                          string
 	SecretFile, CredentialName, WebhookName      string
 	Connection, FromEnv                          string
@@ -191,8 +192,9 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 			}
 			o.App = app
 		}
-		if o.App != "" && !appAddress(o.App) || o.Layer != "" && !validSelector(o.Layer, "env") {
-			return o, errors.New("invalid App or Environment selector")
+		o.AppPicker = o.Command == "link" && !o.NonInteractive && o.Project == "" && (o.App == "" || nameRE.MatchString(o.App))
+		if o.App != "" && !appAddress(o.App) && !o.AppPicker || o.Layer != "" && !validSelector(o.Layer, "env") {
+			return o, errors.New("provide org/app or id:app_… and a valid Environment selector")
 		}
 	}
 	if o.APIFlag {

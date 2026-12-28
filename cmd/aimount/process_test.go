@@ -370,18 +370,22 @@ func TestExecutableLinkPicker(t *testing.T) {
 	bin, home := buildBinary(t), t.TempDir()
 	const acme = `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`
 	const studio = `{"id":"org_0123456789ABCDEG","slug":"studio","name":"Studio"}`
-	const id = "prj_0123456789ABCDEG"
-	const first = `{"id":"prj_0123456789ABCDEF","organization_id":"org_0123456789ABCDEF","organization":` + acme + `,"slug":"store","name":"My Store","status":"active"}`
-	const second = `{"id":"` + id + `","organization_id":"org_0123456789ABCDEG","organization":` + studio + `,"slug":"store","name":"Online Store","status":"active"}`
+	const id = "app_0123456789ABCDEG"
+	const first = `{"id":"app_0123456789ABCDEF","organization_id":"org_0123456789ABCDEF","type":"assistant","slug":"store","name":"My Store","status":"active"}`
+	const second = `{"id":"` + id + `","organization_id":"org_0123456789ABCDEG","type":"assistant","slug":"store","name":"Online Store","status":"active"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v0/auth/identity":
-			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","project_create":true}}`)
-		case "GET /v0/organizations":
-			io.WriteString(w, `{"items":[{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme","role":"owner"}],"next_cursor":null}`)
-		case "GET /v0/projects":
-			io.WriteString(w, `{"items":[`+first+`,`+second+`],"next_cursor":null}`)
-		case "GET /v0/projects/" + id:
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","app_create":true}}`)
+		case "GET /v1/management/organizations":
+			io.WriteString(w, `{"items":[`+acme+`,`+studio+`],"next_cursor":null}`)
+		case "GET /v1/management/organizations/org_0123456789ABCDEF/apps":
+			io.WriteString(w, `{"items":[`+first+`],"next_cursor":null}`)
+		case "GET /v1/management/organizations/org_0123456789ABCDEG/apps":
+			io.WriteString(w, `{"items":[`+second+`],"next_cursor":null}`)
+		case "GET /v1/management/organizations/org_0123456789ABCDEG":
+			io.WriteString(w, studio)
+		case "GET /v1/management/apps/" + id:
 			io.WriteString(w, second)
 		default:
 			t.Error("unexpected request", r.Method, r.URL.Path)
@@ -421,12 +425,12 @@ func TestExecutableLinkPicker(t *testing.T) {
 					}
 				}
 			}
-			waitFor("+ Create project")
+			waitFor("+ Create App")
 			io.WriteString(in, tc.keys)
-			binding := filepath.Join(root, ".aimount", "project.json")
+			binding := filepath.Join(root, ".aimount", "app.json")
 			switch tc.name {
 			case "arrows":
-				waitFor("❯ + Create project")
+				waitFor("❯ + Create App")
 				waitFor("❯   store  Online Store")
 				io.WriteString(in, "\n")
 			case "search":
@@ -443,12 +447,12 @@ func TestExecutableLinkPicker(t *testing.T) {
 			err = cmd.Wait()
 			data, readErr := os.ReadFile(binding)
 			if tc.name == "cancel" || tc.name == "interrupt" || tc.name == "no matches" {
-				if !os.IsNotExist(readErr) || !strings.Contains(out.String(), "cancelled") || strings.Contains(out.String(), "Project name:") {
+				if !os.IsNotExist(readErr) || !strings.Contains(out.String(), "cancelled") || strings.Contains(out.String(), "App name:") {
 					t.Fatal("expected cancellation", err, out.String())
 				}
 			} else {
 				var saved map[string]string
-				if err != nil || readErr != nil || json.Unmarshal(data, &saved) != nil || len(saved) != 2 || saved["project_id"] != id || saved["api_url"] != server.URL {
+				if err != nil || readErr != nil || json.Unmarshal(data, &saved) != nil || len(saved) != 2 || saved["app_id"] != id || saved["api_url"] != server.URL {
 					t.Fatal("wrong selection", err, readErr, out.String())
 				}
 			}
@@ -462,28 +466,30 @@ func TestExecutableLinkCreateExactRetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	const org = "org_0123456789ABCDEF"
-	const id = "prj_0123456789ABCDEF"
-	const project = `{"id":"` + id + `",` + testProjectOwner + `"slug":"store","name":"My Store","status":"active","unknown":"private-field"}`
+	const id = "app_0123456789ABCDEF"
+	const app = `{"id":"` + id + `","organization_id":"` + org + `","type":"assistant","slug":"store","name":"My Store","status":"active","unknown":"private-field"}`
 	type attempt struct{ body, key string }
 	var attempts []attempt
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v0/auth/identity":
-			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","project_create":true}}`)
-		case "GET /v0/organizations":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","app_create":true}}`)
+		case "GET /v1/management/organizations":
 			io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}],"next_cursor":null}`)
-		case "GET /v0/projects":
+		case "GET /v1/management/organizations/" + org:
+			io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
+		case "GET /v1/management/organizations/" + org + "/apps":
 			io.WriteString(w, `{"items":[],"next_cursor":null}`)
-		case "POST /v0/organizations/" + org + "/projects":
+		case "POST /v1/management/organizations/" + org + "/apps":
 			body, _ := io.ReadAll(r.Body)
 			attempts = append(attempts, attempt{string(body), r.Header.Get("Idempotency-Key")})
 			if len(attempts) == 1 {
 				panic(http.ErrAbortHandler)
 			}
 			w.WriteHeader(201)
-			io.WriteString(w, project)
-		case "GET /v0/projects/" + id:
-			io.WriteString(w, project)
+			io.WriteString(w, `{"app_id":"`+id+`","production_id":"env_0123456789ABCDEF"}`)
+		case "GET /v1/management/apps/" + id:
+			io.WriteString(w, app)
 		default:
 			t.Error("unexpected request", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -503,8 +509,8 @@ func TestExecutableLinkCreateExactRetry(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	binding := filepath.Join(home, ".aimount", "project.json")
-	for _, step := range []struct{ prompt, answer string }{{"Create your first Project? [Y/n]", ""}, {"Project name", "My Store"}, {"Project slug", "store"}, {"Retry the identical request", "y"}} {
+	binding := filepath.Join(home, ".aimount", "app.json")
+	for _, step := range []struct{ prompt, answer string }{{"Create your first App? [y/N]", "y"}, {"App name", "My Store"}, {"App slug", "store"}, {"Retry the identical request", "y"}} {
 		for !strings.Contains(out.String(), step.prompt) {
 			select {
 			case <-out.notify:
@@ -523,7 +529,7 @@ func TestExecutableLinkCreateExactRetry(t *testing.T) {
 	}
 	server.Close()
 	data, err := os.ReadFile(binding)
-	if err != nil || strings.TrimSpace(string(data)) != `{"api_url":"`+server.URL+`","project_id":"`+id+`"}` || len(attempts) != 2 || attempts[0] != attempts[1] || attempts[0].key == "" || attempts[0].body != `{"name":"My Store","slug":"store"}` || strings.Contains(out.String(), "private-field") || strings.Contains(out.String(), id) || strings.Contains(out.String(), "Choose active Project") {
+	if err != nil || strings.TrimSpace(string(data)) != `{"api_url":"`+server.URL+`","app_id":"`+id+`"}` || len(attempts) != 2 || attempts[0] != attempts[1] || attempts[0].key == "" || attempts[0].body != `{"name":"My Store","slug":"store"}` || strings.Contains(out.String(), "private-field") || strings.Contains(out.String(), id) || strings.Contains(out.String(), "Choose Organization") {
 		t.Fatal("creation did not preserve request and binding", err, out.String())
 	}
 }

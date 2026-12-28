@@ -265,8 +265,11 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		if inputs["project"].set || o.App != "" {
 			return o, errors.New("Specify the link target once")
 		}
-		if strings.Contains(o.Args[0], "/") || strings.HasPrefix(o.Args[0], "id:app_") {
+		if !strings.HasPrefix(o.Args[0], "id:prj_") {
 			o.App = o.Args[0]
+			if o.App == "" {
+				return o, errors.New("App cannot be empty")
+			}
 		} else {
 			o.Project = o.Args[0]
 			inputs["project"].set = true
