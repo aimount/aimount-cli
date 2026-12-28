@@ -119,7 +119,7 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 			return nil, commandError("endpoint_input_required", "Variable-backed webhook destinations require explicit resolution", 1)
 		}
 	}
-	input := object{"graph": graph, "prune": o.Prune}
+	input := object{"graph": graph, "prune": o.Prune || o.Command == "plan"}
 	body := wire(input)
 	if len(body) > 16<<20 {
 		return nil, commandError("payload_too_large", "Stack exceeds 16 MiB", 1)
@@ -133,6 +133,11 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 		return nil, err
 	}
 	read := obj(plan["read_set"])
+	for _, v := range objects(plan["changes"]) {
+		if v["operation"] == "delete" && (!o.Prune && o.Command != "plan" || v["kind"] == "storage") {
+			return nil, commandError("stack_prune_required", "Review resource deletions with aimount plan and approve with apply --prune. Storage cannot be deleted by Stack.", 1)
+		}
+	}
 	var needed []stackInput
 	changedOrigin := false
 	for _, cred := range objects(read["credentials"]) {
