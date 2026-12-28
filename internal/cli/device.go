@@ -15,13 +15,70 @@ import (
 	"unicode"
 )
 
-const cliScope = appCredentialsScope + " model_credentials project_create"
+const cliScope = "development"
+
+var developmentLevels = []string{"agents", "models", "tools", "storages", "documents", "access"}
+var developmentFlags = []string{"provider_credentials", "app_credentials", "webhook_endpoint", "webhook_secrets", "agent_testing", "analytics", "diagnostics"}
+
+func managementPermissions(raw any) object {
+	m := obj(raw)
+	if m == nil {
+		return nil
+	}
+	validLevel := func(v any) bool { return v == "read" || v == "write" || v == "full" || v == "none" }
+	if v, ok := m["app"]; ok && !validLevel(v) {
+		return nil
+	}
+	if v, ok := m["usage"]; ok {
+		if _, ok := v.(bool); !ok {
+			return nil
+		}
+	}
+	result := fields(m, "app", "usage")
+	if value, ok := m["resources"]; ok {
+		r := obj(value)
+		if r == nil {
+			return nil
+		}
+		resources := fields(r, developmentLevels...)
+		for _, v := range resources {
+			if !validLevel(v) {
+				return nil
+			}
+		}
+		for _, name := range append(developmentFlags, "user_data", "quota_adjustments", "automation_tokens") {
+			if v, ok := r[name]; ok {
+				if _, ok := v.(bool); !ok {
+					return nil
+				}
+				resources[name] = v
+			}
+		}
+		result["resources"] = resources
+	}
+	return result
+}
 
 var patPattern = regexp.MustCompile(`^aim_pat_[0-9A-HJKMNP-TV-Z]{16}_[A-Za-z0-9_-]{43}$`)
 
 func hasCLIGrants(identity object) bool {
 	auth := obj(identity["authentication"])
-	return hasAppCredentials(identity) && auth["model_credentials"] == true && auth["project_create"] == true
+	m := obj(auth["management"])
+	r := obj(m["resources"])
+	if auth["app_create"] != true || m["usage"] != true || m["app"] != "write" && m["app"] != "full" {
+		return false
+	}
+	for _, k := range developmentLevels {
+		if r[k] != "full" {
+			return false
+		}
+	}
+	for _, k := range developmentFlags {
+		if r[k] != true {
+			return false
+		}
+	}
+	return true
 }
 
 func verificationURIs(v object) (string, string, error) {
@@ -138,7 +195,7 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer, scope string
 	if scope == "app_create" {
 		fmt.Fprintln(errOut, "Review App creation access in your browser. This replaces the saved CLI session for this API.")
 	} else {
-		fmt.Fprintln(errOut, "Review access in your browser, including managing App API keys, webhook signing secrets and Model credentials, and creating Projects.")
+		fmt.Fprintln(errOut, "Review Development access in your browser, including App creation, configuration, provider keys, webhook destinations and signing secrets. App API keys can grant access to user data.")
 	}
 	fmt.Fprintf(errOut, "Open %s\nEnter %s\nOr open %s\n", ordinary, str(device["user_code"]), complete)
 	opener := "xdg-open"

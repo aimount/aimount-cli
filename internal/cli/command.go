@@ -120,7 +120,9 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	}
 	auth := group("auth", "Sign in and manage local App authorization")
 	login := leaf(auth, "login", "Approve CLI permissions in your browser", "  aimount auth login\n  aimount auth login --app-create")
-	login.Flags().BoolVar(&o.AppCreate, "app-create", false, "Request permission to create Apps instead of Project administration")
+	login.Flags().BoolVar(&o.AppCreate, "app-create", false, "Request App creation only when a new login is needed")
+	login.Flags().BoolVar(&o.Development, "development", false, "Request Development access if the saved token lacks it")
+	login.MarkFlagsMutuallyExclusive("development", "app-create")
 	leaf(auth, "logout", "Revoke and remove the saved CLI session for the selected API", "")
 	org := group("org", "View accessible Organizations")
 	leaf(org, "list", "List Organizations and roles", "")

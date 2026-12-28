@@ -183,6 +183,18 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 		auth := obj(obj(value["identity"])["authentication"])
 		fmt.Fprintln(out, "\n  Token permissions")
+		if m := obj(auth["management"]); m != nil {
+			row(out, "Create Apps", fmt.Sprint(auth["app_create"] == true))
+			row(out, "App", str(m["app"]))
+			row(out, "Usage", fmt.Sprint(m["usage"] == true))
+			r := obj(m["resources"])
+			for _, key := range append(developmentLevels, developmentFlags...) {
+				if v, ok := r[key]; ok {
+					row(out, key, fmt.Sprint(v))
+				}
+			}
+			return
+		}
 		for _, p := range []struct{ key, label string }{{"app_credentials", "Manage App credentials"}, {"model_credentials", "Manage Model credentials"}, {"project_create", "Create Projects"}} {
 			mark := "–"
 			if auth[p.key] == true {

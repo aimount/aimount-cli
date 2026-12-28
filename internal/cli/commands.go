@@ -458,7 +458,7 @@ func (r *runner) run(o Options) (Result, error) {
 		scope = "app_create"
 		granted = func(i object) bool { return obj(i["authentication"])["app_create"] == true }
 	}
-	needsConsent := !explicitToken && !o.NonInteractive && !granted(identity)
+	needsConsent := !explicitToken && !o.NonInteractive && (o.AppCreate || o.Development) && !granted(identity)
 	if login && (token == "" || needsConsent) {
 		if o.NonInteractive {
 			return bad("interactive_login_required", "Supply AIMOUNT_ACCESS_TOKEN or run in an interactive terminal: "+o.suggest("auth login", ""))
@@ -501,6 +501,9 @@ func (r *runner) run(o Options) (Result, error) {
 		return bad("authentication_required", "Not signed in. Run: "+o.suggest("auth login", ""))
 	}
 	if login {
+		if o.Development && !granted(identity) {
+			return bad("development_required", "Current PAT lacks Development permissions")
+		}
 		if o.AppCreate && !granted(identity) {
 			return bad("app_create_required", "Current PAT lacks app_create")
 		}

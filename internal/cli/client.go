@@ -34,7 +34,7 @@ type Options struct {
 	ExplicitDir                                  string
 	Layer                                        string
 	Check                                        bool
-	AppCreate                                    bool
+	AppCreate, Development                       bool
 	AppPicker                                    bool
 	App                                          string
 	SecretFile, CredentialName, WebhookName      string
@@ -586,7 +586,15 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 				return bad(s, "invalid_response")
 			}
 		}
-		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", appCredentialsScope, "model_credentials", "project_create", "app_create")}, nil
+		auth := fields(a, "method", "expires_at", "pat_id", appCredentialsScope, "model_credentials", "project_create", "app_create")
+		if v, ok := a["management"]; ok {
+			g := managementPermissions(v)
+			if g == nil {
+				return bad(s, "invalid_response")
+			}
+			auth["management"] = g
+		}
+		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": auth}, nil
 	}
 	if method == "GET" && strings.HasSuffix(path, "/stack/bindings") {
 		bindings := projectBindings(m["bindings"], false)

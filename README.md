@@ -297,19 +297,21 @@ issuer; Aimount does not revoke it for you.
 ## Device permissions
 
 Run `aimount auth login` in a terminal. Check the code and account in the browser
-before approving access. The CLI requests permission to list, create and revoke
-App API keys and webhook signing secrets, manage Model credentials and create
-Projects. The API also checks your current
-role for each action. Login never selects an Organization or changes your binding.
-A saved token with all permissions needs no new login. If permissions are missing, interactive login requests
-consent again and replaces the token only for the same account.
+before approving access. A new login requests Development access: App creation
+and editing, full resource management, provider and App API keys, webhook URLs
+and signing secrets, Agent testing, analytics, diagnostics and Organization usage.
+App API keys can grant access to user data. The API checks your current rights
+for each action. Login never selects an Organization or changes your binding.
+An existing valid token stays signed in. To request missing permissions, run
+`aimount auth login --development`, or `aimount auth login --app-create` for
+App creation alone. A new authorization replaces the token for the same account.
 Denial or a concurrent change leaves the current saved authorization intact.
 Replacing a local token does not revoke it on the server.
 
 For CI, supply a restricted personal token via `AIMOUNT_ACCESS_TOKEN`. Explicit tokens
 and non-interactive login only check existing permissions; neither opens a browser
 nor changes the saved login. `aimount status --verbose` shows the grants. In JSON, check
-`app_credentials`, `model_credentials` and `project_create` under
+`app_create`, `management.app`, `management.usage` and `management.resources` under
 `.result.identity.authentication`; absence means no grant.
 
 ## App credentials

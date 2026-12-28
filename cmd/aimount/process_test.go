@@ -976,6 +976,8 @@ func TestExecutableLogoutCanonicalHostPreservesForeignPAT(t *testing.T) {
 	}
 }
 
+const developmentConsent = `,"app_create":true,"management":{"app":"write","usage":true,"resources":{"agents":"full","models":"full","tools":"full","storages":"full","documents":"full","access":"full","app_credentials":true,"provider_credentials":true,"webhook_endpoint":true,"webhook_secrets":true,"agent_testing":true,"analytics":true,"diagnostics":true}}`
+
 func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 	bin := buildBinary(t)
 	for _, scenario := range []string{"first-login", "revoked", "cancelled"} {
@@ -1016,7 +1018,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 						}
 						return
 					}
-					io.WriteString(w, `{"token_type":"Bearer","scope":"app_credentials model_credentials project_create","expires_in":3600,"access_token":"`+token+`"}`)
+					io.WriteString(w, `{"token_type":"Bearer","scope":"development","expires_in":3600,"access_token":"`+token+`"}`)
 				case "/v0/oauth/device/cancel":
 					cancels++
 					io.WriteString(w, `{}`)
@@ -1035,7 +1037,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 					if r.Header.Get("Authorization") != "Bearer "+token {
 						t.Error("wrong PAT checked")
 					}
-					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","app_credentials":true,"model_credentials":true,"project_create":true}}`)
+					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+developmentConsent+`}}`)
 				case "/v0/organizations":
 					io.WriteString(w, `{"items":[],"next_cursor":null}`)
 				default:
@@ -1213,7 +1215,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 						if scenario != "other-login" {
 							t.Error("unexpected concurrent PAT")
 						}
-						scope = `,"app_credentials":true,"model_credentials":true,"project_create":true`
+						scope = developmentConsent
 					case "Bearer " + oldPAT:
 						scope = `,"app_credentials":true`
 						if scenario == "expired" {
@@ -1222,9 +1224,9 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 							return
 						}
 					case "Bearer " + newPAT:
-						scope = `,"app_credentials":true,"model_credentials":true,"project_create":true,"unknown":"` + newPAT + `"`
+						scope = strings.Replace(developmentConsent, `"analytics":true`, `"analytics":true,"unknown":"`+newPAT+`"`, 1)
 						if scenario == "missing-identity-grant" {
-							scope = `,"app_credentials":true,"model_credentials":true`
+							scope = strings.Replace(developmentConsent, `"webhook_secrets":true,`, "", 1)
 						}
 						if scenario == "different-user" {
 							user = "usr_0000000000000001"
@@ -1241,7 +1243,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 					}
 				case "/v0/oauth/device/authorization":
 					n := authorizations.Add(1)
-					if r.FormValue("scope") != "app_credentials model_credentials project_create" || r.FormValue("client_id") != "aimount-app-cli" {
+					if r.FormValue("scope") != "development" || r.FormValue("client_id") != "aimount-app-cli" {
 						t.Error("scope not requested with Device authorization")
 					}
 					code := strings.Repeat("b", 43)
@@ -1271,7 +1273,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 					}
 					scope := ""
 					if scenario != "missing-grant" {
-						scope = `,"scope":"app_credentials model_credentials project_create"`
+						scope = `,"scope":"development"`
 					}
 					patID := "pat_0123456789ABCDEF"
 					if pat == otherPAT {
@@ -1310,6 +1312,11 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 			defer cancel()
 			env := isolatedEnv(home, "PATH="+fake+":"+os.Getenv("PATH"), "SSL_CERT_FILE="+ca)
 			if scenario == "same-user" {
+				saved := ttyCommand(ctx, bin, "auth", "login", "--api-url", s.URL)
+				saved.Env = env
+				if _, err := saved.CombinedOutput(); err != nil || authorizations.Load() != 0 {
+					t.Fatal("implicit reconsent replaced a valid saved login", err)
+				}
 				plain := exec.CommandContext(ctx, bin, "auth", "login", "--api-url", s.URL, "--json")
 				plain.Env = env
 				if _, err := plain.CombinedOutput(); err != nil || authorizations.Load() != 0 {
@@ -1317,7 +1324,11 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 				}
 			}
 			interactiveLogin := func(ctx context.Context) *exec.Cmd {
-				cmd := ttyCommand(ctx, bin, "auth", "login", "--api-url", s.URL)
+				args := []string{"auth", "login", "--api-url", s.URL}
+				if scenario != "first-login" {
+					args = append(args, "--development")
+				}
+				cmd := ttyCommand(ctx, bin, args...)
 				cmd.Env = env
 				return cmd
 			}
@@ -1396,7 +1407,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 			status := exec.CommandContext(ctx, bin, "status", "--api-url", s.URL, "--json")
 			status.Env = env
 			out, err = status.CombinedOutput()
-			if err != nil || !bytes.Contains(out, []byte(`"project_create":true`)) || !bytes.Contains(out, []byte(`"model_credentials":true`)) || !bytes.Contains(out, []byte(`"app_credentials":true`)) || bytes.Contains(out, []byte(newPAT)) {
+			if err != nil || !bytes.Contains(out, []byte(`"app_create":true`)) || !bytes.Contains(out, []byte(`"models":"full"`)) || !bytes.Contains(out, []byte(`"provider_credentials":true`)) || bytes.Contains(out, []byte(newPAT)) {
 				t.Fatal("status did not safely project consent", err)
 			}
 		})
