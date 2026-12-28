@@ -30,6 +30,15 @@ rather than a Go pseudo-version. This does not publish a release or create a tag
 
 ## Link an Assistant App
 
+Run `aimount app list` to see accessible Apps or `aimount app list --org acme`
+to narrow the list. `aimount app info` reads the linked App; an explicit
+address also works without a binding. To create an App, run
+`aimount auth login --app-create` and approve App creation in the browser,
+then `aimount app create --org acme --name Store --slug store`. The slug is
+optional. Creation also provisions Production and gives your account Full
+Access to the new App. It does not link the directory. In CI supply a PAT
+with `app_create` via `AIMOUNT_ACCESS_TOKEN`.
+
 `aimount link acme/store` or `aimount link id:app_0123456789ABCDEF` verifies
 the App and saves its ID and API in `.aimount/app.json`. Run `aimount status
 --env staging` to verify the Environment. Omit `--env` only when the App has

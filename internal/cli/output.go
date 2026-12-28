@@ -335,7 +335,10 @@ func printText(out io.Writer, result Result, o Options) {
 			writeTarget(out, result.API, result.Project, o)
 		}
 		printModel(out, result.Command, value, o)
-	case "app info":
+	case "app info", "app create":
+		if result.Command == "app create" {
+			fmt.Fprintln(out, "App created.")
+		}
 		if app := obj(value["app"]); app != nil {
 			row(out, "Organization", projectLabel(obj(value["organization"]), o.Verbose))
 			row(out, "App", projectLabel(app, o.Verbose))

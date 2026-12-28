@@ -34,6 +34,7 @@ type Options struct {
 	ExplicitDir                                  string
 	Layer                                        string
 	Check                                        bool
+	AppCreate                                    bool
 	App                                          string
 	SecretFile, CredentialName, WebhookName      string
 	Connection, FromEnv                          string
@@ -370,7 +371,8 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	credential := credentialCollection(path)
 	resolving := method == "GET" && strings.HasPrefix(path, "/v0/resolve?")
 	creatingProject := method == "POST" && strings.HasPrefix(path, "/v0/organizations/") && strings.HasSuffix(path, "/projects")
-	mutation := creatingProject || method == "POST" && strings.HasSuffix(path, "/stack/apply")
+	creatingApp := method == "POST" && strings.HasPrefix(path, managementBase+"organizations/") && strings.HasSuffix(path, "/apps")
+	mutation := creatingApp || creatingProject || method == "POST" && strings.HasSuffix(path, "/stack/apply")
 	planning := method == "POST" && strings.HasSuffix(path, "/stack/plan")
 	bad := func(status int, code string) (object, error) {
 		return nil, &APIError{Status: status, Code: code, Unknown: mutation || replace}
@@ -517,6 +519,12 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	if resolving && s != http.StatusOK {
 		return bad(s, "invalid_response")
 	}
+	if creatingApp {
+		if s != 201 || !idValid(str(m["app_id"]), "app") || !idValid(str(m["production_id"]), "env") {
+			return bad(s, "invalid_response")
+		}
+		return fields(m, "app_id", "production_id"), nil
+	}
 	if creatingProject {
 		if s != http.StatusCreated || validateDiscoveryResource(m, "prj") != nil || m["status"] != "active" || path != "/v0/organizations/"+str(m["organization_id"])+"/projects" {
 			return bad(s, "invalid_response")
@@ -571,12 +579,12 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 				}
 			}
 		}
-		for _, field := range []string{appCredentialsScope, "model_credentials", "project_create"} {
+		for _, field := range []string{appCredentialsScope, "model_credentials", "project_create", "app_create"} {
 			if v, present := a[field]; present && v != true {
 				return bad(s, "invalid_response")
 			}
 		}
-		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", appCredentialsScope, "model_credentials", "project_create")}, nil
+		return object{"principal": fields(p, "type", "user_id", "display_name"), "authentication": fields(a, "method", "expires_at", "pat_id", appCredentialsScope, "model_credentials", "project_create", "app_create")}, nil
 	}
 	if method == "GET" && strings.HasSuffix(path, "/stack/bindings") {
 		bindings := projectBindings(m["bindings"], false)

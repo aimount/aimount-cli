@@ -294,6 +294,54 @@ func TestProjectCreationOwnerAndSlugConflict(t *testing.T) {
 	}
 }
 
+func TestAppCreation(t *testing.T) {
+	const org = "org_0123456789ABCDEF"
+	const app = "app_0123456789ABCDEF"
+	var writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /v0/auth/identity":
+			grant := `"app_create":true`
+			if r.Header.Get("Authorization") == "Bearer old" {
+				grant = `"project_create":true`
+			}
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat",`+grant+`}}`)
+		case "GET /v1/management/organizations/" + org:
+			io.WriteString(w, `{"id":"`+org+`","name":"Acme","slug":"acme","role":"developer"}`)
+		case "POST /v1/management/organizations/" + org + "/apps":
+			raw, _ := io.ReadAll(r.Body)
+			if string(raw) != `{"name":"Store"}` || r.Header.Get("Idempotency-Key") == "" {
+				t.Error("wrong creation")
+			}
+			if writes.Add(1) > 1 {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(201)
+			io.WriteString(w, `{"app_id":"`+app+`","production_id":"env_0123456789ABCDEF","extra":"ignored"}`)
+		case "GET /v1/management/apps/" + app:
+			io.WriteString(w, `{"id":"`+app+`","name":"Store","slug":"store","organization_id":"`+org+`","type":"assistant","status":"active"}`)
+		default:
+			t.Error("unexpected App request", r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	root := t.TempDir()
+	for _, tc := range []struct{ token, code string }{{"old", "app_create_required"}, {"new", app}, {"new", "app_create_unknown"}} {
+		var out bytes.Buffer
+		code := Main(t.Context(), []string{"app", "create", "--dir", root, "--name", "Store", "--org", "id:" + org, "--json"}, map[string]string{"AIMOUNT_API_URL": server.URL, "AIMOUNT_ACCESS_TOKEN": tc.token}, os.Stdin, &out, &out)
+		if (code == 0) != (tc.code == app) || !strings.Contains(out.String(), tc.code) || strings.Contains(out.String(), "ignored") {
+			t.Fatal(code, out.String())
+		}
+	}
+	if writes.Load() != 2 {
+		t.Fatal("wrong attempt count")
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatal("created local binding")
+	}
+}
+
 func TestAppLinkAndStatus(t *testing.T) {
 	const org = "org_0123456789ABCDEF"
 	const app = "app_0123456789ABCDEF"

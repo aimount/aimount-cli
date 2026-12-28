@@ -453,13 +453,18 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	// Environment tokens and non-interactive login only verify existing authority.
-	needsConsent := !explicitToken && !o.NonInteractive && !hasCLIGrants(identity)
+	scope, granted := cliScope, hasCLIGrants
+	if o.AppCreate {
+		scope = "app_create"
+		granted = func(i object) bool { return obj(i["authentication"])["app_create"] == true }
+	}
+	needsConsent := !explicitToken && !o.NonInteractive && !granted(identity)
 	if login && (token == "" || needsConsent) {
 		if o.NonInteractive {
 			return bad("interactive_login_required", "Supply AIMOUNT_ACCESS_TOKEN or run in an interactive terminal: "+o.suggest("auth login", ""))
 		}
 		previousUser := str(obj(identity["principal"])["user_id"])
-		grant, e := deviceLogin(r.ctx, api, r.errOut)
+		grant, e := deviceLogin(r.ctx, api, r.errOut, scope)
 		if e != nil {
 			return result, e
 		}
@@ -480,7 +485,7 @@ func (r *runner) run(o Options) (Result, error) {
 		if id := str(obj(identity["authentication"])["pat_id"]); idValid(id, "pat") {
 			grant.patID = id
 		}
-		if !hasCLIGrants(identity) {
+		if !granted(identity) {
 			return unsaved(commandError("device_consent_required", "Device login did not grant all requested permissions; saved authorization was not replaced", 1))
 		}
 		if previousUser != "" && previousUser != obj(identity["principal"])["user_id"] {
@@ -496,8 +501,19 @@ func (r *runner) run(o Options) (Result, error) {
 		return bad("authentication_required", "Not signed in. Run: "+o.suggest("auth login", ""))
 	}
 	if login {
+		if o.AppCreate && !granted(identity) {
+			return bad("app_create_required", "Current PAT lacks app_create")
+		}
 		result.Next = o.linkHint(api, "")
 		return finish("auth login", object{"api": api, "identity": identity, "credential_source": source})
+	}
+	if o.Command == "app" && o.Args[0] == "create" {
+		target, err := r.createApp(client, identity, o)
+		if err != nil {
+			return result, err
+		}
+		target["api"] = api
+		return finish("app create", target)
 	}
 	if appList {
 		items, err := client.listApps(r.ctx, o.Organization)

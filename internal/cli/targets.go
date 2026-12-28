@@ -170,7 +170,7 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 		return nil, invalid
 	}
 	result := object{"app": fields(a, "id", "slug", "name", "organization_id", "type", "status"), "organization": fields(org, "id", "slug", "name")}
-	if o.Command == "link" || o.appInfo() {
+	if o.Command == "link" || o.Command == "app" {
 		result["app_id"] = appID
 		return result, nil
 	}
@@ -203,7 +203,7 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 }
 
 func usesBinding(o Options) bool {
-	if o.Command == "app" && len(o.Args) > 0 && o.Args[0] == "list" {
+	if o.Command == "app" && len(o.Args) > 0 && (o.Args[0] == "list" || o.Args[0] == "create") {
 		return false
 	}
 	return o.Command != "auth" && o.Command != "org" && o.Command != "project"
@@ -345,6 +345,91 @@ func (c *Client) creationOwners(ctx context.Context) ([]any, error) {
 		return nil, err
 	}
 	return slices.DeleteFunc(items, func(v any) bool { return !canCreateProject(obj(v)) }), nil
+}
+
+func (r *runner) createApp(c *Client, identity object, o Options) (object, error) {
+	if obj(identity["authentication"])["app_create"] != true {
+		return nil, commandError("app_create_required", "Use a PAT with app_create or run aimount auth login --app-create", 1)
+	}
+	name, slug := o.ProjectName, o.ProjectSlug
+	if o.NonInteractive && (name == "" || o.Organization == "") {
+		return nil, commandError("app_input_required", "Provide --name and --org to create an App", 1)
+	}
+	var owner object
+	var err error
+	if o.Organization != "" {
+		id, ok := strings.CutPrefix(o.Organization, "id:")
+		if !ok {
+			id, err = c.resolveAddress(r.ctx, "organizations", "org", o.Organization)
+			if err != nil {
+				return nil, err
+			}
+		}
+		owner, err = c.request(r.ctx, "GET", managementBase+"organizations/"+id, "", "")
+		if err != nil {
+			return nil, err
+		}
+		if owner["id"] != id {
+			return nil, &APIError{Status: 200, Code: "invalid_response"}
+		}
+	} else {
+		owners, err := c.pages(r.ctx, managementBase+"organizations")
+		if err != nil {
+			return nil, err
+		}
+		if len(owners) == 0 {
+			return nil, commandError("organization_required", "No accessible Organizations", 1)
+		}
+		for _, v := range owners {
+			if validateDiscoveryResource(obj(v), "org") != nil {
+				return nil, &APIError{Status: 200, Code: "invalid_response"}
+			}
+		}
+		owner, err = r.selectItem(owners, "Choose Organization", o, true)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if validateDiscoveryResource(owner, "org") != nil {
+		return nil, &APIError{Status: 200, Code: "invalid_response"}
+	}
+	if !o.NonInteractive {
+		fmt.Fprintln(r.errOut, "API:", textValue(c.API), "Organization:", projectLabel(owner, o.Verbose))
+		if name == "" {
+			name, err = r.ask("App name:", o)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 256 || slug != "" && !nameRE.MatchString(slug) {
+		return nil, commandError("app_input_required", "Invalid App name or slug", 1)
+	}
+	input := object{"name": name}
+	if slug != "" {
+		input["slug"] = slug
+	}
+	path, key, body := managementBase+"organizations/"+str(owner["id"])+"/apps", uuid(), wire(input)
+	for retry := false; ; retry = true {
+		ack, err := c.request(r.ctx, "POST", path, body, key)
+		if err == nil {
+			o.App = "id:" + str(ack["app_id"])
+			target, e := c.appTarget(r.ctx, o, nil, nil)
+			a := obj(target["app"])
+			if e == nil && a["organization_id"] == owner["id"] && a["name"] == name && (slug == "" || a["slug"] == slug) {
+				target["production_id"] = ack["production_id"]
+				return target, nil
+			}
+			return nil, commandError("app_create_unverified", "App creation acknowledged. Verify the result before retrying: aimount app info "+o.App, 1)
+		}
+		problem, ok := err.(*APIError)
+		if !retry && (!ok || !problem.Unknown) {
+			return nil, err
+		}
+		if !ok || !problem.Unknown || o.NonInteractive || r.confirmRetry(o, problem) != nil {
+			return nil, commandError("app_create_unknown", "App creation outcome unknown. Check before trying again: aimount app list --org "+str(owner["slug"]), 1)
+		}
+	}
 }
 
 func (r *runner) createProject(c *Client, identity object, eligible []any, o Options) (object, error) {

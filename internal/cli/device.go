@@ -110,7 +110,7 @@ func revokeHint(id string) string {
 	return "In Aimount Cloud → Personal access tokens, check for a newly issued token from this login and revoke it manually if present."
 }
 
-func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant, error) {
+func deviceLogin(ctx context.Context, api string, errOut io.Writer, scope string) (deviceGrant, error) {
 	u, e := url.Parse(api)
 	if e != nil || u.Scheme != "https" {
 		return deviceGrant{}, errors.New("Device Flow requires validated HTTPS, including locally")
@@ -118,7 +118,7 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant
 	h := boundedHTTP()
 	defer h.CloseIdleConnections()
 	request := deviceForm(h, api)
-	form := map[string]string{"client_id": "aimount-app-cli", "scope": cliScope}
+	form := map[string]string{"client_id": "aimount-app-cli", "scope": scope}
 	status, device, e := request(ctx, "/v0/oauth/device/authorization", form, 15*time.Second)
 	if ctx.Err() != nil {
 		return deviceGrant{}, commandError("cancelled", "Device login cancelled before authorization; no local publication", 3)
@@ -135,7 +135,11 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant
 	if e != nil {
 		return deviceGrant{}, e
 	}
-	fmt.Fprintln(errOut, "Review access in your browser, including managing App API keys, webhook signing secrets and Model credentials, and creating Projects.")
+	if scope == "app_create" {
+		fmt.Fprintln(errOut, "Review App creation access in your browser. This replaces the saved CLI session for this API.")
+	} else {
+		fmt.Fprintln(errOut, "Review access in your browser, including managing App API keys, webhook signing secrets and Model credentials, and creating Projects.")
+	}
 	fmt.Fprintf(errOut, "Open %s\nEnter %s\nOr open %s\n", ordinary, str(device["user_code"]), complete)
 	opener := "xdg-open"
 	if runtime.GOOS == "darwin" {
@@ -155,9 +159,9 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant
 	device["expires_in"] = expires
 	device["interval"] = interval
 	defer func() { device["device_code"] = "" }()
-	return exchange(ctx, device, deviceClock{now: func() time.Duration { return time.Since(start) }, wait: waitContext, request: request})
+	return exchange(ctx, device, deviceClock{now: func() time.Duration { return time.Since(start) }, wait: waitContext, request: request}, scope)
 }
-func exchange(ctx context.Context, device object, clock deviceClock) (deviceGrant, error) {
+func exchange(ctx context.Context, device object, clock deviceClock, scope string) (deviceGrant, error) {
 	expires, ok := exactInt(device["expires_in"], 600, 1)
 	if !ok {
 		return deviceGrant{}, errors.New("Device authorization failed")
@@ -232,7 +236,7 @@ func exchange(ctx context.Context, device object, clock deviceClock) (deviceGran
 			if v["token_type"] != "Bearer" || !expiresOK || !patPattern.MatchString(str(v["access_token"])) {
 				return deviceGrant{}, errors.New("Device token response invalid; no replacement login was started. " + revokeHint(id))
 			}
-			if v["scope"] != cliScope {
+			if v["scope"] != scope {
 				return deviceGrant{}, errors.New("Device response did not grant all requested permissions; no local publication. " + revokeHint(id))
 			}
 			return deviceGrant{token: str(v["access_token"]), patID: id}, nil

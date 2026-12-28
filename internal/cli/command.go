@@ -119,7 +119,8 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		return cmd.Help()
 	}
 	auth := group("auth", "Sign in and manage local App authorization")
-	leaf(auth, "login", "Approve Project creation and App and Model credential management in your browser", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
+	login := leaf(auth, "login", "Approve CLI permissions in your browser", "  aimount auth login\n  aimount auth login --app-create")
+	login.Flags().BoolVar(&o.AppCreate, "app-create", false, "Request permission to create Apps instead of Project administration")
 	leaf(auth, "logout", "Revoke and remove the saved CLI session for the selected API", "")
 	org := group("org", "View accessible Organizations")
 	leaf(org, "list", "List Organizations and roles", "")
@@ -169,6 +170,10 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	app := group("app", "Inspect an App and manage its integration")
 	apps := leaf(app, "list", "List accessible Apps by Organization", "  aimount app list --org acme")
 	apps.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
+	createApp := leaf(app, "create", "Create an App with a Production Environment without linking the directory", `  aimount app create --org acme --name Store`)
+	createApp.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
+	createApp.Flags().Var(inputs["name"], "name", "App display name")
+	createApp.Flags().Var(inputs["slug"], "slug", "App slug in this Organization")
 	addCredentialCommands(app, &o, inputs)
 	info := leaf(app, "info", "Show an App and its owner", "  aimount app info acme/store")
 	info.Use = "info [org/app | id:app_…]"
