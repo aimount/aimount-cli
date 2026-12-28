@@ -533,7 +533,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "stack")
 	os.MkdirAll(filepath.Join(root, "models"), 0700)
-	os.WriteFile(filepath.Join(root, "models/smart.yaml"), []byte("version: 1\nkind: model\nslug: smart\nspec:\n  name: Smart\n  limits: {context_window_tokens: 8192, max_output_tokens: 1024}\n  capabilities: {input_modalities: [text], output_modalities: [text]}\n  connections:\n    - slug: primary\n      name: Primary\n      provider: openai_compatible\n      api: responses\n      base_url: https://provider.example/v1\n      model: test\n      credentials: {none: {}}\n"), 0600)
+	os.WriteFile(filepath.Join(root, "models/smart.yaml"), []byte("version: 1\nkind: model\nslug: smart\nspec:\n  name: Smart\n  effort: {allowed: [none, low], default: low}\n  limits: {context_window_tokens: 8192, max_output_tokens: 1024}\n  capabilities: {input_modalities: [text], output_modalities: [text]}\n  connections:\n    - slug: primary\n      name: Primary\n      provider: openai_compatible\n      api: responses\n      base_url: https://provider.example/v1\n      model: test\n      credentials: {none: {}}\n"), 0600)
 	if err := os.MkdirAll(filepath.Join(root, "agents/support"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,9 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	const agentIntent = `"agents":[{"archived":false,"slug":"support","spec":{"instruction":"Help\n","name":"Support Assistant","tools":[{"contract":"v1","slug":"lookup"}]}}]`
 	os.MkdirAll(filepath.Join(root, "apps"), 0700)
 	appPath := filepath.Join(root, "apps/renamed.yaml")
-	os.WriteFile(appPath, []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: []\n  agents: []\n"), 0600)
+	os.WriteFile(appPath, []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: [{model: smart, as: answer}]\n  compaction: {model: answer, effort: none}\n  agents: [{agent: support}, {agent: support, as: analyst, compaction: {effort: low}}]\n"), 0600)
+	const appSpec = `{"agents":{"analyst":{"agent":{"slug":"support"},"compaction":{"effort":"low"}},"support":{"agent":{"slug":"support"}}},"compaction":{"effort":"none","model":"answer"},"models":{"answer":{"model":{"slug":"smart"}}},"name":"Reviewed app"}`
+	const appIntent = `"apps":[{"archived":false,"slug":"product","spec":` + appSpec + `}]`
 	plans := 0
 	type captured struct{ path, body, key string }
 	writes := []captured{}
@@ -566,10 +568,10 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 			if !strings.Contains(string(body), agentIntent) {
 				t.Error("plan lost Agent/Tool slug references")
 			}
-			if !strings.Contains(string(body), `"apps":[{"archived":false,"slug":"product","spec":{"agents":{},"models":{},"name":"Reviewed app"}}]`) {
+			if !strings.Contains(string(body), appIntent) {
 				t.Error("plan lost complete App graph")
 			}
-			io.WriteString(w, `{"version":1,"read_set":{"resources":[{"kind":"app","id":"app_0123456789ABCDEF","etag":"original-app-etag"}],"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[],"future_secret":"synthetic-private"},"changes":[{"kind":"model","slug":"smart","operation":"CREATE"},{"kind":"app","slug":"product","operation":"UPDATE","before":{"name":"Saved app","models":{},"agents":{}},"after":{"name":"Reviewed app","models":{},"agents":{}}}]}`)
+			io.WriteString(w, `{"version":1,"read_set":{"resources":[{"kind":"app","id":"app_0123456789ABCDEF","etag":"original-app-etag"}],"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[],"future_secret":"synthetic-private"},"changes":[{"kind":"model","slug":"smart","operation":"CREATE"},{"kind":"app","slug":"product","operation":"UPDATE","before":{"name":"Saved app","models":{},"agents":{}},"after":`+appSpec+`}]}`)
 		case strings.HasSuffix(r.URL.Path, "/stack/apply"):
 			b, _ := io.ReadAll(r.Body)
 			writes = append(writes, captured{r.URL.Path, string(b), r.Header.Get("Idempotency-Key")})
@@ -620,8 +622,13 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	if plans != 1 || len(writes) != 2 || writes[0] != writes[1] || !strings.Contains(writes[0].body, `"membership_incarnation":"00000000-0000-4000-8000-000000000001"`) || strings.Contains(writes[0].body, "synthetic-private") || strings.Contains(output.String(), "synthetic-private") {
 		t.Fatal("original operation not retained", plans, len(writes))
 	}
-	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, `"name":"Reviewed app"`) || !strings.Contains(writes[0].body, `"etag":"original-app-etag"`) || !strings.Contains(output.String(), "~ product") || !strings.Contains(output.String(), `Name: Saved app → Reviewed app`) {
+	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, appIntent) || !strings.Contains(writes[0].body, `"etag":"original-app-etag"`) || !strings.Contains(output.String(), "~ product") || !strings.Contains(output.String(), `Name: Saved app → Reviewed app`) {
 		t.Fatal("App graph/read-set/review not retained")
+	}
+	for _, want := range []string{"Compaction: (ordinary) → Model answer, effort none", "Agent analyst · Compaction: (ordinary Model), effort low"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("missing %s in %s", want, output.String())
+		}
 	}
 }
 

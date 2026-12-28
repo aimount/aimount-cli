@@ -105,6 +105,17 @@ func TestStackFailuresKeepStatusAndSafeDiagnostics(t *testing.T) {
 	}
 }
 
+func TestCompactionDiagnostics(t *testing.T) {
+	const path = "graph.apps[0].spec.compaction.effort"
+	got := stackErrorFields(object{"details": object{"fields": []any{
+		object{"path": path, "code": "invalid_effort"},
+		object{"path": "graph.apps[0].spec.compaction.private_marker", "code": "invalid"},
+	}}})
+	if len(got) != 1 || got[0].Path != path || got[0].Code != "invalid_effort" {
+		t.Fatal(got)
+	}
+}
+
 func TestExplicitCAFileUsesValidatedTLS(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) }))
 	defer s.Close()
@@ -636,6 +647,11 @@ func TestRemoteSpecRejectsMalformedConsumedFieldsInExportAndPlan(t *testing.T) {
 		{"app", `{"name":"Safe","models":{"Fast":{"model":{"slug":"m"}}},"agents":{}}`},
 		{"app", `{"name":"Safe","models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF"}}},"agents":{}}`},
 		{"app", `{"name":"Safe","models":{},"default_model":7,"agents":{}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"compaction":null}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"compaction":{}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{},"compaction":{"model":""}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"compaction":{"effort":"turbo"}}}}`},
+		{"app", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"compaction":{"model":null,"effort":"low"}}}}`},
 		{"app", `{"name":"Safe","models":{},"agents":{"main":{}}}`},
 		{"app", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"models":[]}}}`},
 		{"app", `{"name":"Safe","models":{},"agents":{"main":{"agent":{"slug":"a"},"models":["fast","fast"]}}}`},

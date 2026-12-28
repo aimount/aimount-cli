@@ -421,7 +421,7 @@ func appSpec(v any, path string) object {
 		}
 		return out
 	}
-	s := at(v, "name models default_model agents quotas default_plan plans tool_endpoint max_concurrent_runs", "name models agents", "spec")
+	s := at(v, "name models default_model compaction agents quotas default_plan plans tool_endpoint max_concurrent_runs", "name models agents", "spec")
 	display(s, "name", path)
 	out := object{"name": s["name"]}
 	if v, ok := s["max_concurrent_runs"]; ok {
@@ -442,6 +442,25 @@ func appSpec(v any, path string) object {
 		bindings[k] = binding
 	}
 	out["models"] = bindings
+	// Summary-only Models need an App binding, not ordinary Agent access.
+	compaction := func(from, to object, field string) {
+		v, ok := from["compaction"]
+		if !ok {
+			return
+		}
+		policy := at(v, "model effort", "", field)
+		if len(policy) == 0 {
+			fail(path, field+": expected model, effort or both")
+		}
+		if model, ok := policy["model"]; ok {
+			member(model, field+".model", modelKeys)
+		}
+		if level, ok := policy["effort"]; ok && !slices.Contains(effortLevels, str(level)) {
+			fail(path, field+".effort: expected a native level")
+		}
+		to["compaction"] = policy
+	}
+	compaction(s, out, "spec.compaction")
 	explicit := ""
 	if v, ok := s["default_model"]; ok {
 		explicit = member(v, "spec.default_model", modelKeys)
@@ -459,8 +478,9 @@ func appSpec(v any, path string) object {
 	for _, k := range agentKeys {
 		v := agents[k]
 		f := "spec.agents." + k
-		a := at(v, "agent models default_model storages memory max_steps", "agent", f)
+		a := at(v, "agent models default_model compaction storages memory max_steps", "agent", f)
 		local := object{"agent": object{"slug": name(a["agent"], f+".agent")}}
+		compaction(a, local, f+".compaction")
 		if v, ok := a["max_steps"]; ok {
 			if _, valid := exactInt(v, 100, 1); !valid {
 				fail(path, f+".max_steps: expected an integer from 1 to 100")
@@ -1199,9 +1219,9 @@ func orderedKeys(m object) []string {
 	case m["timeout_seconds"] != nil:
 		order = strings.Fields("timeout_seconds invocation_name")
 	case list(m["models"]) != nil && list(m["agents"]) != nil:
-		order = strings.Fields("name max_concurrent_runs models default_model agents quotas default_plan plans tool_endpoint")
+		order = strings.Fields("name max_concurrent_runs models default_model compaction agents quotas default_plan plans tool_endpoint")
 	case m["agent"] != nil:
-		order = strings.Fields("agent as max_steps models default_model storages memory")
+		order = strings.Fields("agent as max_steps models default_model compaction storages memory")
 	case m["model"] != nil:
 		order = strings.Fields("model as pricing effort")
 	case m["metric"] != nil:
@@ -1347,7 +1367,7 @@ func authoredApp(slug string, s object, locator func(string, string, string, str
 		}
 		return out
 	}
-	out := fields(s, "name", "default_model", "default_plan", "max_concurrent_runs")
+	out := fields(s, "name", "default_model", "compaction", "default_plan", "max_concurrent_runs")
 	if v, ok := s["quotas"]; ok {
 		out["quotas"] = keyed(obj(v))
 	}
@@ -1357,7 +1377,7 @@ func authoredApp(slug string, s object, locator func(string, string, string, str
 		for _, k := range slices.Sorted(maps.Keys(refs)) {
 			ref := obj(refs[k])
 			slug := str(obj(ref[kind])["slug"])
-			local := fields(ref, "models", "default_model", "memory", "pricing", "effort", "max_steps")
+			local := fields(ref, "models", "default_model", "compaction", "memory", "pricing", "effort", "max_steps")
 			local[kind] = slug
 			if k != slug {
 				local["as"] = k
@@ -1423,6 +1443,21 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 		return k
 	}
 	ref := func(v any) any { return object{"slug": key(obj(v)["slug"])} }
+	compaction := func(from, to object) {
+		if v, ok := from["compaction"]; ok {
+			policy := fields(obj(v), "model", "effort")
+			if len(policy) == 0 {
+				bad()
+			}
+			if model, ok := policy["model"]; ok {
+				key(model)
+			}
+			if level, ok := policy["effort"]; ok && !slices.Contains(effortLevels, str(level)) {
+				bad()
+			}
+			to["compaction"] = policy
+		}
+	}
 	memory := func(v any) any {
 		if !slices.Contains(memoryLevels, v) {
 			bad()
@@ -1473,6 +1508,7 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 	out := object{}
 	present(s, "name", !partial)
 	displayName(s, out, "name")
+	compaction(s, out)
 	if v, ok := s["max_concurrent_runs"]; ok {
 		if _, valid := exactInt(v, maxSafe, 1); !valid {
 			bad()
@@ -1495,6 +1531,7 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 	if present(s, "agents", !partial) {
 		out["agents"] = dict(s["agents"], func(a object) object {
 			local := object{"agent": ref(a["agent"])}
+			compaction(a, local)
 			if v, ok := a["max_steps"]; ok {
 				if _, valid := exactInt(v, maxSafe, 1); !valid {
 					bad()

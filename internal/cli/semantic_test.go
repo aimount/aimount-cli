@@ -125,6 +125,20 @@ func TestReviewConnectionAndOptionalInputs(t *testing.T) {
 	}
 }
 
+func TestReviewCompactionOverrides(t *testing.T) {
+	before := object{"compaction": object{"model": "fast", "effort": "none"}, "agents": object{"support": object{"compaction": object{"model": "smart"}}}}
+	after := object{"compaction": object{"model": "fast"}, "agents": object{"support": object{}}}
+	plan := object{"changes": []any{object{"kind": "app", "slug": "shop", "operation": "UPDATE", "before": before, "after": after}}}
+	for _, verbose := range []bool{false, true} {
+		text := semantic(plan, verbose)
+		for _, want := range []string{"Compaction: Model fast, effort none → Model fast, (default effort)", "Agent support · Compaction: Model smart, (default effort) → (inherited)"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("missing %s in %s", want, text)
+			}
+		}
+	}
+}
+
 func TestReviewPlanAccessAndLimits(t *testing.T) {
 	app := func(requests int, tools object, models []any) object {
 		agent := object{"models": object{"allowed": models}}
