@@ -13,6 +13,29 @@ import (
 	"testing"
 )
 
+func TestEnvironmentPlanExplainsChanges(t *testing.T) {
+	app, env := "app_0123456789ABCDEF", "env_0123456789ABCDEF"
+	changes := []any{
+		object{"kind": "agent", "slug": "support", "operation": "update", "previous_revision": 3, "before": object{"enabled": true, "instruction": "old", "modes": object{"quick": object{"model": "small"}}}, "after": object{"enabled": false, "instruction": "new", "modes": object{"quick": object{"model": "large"}}, "private": "do-not-print"}},
+		object{"kind": "tool", "slug": "lookup", "operation": "delete", "previous_revision": 1},
+		object{"kind": "integration", "slug": "", "operation": "update", "after": object{"tool_endpoint": object{"url_source": "env", "url": "https://private.example/secret"}}},
+	}
+	plan, err := stackResponse(object{"app_id": app, "environment_id": env, "changed": true, "changes": changes, "retained": []any{}, "endpoints_hidden": false, "read_set": object{"environment_id": env, "resources": []any{}, "credentials": []any{}, "graph_digest": strings.Repeat("a", 64), "membership_version": 1, "membership_access_epoch": 1, "app_lifecycle_epoch": 1, "membership_incarnation": "member"}}, app, env, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	writeEnvironmentPlan(&out, plan)
+	for _, word := range []string{"revision 3", "Disabled", "Instructions changed", "quick", "small", "large", "irreversible", "env"} {
+		if !strings.Contains(out.String(), word) {
+			t.Error("missing", word, out.String())
+		}
+	}
+	if strings.Contains(wire(plan)+out.String(), "private.example") || strings.Contains(wire(plan)+out.String(), "do-not-print") {
+		t.Fatal("unsafe plan")
+	}
+}
+
 func TestEnvironmentRetainedStorage(t *testing.T) {
 	app, env := "app_0123456789ABCDEF", "env_0123456789ABCDEF"
 	for _, name := range []string{"storage/manual", "storage/../foo", "storage/", "storage/x\nprivate"} {

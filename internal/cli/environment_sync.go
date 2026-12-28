@@ -14,7 +14,16 @@ func (o Options) stackCommand() bool {
 func writeEnvironmentPlan(w io.Writer, plan object) {
 	fmt.Fprintln(w, "App", plan["app_id"], "Environment", plan["environment_id"])
 	for _, v := range objects(plan["changes"]) {
-		fmt.Fprintln(w, strings.ToUpper(str(v["operation"])), v["kind"], v["slug"])
+		fmt.Fprint(w, strings.ToUpper(str(v["operation"])), " ", v["kind"], " ", v["slug"])
+		if n := v["previous_revision"]; n != nil {
+			fmt.Fprint(w, " (revision ", n, ")")
+		}
+		fmt.Fprintln(w)
+		if v["operation"] == "delete" {
+			fmt.Fprintln(w, "      Deletion is irreversible. History will be erased; queued work cannot use a replacement.")
+			continue
+		}
+		writeResourceDiff(w, v)
 	}
 	if plan["changed"] == false {
 		fmt.Fprintln(w, "No changes.")
@@ -76,7 +85,26 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 		if (kind == "access" || kind == "integration") && v["slug"] != "" {
 			return nil, invalid
 		}
-		changes = append(changes, fields(v, "kind", "slug", "operation"))
+		change := fields(v, "kind", "slug", "operation")
+		for _, key := range []string{"revision", "previous_revision"} {
+			if n, ok := v[key]; ok {
+				if _, valid := exactInt(n, 1<<63-1, 1); !valid {
+					return nil, invalid
+				}
+				change[key] = n
+			}
+		}
+		if planning {
+			for _, side := range []string{"before", "after"} {
+				if raw, ok := v[side]; ok {
+					if obj(raw) == nil {
+						return nil, invalid
+					}
+					change[side] = reviewConfiguration(kind, obj(raw))
+				}
+			}
+		}
+		changes = append(changes, change)
 	}
 	result["changes"] = changes
 	if !planning {
