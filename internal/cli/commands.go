@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -359,17 +360,40 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, e
 		}
 	}
+	savedToken := str(obj(auth["tokens"])[api])
 	if logout {
-		if e = updateAuth(authPath, api, "", true); e != nil {
-			return result, e
-		}
+		status := "missing"
 		if explicitToken {
-			result.Warnings = append(result.Warnings, "AIMOUNT_ACCESS_TOKEN remains selected; logout removed saved authorization only")
+			result.Warnings = append(result.Warnings, "AIMOUNT_ACCESS_TOKEN remains selected")
 		}
-		return finish("auth logout", object{"api": api, "logged_out": true})
+		if savedToken != "" {
+			status = "invalid"
+			if patPattern.MatchString(savedToken) {
+				_, err := newClient(api, savedToken).request(r.ctx, "DELETE", currentTokenPath, "", "")
+				var problem *APIError
+				switch {
+				case err == nil:
+					status = "revoked"
+				case errors.As(err, &problem) && problem.Status == 401 && problem.Code == "invalid_credential":
+					status = "invalid"
+				default:
+					status = "unconfirmed"
+				}
+			}
+			if e = updateAuthContext(r.ctx, authPath, api, "", true, &savedToken); e != nil {
+				return result, e
+			}
+			if status == "unconfirmed" {
+				message := "Local authorization removed. Server revocation was not confirmed. Check Personal access tokens in Aimount Cloud."
+				if explicitToken {
+					message += " AIMOUNT_ACCESS_TOKEN remains selected."
+				}
+				return bad("revocation_unconfirmed", message)
+			}
+		}
+		return finish("auth logout", object{"api": api, "logged_out": true, "revocation": status})
 	}
 	source := "saved PAT"
-	savedToken := str(obj(auth["tokens"])[api])
 	token := savedToken
 	if explicitToken {
 		source = "AIMOUNT_ACCESS_TOKEN"

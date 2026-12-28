@@ -211,7 +211,14 @@ func printText(out io.Writer, result Result, o Options) {
 		fmt.Fprintln(out, "✓ Signed in.")
 		line("Next", result.Next)
 	case "auth logout":
-		fmt.Fprintln(out, "Local authorization removed. Server PATs were not revoked.")
+		switch value["revocation"] {
+		case "revoked":
+			fmt.Fprintln(out, "Saved CLI session revoked and removed.")
+		case "invalid":
+			fmt.Fprintln(out, "Invalid saved authorization removed.")
+		default:
+			fmt.Fprintln(out, "No saved CLI session.")
+		}
 		context(value)
 	case "project create":
 		context(value)

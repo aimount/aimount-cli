@@ -120,7 +120,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	}
 	auth := group("auth", "Sign in and manage local App authorization")
 	leaf(auth, "login", "Approve Project creation and App and Model credential management in your browser", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
-	leaf(auth, "logout", "Remove local authorization for the selected API", "")
+	leaf(auth, "logout", "Revoke and remove the saved CLI session for the selected API", "")
 	org := group("org", "View accessible Organizations")
 	leaf(org, "list", "List Organizations and roles", "")
 	project := group("project", "Discover and create Projects")

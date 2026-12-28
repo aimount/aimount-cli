@@ -309,6 +309,9 @@ func updateAuthContext(ctx context.Context, path, api, token string, remove bool
 	}
 	tokens := obj(auth["tokens"])
 	if expected != nil && str(tokens[api]) != *expected {
+		if remove {
+			return commandError("auth_changed", "Saved authorization changed during logout; the new session was preserved", 2)
+		}
 		return commandError("auth_changed", "Saved authorization changed during Device login; the new PAT was not saved", 2)
 	}
 	if remove {

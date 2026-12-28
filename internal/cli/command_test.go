@@ -196,7 +196,8 @@ func TestAllHumanSummaries(t *testing.T) {
 		want   string
 	}{
 		{Result{Command: "auth login", Value: object{"identity": object{"principal": object{"user_id": "usr_0123456789ABCDEF"}}}}, "Signed in"},
-		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test"}}, "Server PATs were not revoked"},
+		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test", "revocation": "revoked"}}, "Saved CLI session revoked and removed"},
+		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test", "revocation": "missing"}}, "No saved CLI session"},
 		{Result{Command: "link", Value: target}, "Project linked"},
 		{Result{Command: "status", Value: object{"api": "https://api.example.test"}}, "Not linked"},
 		{Result{Command: "project list", Value: object{"items": []any{}}}, "No active Projects"},

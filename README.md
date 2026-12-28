@@ -597,8 +597,11 @@ Versionless `auth.json` is stored in:
 - macOS: `$HOME/Library/Application Support/aimount/`
 - Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/aimount/`
 
-JSON publication is atomic; files are mode `0600`. Logout removes only the
-selected API's local authorization, not server PATs. Login/logout read fresh
+JSON publication is atomic; files are mode `0600`. Logout revokes the selected
+API's saved CLI session and removes that entry. A missing entry is a no-op.
+It never sends `AIMOUNT_ACCESS_TOKEN` for logout. If revocation cannot be
+confirmed, the CLI removes the local entry and reports an error; check the
+token in Aimount Cloud. Login/logout read fresh
 auth state under a short nonblocking native descriptor flock after network waits.
 The mode-0600 `auth.json.lock` inode persists; never unlink it during use. Lock
 contention exits 2 and requires explicit retry. Link only writes the binding and

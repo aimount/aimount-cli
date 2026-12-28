@@ -828,6 +828,68 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 	}
 }
 
+func TestExecutableLogoutSelfRevocation(t *testing.T) {
+	bin := buildBinary(t)
+	for _, scenario := range []string{"revoked", "unknown", "missing", "race"} {
+		t.Run(scenario, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, "config", "aimount")
+			if runtime.GOOS == "darwin" {
+				dir = filepath.Join(home, "Library/Application Support/aimount")
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "auth.json")
+			saved := "aim_pat_0123456789ABCDEF_" + strings.Repeat("A", 43)
+			var calls atomic.Int32
+			save := func(api, token string) {
+				raw, _ := json.Marshal(map[string]any{"tokens": map[string]string{api: token}})
+				if err := os.WriteFile(path, raw, 0600); err != nil {
+					t.Error(err)
+				}
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != "DELETE" || r.URL.RequestURI() != "/v1/management/tokens/current" || r.Header.Get("Authorization") != "Bearer "+saved {
+					t.Error("wrong logout authority")
+				}
+				if scenario == "unknown" {
+					w.WriteHeader(503)
+					return
+				}
+				if scenario == "race" {
+					save("http://"+r.Host, "other-login")
+				}
+				w.WriteHeader(204)
+			}))
+			defer srv.Close()
+			if scenario != "missing" {
+				save(srv.URL, saved)
+			}
+			c := exec.CommandContext(t.Context(), bin, "auth", "logout", "--api-url", srv.URL, "--json")
+			c.Env = append(isolatedEnv(home), "AIMOUNT_ACCESS_TOKEN=override-secret")
+			out, err := c.CombinedOutput()
+			if (err != nil) != (scenario == "race" || scenario == "unknown") || bytes.Contains(out, []byte(saved)) || bytes.Contains(out, []byte("override-secret")) {
+				t.Fatal("wrong logout outcome", scenario, err)
+			}
+			after, e := os.ReadFile(path)
+			if scenario == "missing" {
+				if !os.IsNotExist(e) || calls.Load() != 0 {
+					t.Fatal("logout wrote without session")
+				}
+				return
+			}
+			if e != nil || calls.Load() != 1 || bytes.Contains(after, []byte(saved)) || bytes.Contains(after, []byte("other-login")) != (scenario == "race") {
+				t.Fatal("wrong local session", scenario, calls.Load())
+			}
+			if scenario == "unknown" && !bytes.Contains(out, []byte("revocation_unconfirmed")) {
+				t.Fatal("missing recovery warning")
+			}
+		})
+	}
+}
+
 func TestExecutableLogoutCanonicalHostPreservesForeignPAT(t *testing.T) {
 	bin := buildBinary(t)
 	for _, tc := range [][2]string{{"https://[0:0:0:0:0:0:0:1]", "https://[::1]"}, {"https://[2001:0db8:0:0:0:0:0:1]", "https://[2001:db8::1]"}, {"https://%65xample.com", "https://example.com"}, {"https://%62%C3%BCcher.example", "https://xn--bcher-kva.example"}, {"http://127.1", "http://127.0.0.1"}, {"https://0177.0.0.1", "https://127.0.0.1"}} {
@@ -952,6 +1014,11 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 				case "/v0/oauth/device/cancel":
 					cancels++
 					io.WriteString(w, `{}`)
+				case "/v1/management/tokens/current":
+					if r.Method != "DELETE" || r.Header.Get("Authorization") != "Bearer "+token {
+						t.Error("wrong Device logout")
+					}
+					w.WriteHeader(204)
 				case "/v0/auth/identity":
 					if r.Header.Get("Authorization") == "Bearer "+revokedPAT {
 						w.Header().Set("Content-Type", "application/json")

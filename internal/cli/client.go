@@ -346,6 +346,9 @@ func (c *Client) serverTime() (int64, error) {
 	}
 	return c.date.Add(time.Since(c.observed)).UnixMilli(), nil
 }
+
+const currentTokenPath = "/v1/management/tokens/current"
+
 func (c *Client) request(ctx context.Context, method, path, body, key string) (object, error) {
 	return c.requestWithTag(ctx, method, path, body, key, "")
 }
@@ -410,7 +413,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			return bad(s, "invalid_response")
 		}
 		// Reject ambiguous credential identities, names and conflict details.
-		strict := resolving || creatingProject || connection || credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
+		strict := path == currentTokenPath || resolving || creatingProject || connection || credential != "" || method == http.MethodGet && path == "/v0/auth/identity" && s == http.StatusUnauthorized
 		v, err = decodeJSON(raw, strict)
 		if err != nil {
 			return bad(s, "invalid_response")
@@ -460,6 +463,9 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			apiErr.Fields = stackErrorFields(problem)
 		}
 		return nil, apiErr
+	}
+	if path == currentTokenPath && s != 204 {
+		return bad(s, "invalid_response")
 	}
 	if connection {
 		if s != 200 {

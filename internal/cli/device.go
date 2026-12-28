@@ -17,6 +17,8 @@ import (
 
 const cliScope = appCredentialsScope + " model_credentials project_create"
 
+var patPattern = regexp.MustCompile(`^aim_pat_[0-9A-HJKMNP-TV-Z]{16}_[A-Za-z0-9_-]{43}$`)
+
 func hasCLIGrants(identity object) bool {
 	auth := obj(identity["authentication"])
 	return hasAppCredentials(identity) && auth["model_credentials"] == true && auth["project_create"] == true
@@ -227,7 +229,7 @@ func exchange(ctx context.Context, device object, clock deviceClock) (deviceGran
 		id := str(v["aimount_pat_id"])
 		if status >= 200 && status < 300 {
 			_, expiresOK := exactInt(v["expires_in"], maxSafe, 1)
-			if v["token_type"] != "Bearer" || !expiresOK || !regexp.MustCompile(`^aim_pat_[0-9A-HJKMNP-TV-Z]{16}_[A-Za-z0-9_-]{43}$`).MatchString(str(v["access_token"])) {
+			if v["token_type"] != "Bearer" || !expiresOK || !patPattern.MatchString(str(v["access_token"])) {
 				return deviceGrant{}, errors.New("Device token response invalid; no replacement login was started. " + revokeHint(id))
 			}
 			if v["scope"] != cliScope {
