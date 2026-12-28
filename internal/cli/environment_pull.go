@@ -150,7 +150,7 @@ func portableStack(remote, local object, hidden bool) (object, error) {
 			if kind == "models" {
 				var connections []any
 				for _, item := range list(s["connections"]) {
-					n := fields(obj(item), portableConnectionFields...)
+					n := exportedConnection(obj(item))
 					switch obj(n["credentials"])["mode"] {
 					case "api_key":
 						n["credentials"] = object{"api_key": object{"var": locator("model", slug, str(n["slug"]), "key")}}

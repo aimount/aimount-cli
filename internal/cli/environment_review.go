@@ -42,7 +42,7 @@ func reviewConfiguration(kind string, raw object) object {
 		v := fields(raw, "name", "description", "type", "enabled", "effort", "capabilities", "limits", "pricing", "cost")
 		connections := []any{}
 		for _, item := range objects(raw["connections"]) {
-			n := fields(item, portableConnectionFields...)
+			n := exportedConnection(item)
 			n["credentials"] = fields(obj(n["credentials"]), "mode")
 			connections = append(connections, n)
 		}

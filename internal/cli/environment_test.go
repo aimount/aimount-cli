@@ -236,9 +236,12 @@ spec:
       api: audio_transcriptions
       base_url: https://voice.example/v1
       model: cx/transcribe
+      token_estimate: {audio_input_tokens_per_second: 12.5, output_tokens_per_second: 4}
       credentials: {api_key: {var: SPEECH_KEY}}
 `, "app.yaml": "transcription: {model: voice, language: auto}"})
-	offline(t, dir, true, "render")
+	if got := offline(t, dir, true, "render", "--json"); !strings.Contains(got, `"audio_input_tokens_per_second":"12.5"`) {
+		t.Fatal("lost speech estimate")
+	}
 	for _, option := range []string{"prompt: hints", "language: en"} {
 		writeFiles(t, dir, map[string]string{"app.yaml": "transcription: {model: voice, " + option + "}"})
 		offline(t, dir, false, "render")

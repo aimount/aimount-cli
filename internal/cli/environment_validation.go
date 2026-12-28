@@ -89,6 +89,17 @@ func stackRates(m object, field, kind, p string) {
 	}
 }
 
+var speechEstimateFields = strings.Fields("audio_input_tokens_per_second output_tokens_per_second")
+var stackConnectionFields = append(slices.Clone(portableConnectionFields), "token_estimate")
+
+func exportedConnection(item object) object {
+	n := fields(item, stackConnectionFields...)
+	if raw, ok := n["token_estimate"]; ok {
+		n["token_estimate"] = fields(obj(raw), speechEstimateFields...)
+	}
+	return n
+}
+
 func stackModel(s object, p string, inputs *[]stackInput) {
 	strictObject(s, strings.Fields("name enabled description type limits capabilities cost pricing effort connections"), strings.Fields("type limits connections"), p)
 	kind := str(s["type"])
@@ -122,7 +133,20 @@ func stackModel(s object, p string, inputs *[]stackInput) {
 	stackRates(s, "pricing", kind, p)
 	names := map[string]bool{}
 	for _, raw := range collection(s["connections"], p, 1) {
-		n := strictObject(raw, portableConnectionFields, strings.Fields("slug name provider model credentials"), p)
+		n := strictObject(raw, stackConnectionFields, strings.Fields("slug name provider model credentials"), p)
+		if raw, ok := n["token_estimate"]; ok {
+			if kind != "speech_to_text" {
+				fail(p, "unexpected speech estimate")
+			}
+			e := strictObject(raw, speechEstimateFields, speechEstimateFields, p)
+			for _, key := range speechEstimateFields {
+				v := amount(e[key], p, key, false)
+				if strings.Trim(v, "0.") == "" {
+					fail(p, "expected positive speech estimate")
+				}
+				e[key] = v
+			}
+		}
 		technical(n["slug"], p, false)
 		display(n, "name", p)
 		text(n["model"], 256, p, true)
