@@ -726,6 +726,65 @@ func TestAppLocalKeysRoundTripCanonically(t *testing.T) {
 	}
 }
 
+func TestAppCompactionRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"apps/product.yaml": `version: 1
+kind: app
+slug: product
+spec:
+  name: Product
+  models: [{model: economy, as: fast}, {model: reasoning, as: smart}]
+  default_model: smart
+  compaction: {model: fast, effort: none}
+  agents:
+    - {agent: support, models: [smart]}
+    - {agent: support, as: analyst, models: [smart], compaction: {model: fast}}
+    - {agent: support, as: editor, compaction: {effort: low}}
+`})
+	g, err := load(root, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := obj(g.Apps[0]["spec"])
+	agents := obj(spec["agents"])
+	if wire(spec["compaction"]) != `{"effort":"none","model":"fast"}` ||
+		wire(agents["support"]) != `{"agent":{"slug":"support"},"models":["smart"]}` ||
+		wire(agents["analyst"]) != `{"agent":{"slug":"support"},"compaction":{"model":"fast"},"models":["smart"]}` ||
+		wire(agents["editor"]) != `{"agent":{"slug":"support"},"compaction":{"effort":"low"}}` {
+		t.Fatal("compaction changed authored policy or ordinary access", wire(spec))
+	}
+	want := wire(g)
+	withExtra := strings.ReplaceAll(wire(spec), `"compaction":{`, `"compaction":{"future_secret":"never-output",`)
+	for _, field := range []string{"before", "after", ""} {
+		out, err := remoteSpecResponse(t, "app", withExtra, field)
+		if err != nil || wire(out) != wire(spec) {
+			t.Fatalf("%s: %v %s", field, err, wire(out))
+		}
+		g.Apps[0]["spec"] = out
+	}
+	files, err := render(g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, files)
+	again, err := load(root, nil, false)
+	if err != nil || wire(again) != want {
+		t.Fatal("pull changed compaction", err, files)
+	}
+}
+
+func TestAppCompactionRejectsInvalidPolicies(t *testing.T) {
+	root := t.TempDir()
+	for _, policy := range []string{"null", "{}", "[]", "fast", "{model: ''}", "{model: economy_model}", "{model: missing}", "{model: null, effort: low}", "{effort: ''}", "{effort: turbo}", "{effort: {default: high}}", "{model: fast, effort: null}", "{model: fast, extra: true}"} {
+		for _, yaml := range []string{paperdeskAuthored + "  compaction: " + policy + "\n", strings.Replace(paperdeskAuthored, "as: form", "as: form\n      compaction: "+policy, 1)} {
+			writeFiles(t, root, map[string]string{"apps/paperdesk.yaml": yaml})
+			if _, err := load(root, nil, false); err == nil {
+				t.Errorf("accepted %s", policy)
+			}
+		}
+	}
+}
+
 func TestAppLocalValidationNamesTheField(t *testing.T) {
 	root := t.TempDir()
 	for _, tc := range []struct{ old, new, want string }{

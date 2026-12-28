@@ -495,6 +495,30 @@ func appDefault(spec object, group, key string) string {
 	return reviewDefault(str(spec[key]), "", slices.Sorted(maps.Keys(obj(spec[group]))))
 }
 
+func (r *review) compaction(prefix string, before, after object, fallback string) {
+	if before["compaction"] == nil && after["compaction"] == nil {
+		return
+	}
+	describe := func(parent object) string {
+		if parent == nil {
+			return ""
+		}
+		policy := obj(parent["compaction"])
+		if policy == nil {
+			return fallback
+		}
+		model, effort := "(ordinary Model)", "(default effort)"
+		if policy["model"] != nil {
+			model = "Model " + str(policy["model"])
+		}
+		if policy["effort"] != nil {
+			effort = "effort " + str(policy["effort"])
+		}
+		return model + ", " + effort
+	}
+	r.field(prefix+"Compaction", describe(before), describe(after))
+}
+
 func (r *review) app(before, after object) {
 	a, b := obj(before["tool_endpoint"]), obj(after["tool_endpoint"])
 	webhook := func(source object) string {
@@ -539,6 +563,7 @@ func (r *review) app(before, after object) {
 		}
 	}
 	r.field("Default Model", appDefault(before, "models", "default_model"), appDefault(after, "models", "default_model"))
+	r.compaction("", before, after, "(ordinary)")
 	for _, key := range reviewKeys(obj(before["quotas"]), obj(after["quotas"])) {
 		r.schema("Quota "+key, obj(before["quotas"])[key], obj(after["quotas"])[key])
 	}
@@ -598,6 +623,7 @@ func (r *review) localAgent(prefix string, before, after, a, b object) {
 	if a != nil || b["default_model"] != nil {
 		r.field(prefix+"Default Model", reviewDefault(str(a["default_model"]), str(before["default_model"]), x), reviewDefault(str(b["default_model"]), str(after["default_model"]), y))
 	}
+	r.compaction(prefix, a, b, "(inherited)")
 	r.set(prefix+"Storages", references(a["storages"]), references(b["storages"]), a != nil || before != nil)
 	if a["max_steps"] != nil || b["max_steps"] != nil {
 		r.field(prefix+"Agent Steps per Run", setting(a, "max_steps", "default (20)"), setting(b, "max_steps", "default (20)"))
