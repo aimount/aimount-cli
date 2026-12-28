@@ -418,6 +418,10 @@ func printText(out io.Writer, result Result, o Options) {
 		table.Flush()
 	case "plan":
 		target := obj(value["target"])
+		if target["environment"] != nil {
+			writeEnvironmentPlan(out, obj(value["plan"]))
+			return
+		}
 		result.writeStackTarget(out, o)
 		plan := obj(value["plan"])
 		fmt.Fprint(out, semantic(plan, o.Verbose))

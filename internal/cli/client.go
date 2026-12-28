@@ -23,6 +23,7 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	AllowKeyDestinationChange                    bool
 	ForwardTo, EventsTo                          string
 	NoWatch                                      bool
 	NoPager, APIFlag, ProjectFlag, AppFlag       bool
@@ -189,7 +190,7 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if o.Command == "dev" && (o.ForwardTo != "" && !localReceiver(o.ForwardTo) || o.EventsTo != "" && !localReceiver(o.EventsTo)) {
 		return o, errors.New("dev receivers require HTTP or HTTPS on loopback with an explicit port")
 	}
-	if o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.Command == "pull" || o.appInfo() || o.Remote {
+	if o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.stackCommand() || o.appInfo() || o.Remote {
 		o.AppFlag = o.App != ""
 		if app, ok := env["AIMOUNT_APP"]; ok && o.App == "" && o.Project == "" {
 			if !appAddress(app) {
@@ -570,6 +571,12 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			return bad(s, "invalid_response")
 		}
 		return fields(m, "id", "organization_id", "slug", "name", "status"), nil
+	}
+	if (mutation || planning) && strings.HasPrefix(path, managementBase+"apps/") {
+		if s != 200 {
+			return bad(s, "invalid_response")
+		}
+		return m, nil
 	}
 	if mutation {
 		rs, ok := m["resources"].([]any)

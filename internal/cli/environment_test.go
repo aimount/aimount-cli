@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,55 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestEnvironmentApplyDestinationConsent(t *testing.T) {
+	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
+	dir := t.TempDir()
+	writeFiles(t, dir, assistantFiles())
+	const stack = managementBase + "apps/" + app + "/environments/" + env + "/stack/"
+	var writes int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+		case managementBase + "organizations/org_0123456789ABCDEF":
+			io.WriteString(w, `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`)
+		case managementBase + "apps/" + app:
+			io.WriteString(w, `{"id":"`+app+`","name":"Shop","slug":"shop","type":"assistant","organization_id":"org_0123456789ABCDEF","status":"active"}`)
+		case managementBase + "apps/" + app + "/environments/resolve?slug=staging":
+			io.WriteString(w, `{"app_id":"`+app+`","id":"`+env+`","slug":"staging","type":"development"}`)
+		case stack + "plan", stack + "apply":
+			data, _ := io.ReadAll(r.Body)
+			result := object{"app_id": app, "environment_id": env, "changed": true, "changes": []any{object{"kind": "model", "operation": "update", "slug": "smart"}}, "retained": []any{}, "endpoints_hidden": false, "future": "private-field"}
+			if r.URL.Path == stack+"plan" {
+				if strings.Contains(string(data), "OPENAI_TEST") || strings.Contains(string(data), "fixture-key") || r.Header.Get("Idempotency-Key") != "" {
+					t.Error("secret in plan")
+				}
+				result["read_set"] = object{"environment_id": env, "membership_incarnation": "instance", "membership_version": 1, "membership_access_epoch": 1, "app_lifecycle_epoch": 1, "graph_digest": strings.Repeat("a", 64), "resources": []any{}, "credentials": []any{object{"slug": "smart", "id": "mdl_0123456789ABCDEF", "target": "primary", "action": "replace", "expected_version": 2, "previous_destination": "openai_compatible https://example.org", "destination": "openai", "destination_digest": strings.Repeat("a", 64)}}}
+			} else {
+				writes++
+				if !strings.Contains(string(data), `"allow_key_destination_change":true`) || !strings.Contains(string(data), `"credentials":{"smart":{"primary":"fixture-key"}}`) || !strings.HasPrefix(r.Header.Get("Idempotency-Key"), "s1.") {
+					t.Error("missing approval or credentials")
+				}
+			}
+			io.WriteString(w, wire(result))
+		default:
+			t.Error("unexpected request", r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	for i, args := range [][]string{{"plan"}, {"apply", "--yes"}, {"apply", "--yes", "--allow-key-destination-change"}} {
+		var out, diag strings.Builder
+		code := Main(t.Context(), append(args, "--dir", dir, "--app", "id:"+app, "--env", "staging", "--json"), map[string]string{"AIMOUNT_API_URL": srv.URL, "AIMOUNT_ACCESS_TOKEN": "synthetic", "OPENAI_TEST": "fixture-key"}, os.Stdin, &out, &diag)
+		if (code == 0) != (i != 1) || strings.Contains(out.String()+diag.String(), "fixture-key") || strings.Contains(out.String(), "private-field") || i == 1 && !strings.Contains(out.String(), "destination_change") {
+			t.Fatal("wrong approval", code, out.String(), diag.String())
+		}
+	}
+	if writes != 1 {
+		t.Fatal("wrong write count", writes)
+	}
+}
 
 func TestEnvironmentEndpointRemovalIsExplicit(t *testing.T) {
 	root := t.TempDir()

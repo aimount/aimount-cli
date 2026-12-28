@@ -194,8 +194,13 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		}
 		return nil
 	}
-	leaf(root, "plan", "Preview the complete Stack including deletions", "  aimount plan")
+	plan := leaf(root, "plan", "Preview the complete Stack including deletions", "  aimount plan --env staging")
 	apply := leaf(root, "apply", "Review and apply the complete Stack", "  aimount apply")
+	for _, cmd := range []*cobra.Command{plan, apply} {
+		cmd.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+		cmd.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+	}
+	apply.Flags().BoolVar(&o.AllowKeyDestinationChange, "allow-key-destination-change", false, "Approve sending replacement keys to changed provider origins")
 	apply.Flags().BoolVar(&o.Prune, "prune", false, "Allow irreversible deletion of omitted resources and owned data")
 	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Require an empty Project")
 	renderCmd := leaf(root, "render", "Build one Assistant Stack offline", "  aimount render --env local")

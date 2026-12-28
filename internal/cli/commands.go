@@ -284,11 +284,6 @@ func (r *runner) run(o Options) (Result, error) {
 				return result, e
 			}
 		}
-		if !offline && !o.Remote && o.Command != "pull" {
-			if err := rejectEnvironmentStack(root); err != nil {
-				return result, err
-			}
-		}
 	}
 	if offline {
 		stack, config, err := buildEnvironment(r.ctx, o.Root, o.Layer)
@@ -341,7 +336,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	var team object
-	if (o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.Command == "pull" || o.appInfo() || o.Remote) && bindingRoot != nil {
+	if (o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.stackCommand() || o.appInfo() || o.Remote) && bindingRoot != nil {
 		root, err := os.OpenRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -362,8 +357,11 @@ func (r *runner) run(o Options) (Result, error) {
 			return bad("app_required", "Provide an App as org/app or id:app_…")
 		}
 	}
-	if o.Command == "pull" {
+	if o.stackCommand() {
 		appTarget = o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil || team["environment"] != nil
+		if !appTarget && o.AllowKeyDestinationChange {
+			return bad("app_required", "Select an App for a provider destination change")
+		}
 		if !appTarget {
 			if err := rejectEnvironmentStack(o.Root); err != nil {
 				return result, err
@@ -580,8 +578,8 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, err
 		}
 		target["api"], target["dir"] = api, o.Root
-		if o.Command == "dev" || o.Command == "pull" {
-			if binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
+		if o.Command == "dev" || o.stackCommand() {
+			if o.Command != "plan" && binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
 				warning := "Using " + api + " " + str(obj(target["app"])["id"]) + " instead of the saved App for this command only."
 				fmt.Fprintln(r.errOut, "Warning: "+textValue(warning))
 				result.Warnings = append(result.Warnings, warning)
@@ -596,6 +594,32 @@ func (r *runner) run(o Options) (Result, error) {
 				}
 				target["files"] = files
 				return finish("pull", target)
+			}
+			if o.Command != "dev" {
+				resolved := obj(target["environment"])
+				layer := ""
+				slug := str(resolved["slug"])
+				if _, e := os.Lstat(filepath.Join(o.Root, "environments", slug)); !os.IsNotExist(e) || obj(team["environments"])[slug] != nil {
+					layer = slug
+				}
+				graph, config, err := buildEnvironment(r.ctx, o.Root, layer)
+				if err != nil {
+					return result, err
+				}
+				if wire(team) != wire(config) {
+					return bad("local_changed", "Stack settings changed; retry explicitly")
+				}
+				v, err := r.syncStack(client, o, str(obj(target["app"])["id"]), str(resolved["id"]), graph, implicitCustom)
+				if err != nil {
+					return result, err
+				}
+				if v["endpoints_hidden"] == true {
+					result.Warnings = append(result.Warnings, hiddenEndpoints)
+				}
+				if o.Command == "plan" {
+					return finish("plan", object{"target": target, "plan": v})
+				}
+				return finish("apply", v)
 			}
 			v, err := r.dev(client, o, target, team, identity)
 			if err != nil {

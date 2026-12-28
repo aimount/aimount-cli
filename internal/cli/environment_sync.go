@@ -1,0 +1,217 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+func (o Options) stackCommand() bool {
+	return o.Command == "pull" || o.Command == "plan" || o.Command == "apply"
+}
+
+func writeEnvironmentPlan(w io.Writer, plan object) {
+	fmt.Fprintln(w, "App", plan["app_id"], "Environment", plan["environment_id"])
+	for _, v := range objects(plan["changes"]) {
+		fmt.Fprintln(w, strings.ToUpper(str(v["operation"])), v["kind"], v["slug"])
+	}
+	if plan["changed"] == false {
+		fmt.Fprintln(w, "No changes.")
+	}
+	for _, v := range list(plan["retained"]) {
+		fmt.Fprintln(w, "RETAIN", v)
+	}
+	if plan["endpoints_hidden"] == true {
+		fmt.Fprintln(w, hiddenEndpoints)
+	}
+	for _, item := range objects(obj(plan["read_set"])["credentials"]) {
+		fmt.Fprintln(w, "KEY", item["action"], item["slug"], item["target"], textValue(str(item["previous_destination"])), "→", textValue(str(item["destination"])), item["var"])
+	}
+}
+
+func stackResponse(raw object, app, env string, planning bool) (object, error) {
+	invalid := &APIError{Status: 200, Code: "invalid_response", Unknown: !planning}
+	if raw["app_id"] != app || raw["environment_id"] != env || list(raw["changes"]) == nil || list(raw["retained"]) == nil || raw["changed"] != (len(list(raw["changes"])) > 0) {
+		return nil, invalid
+	}
+	if _, ok := raw["endpoints_hidden"].(bool); !ok {
+		return nil, invalid
+	}
+	result := fields(raw, "app_id", "environment_id", "changed", "endpoints_hidden", "retained")
+	for _, k := range list(result["retained"]) {
+		if !slices.Contains([]string{"access", "event_endpoint", "tool_endpoint"}, str(k)) {
+			return nil, invalid
+		}
+	}
+	changes := []any{}
+	for _, v := range objects(raw["changes"]) {
+		kind := str(v["kind"])
+		if !slices.Contains([]string{"agent", "model", "tool", "access", "integration", "storage"}, kind) || !slices.Contains([]string{"create", "update", "delete"}, str(v["operation"])) || kind != "access" && kind != "integration" && !nameRE.MatchString(str(v["slug"])) {
+			return nil, invalid
+		}
+		if (kind == "access" || kind == "integration") && v["slug"] != "" {
+			return nil, invalid
+		}
+		changes = append(changes, fields(v, "kind", "slug", "operation"))
+	}
+	result["changes"] = changes
+	if !planning {
+		return result, nil
+	}
+	rs := obj(raw["read_set"])
+	if rs["environment_id"] != env || list(rs["resources"]) == nil || list(rs["credentials"]) == nil || str(rs["membership_incarnation"]) == "" || len(str(rs["graph_digest"])) != 64 {
+		return nil, invalid
+	}
+	read := fields(rs, "environment_id", "membership_incarnation", "membership_version", "membership_access_epoch", "app_lifecycle_epoch", "graph_digest")
+	for _, name := range []string{"membership_version", "membership_access_epoch", "app_lifecycle_epoch"} {
+		if _, ok := exactInt(read[name], 1<<63-1, 0); !ok {
+			return nil, invalid
+		}
+	}
+	resources, creds := []any{}, []any{}
+	for _, v := range objects(rs["resources"]) {
+		prefix := map[string]string{"agent": "agt", "model": "mdl", "tool": "tol", "storage": "sto", "access": "env", "integration": "env"}[str(v["kind"])]
+		if prefix == "" || !idValid(str(v["id"]), prefix) || str(v["etag"]) == "" || prefix == "env" && (v["id"] != env || v["slug"] != "") || prefix != "env" && !nameRE.MatchString(str(v["slug"])) {
+			return nil, invalid
+		}
+		resources = append(resources, fields(v, "kind", "slug", "id", "etag"))
+	}
+	for _, v := range objects(rs["credentials"]) {
+		if !nameRE.MatchString(str(v["slug"])) || !nameRE.MatchString(str(v["target"])) || v["id"] != "" && !idValid(str(v["id"]), "mdl") || !slices.Contains([]string{"retain", "remove", "replace"}, str(v["action"])) {
+			return nil, invalid
+		}
+		if _, ok := exactInt(v["expected_version"], maxSafe, 0); !ok {
+			return nil, invalid
+		}
+		if v["action"] == "replace" && (str(v["destination"]) == "" || len(str(v["destination_digest"])) != 64) {
+			return nil, invalid
+		}
+		creds = append(creds, fields(v, "slug", "id", "target", "action", "expected_version", "destination_digest", "previous_destination", "destination"))
+	}
+	read["resources"], read["credentials"] = resources, creds
+	result["read_set"] = read
+	return result, nil
+}
+
+func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, implicitCustom bool) (object, error) {
+	path := managementBase + "apps/" + app + "/environments/" + env + "/stack/"
+	inputs := map[string]stackInput{}
+	for slug, v := range obj(graph["models"]) {
+		for _, n := range objects(obj(v)["connections"]) {
+			name := str(n["slug"])
+			mode := "none"
+			if key := obj(obj(n["credentials"])["api_key"]); key != nil {
+				mode = "api_key"
+				inputs[slug+"/"+name] = stackInput{connection: n, locator: str(key["var"]), parent: object{"slug": slug}, target: name}
+			}
+			n["credentials"] = object{"mode": mode}
+		}
+	}
+	for _, k := range []string{"tool_endpoint", "event_endpoint"} {
+		dest := obj(obj(graph["app"])[k])
+		if dest["var"] != nil {
+			return nil, commandError("endpoint_input_required", "Variable-backed webhook destinations require explicit resolution", 1)
+		}
+	}
+	input := object{"graph": graph, "prune": o.Prune}
+	body := wire(input)
+	if len(body) > 16<<20 {
+		return nil, commandError("payload_too_large", "Stack exceeds 16 MiB", 1)
+	}
+	raw, err := c.request(r.ctx, "POST", path+"plan", body, "")
+	if err != nil {
+		return nil, err
+	}
+	plan, err := stackResponse(raw, app, env, true)
+	if err != nil {
+		return nil, err
+	}
+	read := obj(plan["read_set"])
+	var needed []stackInput
+	changedOrigin := false
+	for _, cred := range objects(read["credentials"]) {
+		if cred["action"] != "replace" {
+			continue
+		}
+		k := str(cred["slug"]) + "/" + str(cred["target"])
+		n, ok := inputs[k]
+		if !ok {
+			return nil, commandError("invalid_response", "Unexpected provider key request", 1)
+		}
+		delete(inputs, k)
+		cred["var"] = n.locator
+		needed = append(needed, n)
+		changedOrigin = changedOrigin || str(cred["previous_destination"]) != ""
+	}
+	if o.Command == "plan" {
+		return plan, nil
+	}
+	if o.Output != "json" {
+		writeEnvironmentPlan(r.errOut, plan)
+	}
+	if o.RequireEmpty && len(list(read["resources"])) > 2 {
+		return nil, commandError("not_empty", "Target Environment is not empty", 2)
+	}
+	if plan["changed"] == false {
+		return plan, nil
+	}
+	if len(needed) > 0 && implicitCustom {
+		return nil, explicitAPIRequired()
+	}
+	if err := r.confirm("Apply these changes?", o, o.Yes); err != nil {
+		return nil, err
+	}
+	if changedOrigin {
+		if o.NonInteractive && !o.AllowKeyDestinationChange {
+			return nil, commandError("key_destination_change", "Review both destinations with aimount plan and supply --allow-key-destination-change separately", 3)
+		}
+		if err := r.confirm("Send replacement provider keys to the changed destinations?", o, o.AllowKeyDestinationChange); err != nil {
+			return nil, err
+		}
+		input["allow_key_destination_change"] = true
+	}
+	if err := checkRequired(needed, r.env, o.NonInteractive); err != nil {
+		return nil, err
+	}
+	if err := r.fillSecrets(needed, o, c.token); err != nil {
+		return nil, err
+	}
+	if len(needed) > 0 {
+		values := map[string]object{}
+		for _, n := range needed {
+			slug := str(n.parent["slug"])
+			if values[slug] == nil {
+				values[slug] = object{}
+			}
+			values[slug][n.target] = objects(n.parent["credential_changes"])[0]["value"]
+		}
+		input["credentials"] = values
+	}
+	for _, v := range objects(read["credentials"]) {
+		delete(v, "var")
+	}
+	input["read_set"] = read
+	body = wire(input)
+	if len(body) > 16<<20 {
+		return nil, commandError("payload_too_large", "Stack with supplied credentials exceeds 16 MiB", 1)
+	}
+	ms, err := c.serverTime()
+	if err != nil {
+		return nil, err
+	}
+	key := fmt.Sprintf("s1.%d.%s", ms, uuid())
+	for {
+		ack, err := c.request(r.ctx, "POST", path+"apply", body, key)
+		if err == nil {
+			return stackResponse(ack, app, env, false)
+		}
+		problem, ok := err.(*APIError)
+		if !ok || !problem.Unknown || o.NonInteractive {
+			return nil, err
+		}
+		if err := r.confirmRetry(o, problem); err != nil {
+			return nil, err
+		}
+	}
+}
