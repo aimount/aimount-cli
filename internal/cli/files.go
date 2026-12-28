@@ -320,6 +320,16 @@ func resolve(explicit, inherited string, set []string) (string, bool) {
 	return "", false
 }
 
+func compactionIssue(policy object) string {
+	if len(policy) == 0 {
+		return ": expected model, effort or both"
+	}
+	if level, ok := policy["effort"]; ok && !slices.Contains(effortLevels, str(level)) {
+		return ".effort: expected a native level"
+	}
+	return ""
+}
+
 // appSpec strictly parses authored App configuration into the
 // Stack shape with name-only references. Local key membership and effective
 // defaults are checked as in the API domain; Project resource existence,
@@ -442,23 +452,17 @@ func appSpec(v any, path string) object {
 		bindings[k] = binding
 	}
 	out["models"] = bindings
-	// Summary-only Models need an App binding, not ordinary Agent access.
 	compaction := func(from, to object, field string) {
-		v, ok := from["compaction"]
-		if !ok {
-			return
+		if v, ok := from["compaction"]; ok {
+			policy := at(v, "model effort", "", field)
+			if issue := compactionIssue(policy); issue != "" {
+				fail(path, field+issue)
+			}
+			if m, ok := policy["model"]; ok {
+				member(m, field+".model", modelKeys)
+			}
+			to["compaction"] = policy
 		}
-		policy := at(v, "model effort", "", field)
-		if len(policy) == 0 {
-			fail(path, field+": expected model, effort or both")
-		}
-		if model, ok := policy["model"]; ok {
-			member(model, field+".model", modelKeys)
-		}
-		if level, ok := policy["effort"]; ok && !slices.Contains(effortLevels, str(level)) {
-			fail(path, field+".effort: expected a native level")
-		}
-		to["compaction"] = policy
 	}
 	compaction(s, out, "spec.compaction")
 	explicit := ""
@@ -1446,14 +1450,11 @@ func remoteApp(s object, partial, redactLiteralEndpoint bool) object {
 	compaction := func(from, to object) {
 		if v, ok := from["compaction"]; ok {
 			policy := fields(obj(v), "model", "effort")
-			if len(policy) == 0 {
+			if compactionIssue(policy) != "" {
 				bad()
 			}
-			if model, ok := policy["model"]; ok {
-				key(model)
-			}
-			if level, ok := policy["effort"]; ok && !slices.Contains(effortLevels, str(level)) {
-				bad()
+			if m, ok := policy["model"]; ok {
+				key(m)
 			}
 			to["compaction"] = policy
 		}
