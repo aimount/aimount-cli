@@ -341,7 +341,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	var team object
-	if (o.Command == "link" || o.Command == "status" || o.appInfo() || o.Remote) && bindingRoot != nil {
+	if (o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.appInfo() || o.Remote) && bindingRoot != nil {
 		root, err := os.OpenRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -355,7 +355,7 @@ func (r *runner) run(o Options) (Result, error) {
 			o.Layer = str(team["environment"])
 		}
 	}
-	appTarget := o.Remote || (o.Command == "status" || o.Command == "link") && (o.AppPicker || o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
+	appTarget := o.Command == "dev" || o.Remote || (o.Command == "status" || o.Command == "link") && (o.AppPicker || o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
 	if o.appInfo() {
 		appTarget = len(o.Args) == 1 || o.App != "" || binding["app_id"] != nil || team["app"] != nil
 		if appTarget && len(o.Args) > 1 && !appAddress(o.Args[1]) {
@@ -572,6 +572,18 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, err
 		}
 		target["api"], target["dir"] = api, o.Root
+		if o.Command == "dev" {
+			if binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
+				warning := "Using " + api + " " + str(obj(target["app"])["id"]) + " instead of the saved App for this command only."
+				fmt.Fprintln(r.errOut, "Warning: "+textValue(warning))
+				result.Warnings = append(result.Warnings, warning)
+			}
+			v, err := r.dev(client, o, target, team, identity)
+			if err != nil {
+				return result, err
+			}
+			return finish("dev", v)
+		}
 		if o.Remote {
 			app, env := str(obj(target["app"])["id"]), str(obj(target["environment"])["id"])
 			stack, err := client.remoteTypes(r.ctx, app, env)

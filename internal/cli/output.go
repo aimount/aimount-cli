@@ -204,6 +204,9 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 	}
 	switch result.Command {
+	case "dev":
+		line("App", value["app_id"])
+		line("Personal", value["environment_id"])
 	case "render":
 		fmt.Fprint(out, yamlString(value))
 	case "generate":

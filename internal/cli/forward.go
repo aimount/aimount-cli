@@ -30,6 +30,9 @@ func forwardingClient() *http.Client {
 	c := boundedHTTP()
 	transport := c.Transport.(*http.Transport)
 	transport.Proxy = nil
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	transport.DisableKeepAlives = true
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {

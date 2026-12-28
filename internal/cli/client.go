@@ -23,6 +23,8 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	ForwardTo, EventsTo                          string
+	NoWatch                                      bool
 	NoPager, APIFlag, ProjectFlag, AppFlag       bool
 	ProjectName, ProjectSlug                     string
 	Command                                      string
@@ -184,7 +186,10 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 		return o, nil // Offline recovery needs common local options, not a remote target.
 	}
 	o.APIFlag, o.ProjectFlag = explicit["api-url"], explicit["project"]
-	if o.Command == "link" || o.Command == "status" || o.appInfo() || o.Remote {
+	if o.Command == "dev" && (o.ForwardTo != "" && !localReceiver(o.ForwardTo) || o.EventsTo != "" && !localReceiver(o.EventsTo)) {
+		return o, errors.New("dev receivers require HTTP or HTTPS on loopback with an explicit port")
+	}
+	if o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.appInfo() || o.Remote {
 		o.AppFlag = o.App != ""
 		if app, ok := env["AIMOUNT_APP"]; ok && o.App == "" && o.Project == "" {
 			if !appAddress(app) {
@@ -371,10 +376,12 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	connection := strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
 	replace := connection && method == "POST" && strings.HasSuffix(path, "/replace-key")
 	credential := credentialCollection(path)
+	receiver := strings.HasPrefix(path, managementBase+"apps/") && strings.Contains(path, "/receiver/")
 	resolving := method == "GET" && strings.HasPrefix(path, "/v0/resolve?")
 	creatingProject := method == "POST" && strings.HasPrefix(path, "/v0/organizations/") && strings.HasSuffix(path, "/projects")
 	creatingApp := method == "POST" && strings.HasPrefix(path, managementBase+"organizations/") && strings.HasSuffix(path, "/apps")
-	mutation := creatingApp || creatingProject || method == "POST" && strings.HasSuffix(path, "/stack/apply")
+	creatingEnvironment := method == "POST" && strings.HasPrefix(path, managementBase+"apps/") && strings.HasSuffix(path, "/environments")
+	mutation := creatingEnvironment || creatingApp || creatingProject || method == "POST" && strings.HasSuffix(path, "/stack/apply")
 	planning := method == "POST" && strings.HasSuffix(path, "/stack/plan")
 	bad := func(status int, code string) (object, error) {
 		return nil, &APIError{Status: status, Code: code, Unknown: mutation || replace}
@@ -443,7 +450,13 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 		problem := obj(m["error"])
 		code := str(problem["code"])
 		var credentialID string
-		if connection {
+		if receiver {
+			switch code {
+			case "permission_denied", "invalid_credential", "not_found", "validation_failed", "app_version_conflict", "service_unavailable", "rate_limited":
+			default:
+				code = "request_failed"
+			}
+		} else if connection {
 			switch code {
 			case "permission_denied", "invalid_credential", "not_found", "validation_failed", "precondition_failed", "model_credential_conflict", "provider_test_failed", "idempotency_conflict", "idempotency_in_progress", "idempotency_key_expired":
 			default:
@@ -483,6 +496,22 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	if path == currentTokenPath && s != 204 {
 		return bad(s, "invalid_response")
 	}
+	if receiver {
+		switch {
+		case strings.HasSuffix(path, "/poll"):
+			if s != 204 && (s != 200 || len(m) == 0) {
+				return bad(s, "invalid_response")
+			}
+		case strings.HasSuffix(path, "/finish"), strings.HasSuffix(path, "/close"):
+			if s != 204 {
+				return bad(s, "invalid_response")
+			}
+		default:
+			if s != 200 {
+				return bad(s, "invalid_response")
+			}
+		}
+	}
 	if method == "GET" && strings.HasPrefix(path, "/v1/management/") && s != 200 {
 		return bad(s, "invalid_response")
 	}
@@ -508,6 +537,9 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 		return object{"ok": true}, nil
 	}
 	if credential != "" {
+		if credential == "keys" && method == "GET" && m["environment_id"] != strings.Split(path, "/")[6] {
+			return bad(s, "invalid_response")
+		}
 		want := map[string]int{"GET": 200, "POST": 201, "DELETE": 204}[method]
 		if s != want {
 			return bad(s, "invalid_response")
@@ -520,6 +552,12 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	}
 	if resolving && s != http.StatusOK {
 		return bad(s, "invalid_response")
+	}
+	if creatingEnvironment {
+		if s != 201 || m["type"] != "personal" || !idValid(str(m["id"]), "env") || !nameRE.MatchString(str(m["slug"])) || path != managementBase+"apps/"+str(m["app_id"])+"/environments" {
+			return bad(s, "invalid_response")
+		}
+		return fields(m, "id", "app_id", "slug", "type"), nil
 	}
 	if creatingApp {
 		if s != 201 || !idValid(str(m["app_id"]), "app") || !idValid(str(m["production_id"]), "env") {

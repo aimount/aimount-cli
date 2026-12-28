@@ -54,7 +54,7 @@ func parseDotenv(data, app string) (dotenvFile, error) {
 			return d, invalid
 		}
 		d.values[key] = value
-		if key != appIDVar && key != apiKeyVar && key != webhookVar {
+		if key != appIDVar && key != apiKeyVar && key != webhookVar && key != assistantKey && key != assistantEnv && key != toolSecret && key != eventSecret && key != "AIMOUNT_API_URL" {
 			// A framework may expand an unrelated variable into public client configuration.
 			if strings.Contains(value, "$AIMOUNT_") || strings.Contains(value, "${AIMOUNT_") {
 				return d, invalid
@@ -76,7 +76,7 @@ func parseDotenv(data, app string) (dotenvFile, error) {
 
 func (d dotenvFile) merge(settings map[string]string) string {
 	var extra strings.Builder
-	for _, key := range []string{appIDVar, apiKeyVar, webhookVar} {
+	for _, key := range []string{appIDVar, apiKeyVar, webhookVar, "AIMOUNT_API_URL", assistantEnv, assistantKey, toolSecret, eventSecret} {
 		value := settings[key]
 		if value == "" || d.values[key] != "" {
 			continue

@@ -170,6 +170,35 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 		return nil, invalid
 	}
 	result := object{"app": fields(a, "id", "slug", "name", "organization_id", "type", "status"), "organization": fields(org, "id", "slug", "name")}
+	if o.Command == "dev" {
+		// App inventory exposes only the caller's own Personal. Never resolve a default.
+		envs, ok := a["environments"].([]any)
+		enabled, known := a["personal_enabled"].(bool)
+		if !ok || !known {
+			return nil, invalid
+		}
+		result["personal_enabled"] = enabled
+		for _, v := range envs {
+			e := obj(v)
+			if e["app_id"] != appID || !idValid(str(e["id"]), "env") || !nameRE.MatchString(str(e["slug"])) || str(e["type"]) == "" {
+				return nil, invalid
+			}
+			if e["type"] != "personal" {
+				continue
+			}
+			if result["environment"] != nil {
+				return nil, invalid
+			}
+			result["environment"] = fields(e, "id", "app_id", "slug", "type")
+		}
+		if selector := str(team["environment"]); selector != "" {
+			e := obj(result["environment"])
+			if selector != e["slug"] && selector != "id:"+str(e["id"]) {
+				return nil, commandError("binding_conflict", "Configured Environment must match your existing Personal", 1)
+			}
+		}
+		return result, nil
+	}
 	if o.Command == "link" || o.Command == "app" {
 		result["app_id"] = appID
 		return result, nil

@@ -146,6 +146,11 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	status := leaf(root, "status", "Check sign-in, App and Environment", "  aimount status --env staging")
 	status.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 	status.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+	dev := leaf(root, "dev", "Set up your Personal Environment for local development", "  aimount dev --app acme/store --no-watch")
+	dev.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	dev.Flags().Var(&stringOption{target: &o.ForwardTo}, "forward-to", "Local HTTP(S) Tool receiver with explicit port")
+	dev.Flags().Var(&stringOption{target: &o.EventsTo}, "events-to", "Local HTTP(S) Event receiver with explicit port")
+	dev.Flags().BoolVar(&o.NoWatch, "no-watch", false, "Disable Stack file watching")
 	model := group("model", "Inspect remote Model connections and manage provider keys")
 	for _, action := range []struct{ name, help string }{
 		{"info", "Show Connections, provider key state and dependent Runs without a provider request"},

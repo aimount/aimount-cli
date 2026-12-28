@@ -1,0 +1,217 @@
+package cli
+
+import (
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	assistantEnv = "AIMOUNT_ASSISTANT_ENVIRONMENT_ID"
+	assistantKey = "AIMOUNT_ASSISTANT_API_KEY"
+	toolSecret   = "AIMOUNT_ASSISTANT_TOOL_SECRET"
+	eventSecret  = "AIMOUNT_ASSISTANT_EVENT_SECRET"
+)
+
+func (r *runner) dev(c *Client, o Options, target, team, identity object) (object, error) {
+	app := str(obj(target["app"])["id"])
+	env := str(obj(target["environment"])["id"])
+	dev := obj(team["dev"])
+	if o.ForwardTo == "" {
+		o.ForwardTo = str(dev["forward_to"])
+	}
+	if o.EventsTo == "" {
+		o.EventsTo = str(dev["events_to"])
+	}
+	if err := noPendingPull(o.Root); err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"app.yaml", "access.yaml", "models", "agents", "tools", "storages", "environments"} {
+		if _, err := os.Lstat(filepath.Join(o.Root, name)); !os.IsNotExist(err) {
+			return nil, commandError("dev_sync_required", "This Stack needs remote synchronization before starting Personal", 1)
+		}
+	}
+	grants := obj(obj(identity["authentication"])["management"])
+	forward := o.ForwardTo != "" || o.EventsTo != ""
+	if forward && obj(grants["resources"])["webhook_endpoint"] != true {
+		return nil, commandError("permission_denied", "Personal delivery requires webhook_endpoint", 1)
+	}
+	if env == "" {
+		if target["personal_enabled"] != true {
+			return nil, commandError("personal_disabled", "This App does not allow new Personal Environments", 1)
+		}
+		if grants["app"] != "write" && grants["app"] != "full" {
+			return nil, commandError("permission_denied", "Creating your Personal requires App write", 1)
+		}
+		if err := r.confirm("Create an empty Personal for "+app+" at "+textValue(c.API)+"?", o, false); err != nil {
+			return nil, err
+		}
+		slug, err := r.ask("Personal slug:", o)
+		if err != nil {
+			return nil, err
+		}
+		if !nameRE.MatchString(slug) {
+			return nil, commandError("invalid_slug", "Enter a valid Personal slug", 1)
+		}
+		path := managementBase + "apps/" + app + "/environments"
+		body, key := wire(object{"type": "personal", "slug": slug}), uuid()
+		for retry := false; ; retry = true {
+			ack, err := c.request(r.ctx, "POST", path, body, key)
+			if err == nil && ack["slug"] == slug {
+				env = str(ack["id"])
+				break
+			}
+			problem, ok := err.(*APIError)
+			if err != nil && !retry && (!ok || !problem.Unknown) {
+				return nil, err
+			}
+			if !ok || !problem.Unknown || r.confirmRetry(o, problem) != nil {
+				return nil, commandError("personal_create_unknown", "Creation unconfirmed. Check the Personal in Console before retrying.", 1)
+			}
+		}
+	}
+	result := object{"app_id": app, "environment_id": env}
+	if forward {
+		if err := r.confirm("Forward signed deliveries for "+env+" (Tools: "+textValue(o.ForwardTo)+", Events: "+textValue(o.EventsTo)+")?", o, o.Yes); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.devCredentials(c, o, app, env, str(dev["env_file"]), obj(grants["resources"])); err != nil {
+		return nil, err
+	}
+	if forward {
+		return result, r.receive(c, o, app, env, str(obj(identity["principal"])["user_id"]))
+	}
+	return result, nil
+}
+
+func (r *runner) devCredentials(c *Client, o Options, app, env, name string, grants object) error {
+	if name == "" {
+		name = ".env.local"
+		if filepath.Base(o.Root) == "aimount" {
+			name = "../.env.local"
+		}
+	}
+	base := filepath.Dir(o.Root)
+	o.SecretFile = filepath.Join(o.Root, name)
+	rel, err := filepath.Rel(base, o.SecretFile)
+	if err != nil || !filepath.IsLocal(rel) || managedPath(base, rel) != nil || !strings.HasPrefix(filepath.Base(rel), ".env") || strings.ContainsAny(c.API, "$#'\"`\\") {
+		return commandError("credential_file_unavailable", "Choose a safe .env file within the project", 1)
+	}
+	d, err := r.destination(o, true)
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	file, err := parseDotenv(d.before, app)
+	if err != nil {
+		return err
+	}
+	mismatch := commandError("dotenv_environment_mismatch", "Verify the API and Personal in the dotenv file before continuing", 1)
+	if id := file.values[assistantEnv]; id != "" && id != env {
+		return mismatch
+	}
+	if api := file.values["AIMOUNT_API_URL"]; api != "" {
+		if normal, e := normalizeAPI(api); e != nil || normal != c.API {
+			return mismatch
+		}
+	}
+	path := managementBase + "apps/" + app + "/environments/" + env
+	var missing []string
+	if grants["app_credentials"] == true {
+		items, err := c.pages(r.ctx, path+"/keys")
+		if err != nil {
+			return err
+		}
+		present := file.values[assistantKey]
+		found := false
+		for _, v := range items {
+			id := str(obj(v)["id"])
+			if !credentialIDValid(id) {
+				return &APIError{Status: 200, Code: "invalid_response"}
+			}
+			if strings.HasPrefix(present, "aim_runtime_"+id+"_") {
+				found = true
+			}
+		}
+		if present != "" && !found {
+			return mismatch
+		}
+		if present == "" {
+			missing = append(missing, assistantKey)
+		}
+	} else if file.values[assistantKey] != "" && file.values[assistantEnv] == "" {
+		return mismatch
+	}
+	for _, channel := range []struct{ url, key string }{{o.ForwardTo, toolSecret}, {o.EventsTo, eventSecret}} {
+		if channel.url == "" {
+			continue
+		}
+		if file.values[channel.key] != "" {
+			if file.values[assistantEnv] == "" {
+				return mismatch
+			}
+			continue
+		}
+		if grants["webhook_secrets"] == true {
+			missing = append(missing, channel.key)
+		}
+	}
+	if len(missing) == 0 || o.NonInteractive {
+		return nil
+	}
+	answer, err := r.ask("Issue "+strings.Join(missing, ", ")+" for "+env+" and save with the API and Environment in "+displayPath(o.SecretFile)+"? [y/N]", o)
+	if err != nil || !strings.EqualFold(answer, "y") {
+		return err
+	}
+	settings := map[string]string{assistantEnv: env, "AIMOUNT_API_URL": c.API}
+	var issued []string
+	var issueErr error
+	for _, key := range missing {
+		id, value, e := r.issuePersonal(c, path, env, key)
+		if e != nil {
+			issueErr = e
+			break
+		}
+		issued = append(issued, id)
+		settings[key] = value
+	}
+	if len(issued) > 0 {
+		if !d.publish(r.ctx, file.merge(settings)) {
+			return commandError("credential_file_unconfirmed", "Saving credentials unconfirmed. Reconcile IDs in Console: "+strings.Join(issued, ", "), 1)
+		}
+		fmt.Fprintln(r.errOut, "Saved Personal credentials in", displayPath(o.SecretFile))
+	}
+	return issueErr
+}
+
+func (r *runner) issuePersonal(c *Client, path, env, key string) (string, string, error) {
+	path += map[string]string{assistantKey: "/keys", toolSecret: "/integration/tools/secrets", eventSecret: "/integration/events/secrets"}[key]
+	name := "aimount dev " + uuid()
+	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. Check "+name+" in Console before issuing another credential.", 1)
+	m, err := c.request(r.ctx, "POST", path, wire(object{"name": name}), "")
+	if err != nil {
+		if problem := refusal(err); problem != nil {
+			return "", "", problem
+		}
+		return "", "", unknown
+	}
+	id := str(m["id"])
+	value, prefix := str(m["secret"]), "whsec_"
+	if key == assistantKey {
+		if m["environment_id"] != env {
+			return "", "", unknown
+		}
+		value, prefix = str(m["token"]), "aim_runtime_"+id+"_"
+	} else if m["name"] != name {
+		return "", "", unknown
+	}
+	encoded, ok := strings.CutPrefix(value, prefix)
+	decoded, e := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if !credentialIDValid(id) || !ok || len(encoded) != 43 || e != nil || len(decoded) != 32 {
+		return "", "", unknown
+	}
+	return id, value, nil
+}

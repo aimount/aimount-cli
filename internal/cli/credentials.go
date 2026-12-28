@@ -23,6 +23,14 @@ func credentialIDValid(id string) bool {
 func credentialCollection(path string) string {
 	path, _, _ = strings.Cut(path, "?")
 	parts := strings.Split(path, "/")
+	if (len(parts) == 8 || len(parts) == 10) && strings.HasPrefix(path, managementBase+"apps/") && parts[5] == "environments" {
+		if len(parts) == 8 && parts[7] == "keys" {
+			return "keys"
+		}
+		if len(parts) == 10 && parts[7] == "integration" && parts[9] == "secrets" {
+			return "secrets"
+		}
+	}
 	if (len(parts) == 7 || len(parts) == 8) && parts[1] == "v0" && parts[2] == "projects" && parts[4] == "apps" {
 		if parts[6] == "runtime-credentials" || parts[6] == "tool-secrets" {
 			return parts[6]
@@ -51,7 +59,7 @@ func safeCredentialError(status int, code string) string {
 			return code
 		}
 	case 409:
-		if code == "app_archived" || code == "tool_secret_limit" || code == "credential_name_conflict" {
+		if code == "app_archived" || code == "tool_secret_limit" || code == "webhook_secret_limit" || code == "credential_name_conflict" {
 			return code
 		}
 	case 413:
