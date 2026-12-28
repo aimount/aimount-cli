@@ -49,12 +49,23 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 		if grants["app"] != "write" && grants["app"] != "full" {
 			return nil, commandError("permission_denied", "Creating your Personal requires App write", 1)
 		}
-		prompt := "Create an empty Personal for "
+		prompt := "Create your Personal for "
 		if stack != nil {
 			prompt = "Create your Personal and review the local Stack for "
 		}
 		if err := r.confirm(prompt+app+" at "+textValue(c.API)+"?", o, false); err != nil {
 			return nil, err
+		}
+		var source string
+		if options := list(target["sources"]); stack == nil && len(options) > 0 {
+			options = append(options, object{"id": "empty", "name": "Start empty"})
+			selected, err := r.selectItem(options, "Choose a configuration snapshot without secrets or user data, or start empty", o, false)
+			if err != nil {
+				return nil, err
+			}
+			if selected["id"] != "empty" {
+				source = str(selected["id"])
+			}
 		}
 		slug, err := r.ask("Personal slug:", o)
 		if err != nil {
@@ -64,7 +75,11 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 			return nil, commandError("invalid_slug", "Enter a valid Personal slug", 1)
 		}
 		path := managementBase + "apps/" + app + "/environments"
-		body, key := wire(object{"type": "personal", "slug": slug}), uuid()
+		input := object{"type": "personal", "slug": slug}
+		if source != "" {
+			input["from_environment_id"] = source
+		}
+		body, key := wire(input), uuid()
 		for retry := false; ; retry = true {
 			ack, err := c.request(r.ctx, "POST", path, body, key)
 			if err == nil && ack["slug"] == slug {
@@ -72,6 +87,19 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 				break
 			}
 			problem, ok := err.(*APIError)
+			if !retry && ok && source != "" && (problem.Status == 403 || problem.Status == 404) {
+				if err := r.confirm("Snapshot unavailable. Create an empty Personal instead?", o, false); err != nil {
+					return nil, err
+				}
+				delete(input, "from_environment_id")
+				body, key = wire(input), uuid()
+				ack, err = c.request(r.ctx, "POST", path, body, key)
+				if err == nil && ack["slug"] == slug {
+					env = str(ack["id"])
+					break
+				}
+				problem, ok = err.(*APIError)
+			}
 			if err != nil && !retry && (!ok || !problem.Unknown) {
 				return nil, err
 			}

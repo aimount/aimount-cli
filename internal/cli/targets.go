@@ -178,12 +178,16 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 			return nil, invalid
 		}
 		result["personal_enabled"] = enabled
+		var sources []any
 		for _, v := range envs {
 			e := obj(v)
 			if e["app_id"] != appID || !idValid(str(e["id"]), "env") || !nameRE.MatchString(str(e["slug"])) || str(e["type"]) == "" {
 				return nil, invalid
 			}
 			if e["type"] != "personal" {
+				if e["type"] == "production" || e["type"] == "development" {
+					sources = append(sources, object{"id": e["id"], "name": e["slug"]})
+				}
 				continue
 			}
 			if result["environment"] != nil {
@@ -191,6 +195,7 @@ func (c *Client) appTarget(ctx context.Context, o Options, binding, team object)
 			}
 			result["environment"] = fields(e, "id", "app_id", "slug", "type")
 		}
+		result["sources"] = sources
 		if selector := str(team["environment"]); selector != "" {
 			e := obj(result["environment"])
 			if selector != e["slug"] && selector != "id:"+str(e["id"]) {

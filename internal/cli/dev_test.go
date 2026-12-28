@@ -162,7 +162,7 @@ func TestDevPersonalBootstrap(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.RequestURI() {
 		case "GET /v0/auth/identity":
-			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","management":{"app":"write","resources":{"app_credentials":true}}}}`)
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","management":{"app":"write","resources":{"app_credentials":true,"agents":"write","models":"write","tools":"write","access":"write","storages":"read"}}}}`)
 		case "GET " + managementBase + "organizations/org_0123456789ABCDEF":
 			io.WriteString(w, `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`)
 		case "GET " + root:
@@ -173,6 +173,9 @@ func TestDevPersonalBootstrap(t *testing.T) {
 			io.WriteString(w, wire(object{"id": app, "name": "Shop", "slug": "shop", "type": "assistant", "organization_id": "org_0123456789ABCDEF", "status": "active", "personal_enabled": true, "environments": envs}))
 		case "POST " + root + "/environments":
 			data, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(data), `"from_environment_id":"env_0000000000000002"`) {
+				t.Error("snapshot source not selected")
+			}
 			if r.Header.Get("Idempotency-Key") == "" || !strings.Contains(string(data), `"type":"personal"`) || !strings.Contains(string(data), `"slug":"mine"`) {
 				t.Error("unsafe creation")
 			}
@@ -210,7 +213,7 @@ func TestDevPersonalBootstrap(t *testing.T) {
 	if created.Load() != 0 {
 		t.Fatal("created without consent")
 	}
-	run("y\nmine\ny\n", true)
+	run("y\n1\nmine\ny\n", true)
 	path := filepath.Join(dir, ".env.local")
 	data, err := os.ReadFile(path)
 	if err != nil || !bytes.Contains(data, []byte("OTHER=keep\r\nAIMOUNT_ASSISTANT_API_KEY= "+value+" # backend\r\n")) || !bytes.Contains(data, []byte("AIMOUNT_ASSISTANT_ENVIRONMENT_ID="+env)) {
