@@ -220,6 +220,31 @@ func TestEnvironmentPullVariableDestinations(t *testing.T) {
 	}
 }
 
+func TestEnvironmentCompatibleDictation(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"models/voice.yaml": `version: 1
+kind: model
+slug: voice
+spec:
+  name: Voice
+  type: speech_to_text
+  limits: {max_audio_duration_seconds: 300, max_file_size_mb: 25}
+  connections:
+    - slug: primary
+      name: Custom
+      provider: openai_compatible
+      api: audio_transcriptions
+      base_url: https://voice.example/v1
+      model: cx/transcribe
+      credentials: {api_key: {var: SPEECH_KEY}}
+`, "app.yaml": "transcription: {model: voice, language: auto}"})
+	offline(t, dir, true, "render")
+	for _, option := range []string{"prompt: hints", "language: en"} {
+		writeFiles(t, dir, map[string]string{"app.yaml": "transcription: {model: voice, " + option + "}"})
+		offline(t, dir, false, "render")
+	}
+}
+
 func TestEnvironmentDictationDisabledExplicitly(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"app.yaml": "transcription: null\n"})
