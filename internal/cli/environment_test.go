@@ -137,6 +137,48 @@ func offline(t *testing.T, root string, want bool, args ...string) string {
 	return out.String()
 }
 
+func TestLocalReceiversStayOnLoopback(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, assistantFiles())
+	for _, field := range []string{"forward_to", "events_to"} {
+		for _, address := range []string{"https://example.com:443/tools", "http://127.0.0.2:8080", "http://localhost", "http://localhost:0", "http://localhost:65536", "http://localhost:123@host:80", "http://[::ffff:127.0.0.1]:80", "http://[localhost]:80", "http://localhost:80/?token=SECRET_VALUE", "http://localhost:8080/#x", "http://localhost:80\\@host/path", "ftp://127.0.0.1:8080"} {
+			writeFiles(t, root, map[string]string{"aimount.yaml": "dev:\n  " + field + ": '" + address + "'"})
+			offline(t, root, false, "render")
+		}
+	}
+	writeFiles(t, root, map[string]string{"aimount.yaml": "dev:\n  forward_to: http://localhost:8080/tools\n  events_to: https://[::1]:8443/events\n  env_file: ../.env.local"})
+	if got := offline(t, root, true, "render"); strings.Contains(got, "localhost") || strings.Contains(got, ".env.local") {
+		t.Fatal("local settings escaped into Stack")
+	}
+}
+
+func TestForwardingRefusesRedirectAndNonlocalDial(t *testing.T) {
+	client := forwardingClient()
+	defer client.CloseIdleConnections()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/tools" || !strings.HasPrefix(r.Host, "localhost:") {
+			t.Error("unexpected destination", r.URL.Path, r.Host)
+		}
+		http.Redirect(w, r, "/other", 307)
+	}))
+	defer server.Close()
+	response, err := client.Post(strings.Replace(server.URL, "127.0.0.1", "localhost", 1)+"/tools", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 307 {
+		t.Fatal("redirect followed")
+	}
+	transport := client.Transport.(*http.Transport)
+	if transport.Proxy != nil {
+		t.Fatal("system proxy enabled")
+	}
+	if _, err := transport.DialContext(t.Context(), "tcp", "example.invalid:443"); err == nil || err.Error() != "non-local receiver refused" {
+		t.Fatal("nonlocal dial", err)
+	}
+}
+
 func TestEnvironmentRender(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, assistantFiles())

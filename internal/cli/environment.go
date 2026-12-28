@@ -133,6 +133,19 @@ func stackConfig(root *os.Root) (object, error) {
 	}
 	err = caught(func() {
 		strictObject(m, strings.Fields("app environment environments dev generate"), nil, p)
+		if v, ok := m["dev"]; ok {
+			dev := strictObject(v, strings.Fields("forward_to events_to env_file"), nil, p)
+			for _, key := range []string{"forward_to", "events_to"} {
+				if addr, ok := dev[key]; ok && !localReceiver(str(addr)) {
+					fail(p, "dev."+key+" requires HTTP or HTTPS on localhost, 127.0.0.1 or [::1] with an explicit port")
+				}
+			}
+			if file, ok := dev["env_file"]; ok {
+				if name := str(file); name == "" || path.IsAbs(name) || strings.ContainsAny(name, "\x00\r\n") {
+					fail(p, "dev.env_file requires a relative path")
+				}
+			}
+		}
 		if v, ok := m["app"]; ok && !appAddress(str(v)) {
 			fail(p, "invalid App address")
 		}
