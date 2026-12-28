@@ -78,17 +78,18 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 		if slug, ok := strings.CutPrefix(str(k), "storage/"); ok && nameRE.MatchString(slug) {
 			continue
 		}
-		if !slices.Contains([]string{"access", "event_endpoint", "tool_endpoint"}, str(k)) {
+		if !slices.Contains([]string{"access", "event_endpoint", "tool_endpoint", "transcription"}, str(k)) {
 			return nil, invalid
 		}
 	}
 	changes := []any{}
 	for _, v := range objects(raw["changes"]) {
 		kind := str(v["kind"])
-		if !slices.Contains([]string{"agent", "model", "tool", "access", "integration", "storage"}, kind) || !slices.Contains([]string{"create", "update", "delete"}, str(v["operation"])) || kind != "access" && kind != "integration" && !nameRE.MatchString(str(v["slug"])) {
+		singleton := kind == "access" || kind == "integration" || kind == "transcription"
+		if !slices.Contains([]string{"agent", "model", "tool", "access", "integration", "storage", "transcription"}, kind) || !slices.Contains([]string{"create", "update", "delete"}, str(v["operation"])) || !singleton && !nameRE.MatchString(str(v["slug"])) {
 			return nil, invalid
 		}
-		if (kind == "access" || kind == "integration") && v["slug"] != "" {
+		if singleton && v["slug"] != "" {
 			return nil, invalid
 		}
 		change := fields(v, "kind", "slug", "operation")
@@ -128,7 +129,7 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 	}
 	resources, creds := []any{}, []any{}
 	for _, v := range objects(rs["resources"]) {
-		prefix := map[string]string{"agent": "agt", "model": "mdl", "tool": "tol", "storage": "sto", "access": "env", "integration": "env"}[str(v["kind"])]
+		prefix := map[string]string{"agent": "agt", "model": "mdl", "tool": "tol", "storage": "sto", "access": "env", "integration": "env", "transcription": "env"}[str(v["kind"])]
 		if prefix == "" || !idValid(str(v["id"]), prefix) || str(v["etag"]) == "" || prefix == "env" && (v["id"] != env || v["slug"] != "") || prefix != "env" && !nameRE.MatchString(str(v["slug"])) {
 			return nil, invalid
 		}
@@ -278,7 +279,7 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 	if o.Output != "json" {
 		writeEnvironmentPlan(r.errOut, plan)
 	}
-	if o.RequireEmpty && len(list(read["resources"])) > 2 {
+	if o.RequireEmpty && slices.ContainsFunc(objects(read["resources"]), func(v object) bool { return v["id"] != env }) {
 		return nil, commandError("not_empty", "Target Environment is not empty", 2)
 	}
 	if plan["changed"] == false {

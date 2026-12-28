@@ -9,8 +9,8 @@ import (
 )
 
 func mergeName(d object) string {
-	if d["kind"] == "access" {
-		return "access"
+	if d["kind"] == "access" || d["kind"] == "transcription" {
+		return str(d["kind"])
 	}
 	return str(d["kind"]) + "/" + str(d["slug"])
 }
@@ -102,7 +102,8 @@ func (r *runner) mergeEnvironment(c *Client, o Options, target object) (object, 
 	for _, value := range list(raw["differences"]) {
 		d := obj(value)
 		kind := str(d["kind"])
-		if _, ok := d["local"].(bool); !ok || !slices.Contains([]string{"agent", "model", "tool", "access", "storage"}, kind) || kind == "access" && d["slug"] != "" || kind != "access" && !nameRE.MatchString(str(d["slug"])) || seen[mergeName(d)] || !slices.Contains([]string{"same", "add", "update", "delete", "keep", "accepted", "conflict"}, str(d["decision"])) {
+		singleton := kind == "access" || kind == "transcription"
+		if _, ok := d["local"].(bool); !ok || !slices.Contains([]string{"agent", "model", "tool", "access", "storage", "transcription"}, kind) || singleton && d["slug"] != "" || !singleton && !nameRE.MatchString(str(d["slug"])) || seen[mergeName(d)] || !slices.Contains([]string{"same", "add", "update", "delete", "keep", "accepted", "conflict"}, str(d["decision"])) {
 			return nil, invalid
 		}
 		seen[mergeName(d)] = true

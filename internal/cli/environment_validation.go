@@ -243,7 +243,7 @@ func validateEnvironment(stack object) {
 	if v, ok := stack["app"]; ok {
 		const p = "app.yaml"
 		app := maps.Clone(obj(v))
-		for _, key := range []string{"tool_endpoint", "event_endpoint"} {
+		for _, key := range []string{"tool_endpoint", "event_endpoint", "transcription"} {
 			if app[key] == nil {
 				delete(app, key)
 			}

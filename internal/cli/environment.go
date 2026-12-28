@@ -259,7 +259,7 @@ func readEnvironment(ctx context.Context, dir, selected string, source map[strin
 						patch := doc
 						doc = mergeLayer(docs[rel], patch)
 						if rel == "app.yaml" {
-							for _, key := range []string{"tool_endpoint", "event_endpoint"} {
+							for _, key := range []string{"tool_endpoint", "event_endpoint", "transcription"} {
 								if v, explicit := patch[key]; explicit && v == nil {
 									doc[key] = nil
 								}

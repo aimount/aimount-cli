@@ -220,6 +220,14 @@ func TestEnvironmentPullVariableDestinations(t *testing.T) {
 	}
 }
 
+func TestEnvironmentDictationDisabledExplicitly(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"app.yaml": "transcription: null\n"})
+	if got := offline(t, root, true, "render", "--json"); !strings.Contains(got, `"transcription":null`) {
+		t.Fatal("lost dictation removal")
+	}
+}
+
 func TestEnvironmentEndpointRemovalIsExplicit(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"app.yaml": "tool_endpoint: {var: TOOLS_URL}\nevent_endpoint: {var: EVENTS_URL, events: [run.completed]}", "environments/dev/app.yaml": "tool_endpoint: null"})

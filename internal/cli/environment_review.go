@@ -8,6 +8,8 @@ import (
 
 func reviewConfiguration(kind string, raw object) object {
 	switch kind {
+	case "transcription":
+		return fields(raw, "model", "language", "max_duration_seconds", "prompt")
 	case "agent":
 		v := fields(raw, "name", "description", "enabled", "instruction", "memory", "default_mode", "tools", "storages")
 		modes := object{}
@@ -74,7 +76,7 @@ func writeResourceDiff(w io.Writer, change object) {
 	case "model":
 		r.model(before, after)
 		r.schema("Pricing", before["pricing"], after["pricing"])
-		for _, k := range []string{"default_output_tokens", "max_input_tokens"} {
+		for _, k := range []string{"default_output_tokens", "max_input_tokens", "max_audio_duration_seconds", "max_file_size_mb"} {
 			r.schema(k, obj(before["limits"])[k], obj(after["limits"])[k])
 		}
 	case "tool":
@@ -85,6 +87,8 @@ func writeResourceDiff(w io.Writer, change object) {
 		r.field("Default Plan", str(before["default_plan"]), str(after["default_plan"]))
 		r.schema("Plans", before["plans"], after["plans"])
 		r.schema("Quotas", before["quotas"], after["quotas"])
+	case "transcription":
+		r.schema("Dictation", before, after)
 	case "integration":
 		for _, name := range []string{"tool_endpoint", "event_endpoint"} {
 			r.schema(name, before[name], after[name])

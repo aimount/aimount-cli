@@ -260,6 +260,12 @@ func (r *runner) pullEnvironment(c *Client, o Options, target, team object) ([]s
 			}
 		}
 	}
+	if obj(parent["app"])["transcription"] != nil && obj(stack["app"])["transcription"] == nil {
+		if stack["app"] == nil {
+			stack["app"] = object{}
+		}
+		obj(stack["app"])["transcription"] = nil
+	}
 	files := layerFiles(parent, stack, prefix)
 	if err := r.reviewPull(o, managed, files); err != nil {
 		return nil, hidden, err
