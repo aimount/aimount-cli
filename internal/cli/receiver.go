@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func (r *runner) receive(c *Client, o Options, app, env, user string) error {
+func (r *runner) receive(c *Client, o Options, app, env, user string, events []any) error {
 	path := managementBase + "apps/" + app + "/environments/" + env + "/receiver/"
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -23,6 +23,9 @@ func (r *runner) receive(c *Client, o Options, app, env, user string) error {
 	proof := base64.RawURLEncoding.EncodeToString(random[:])
 	clear(random[:])
 	start := object{"tools": o.ForwardTo != "", "events": o.EventsTo != "", "proof": proof}
+	if o.EventsTo != "" && len(events) > 0 {
+		start["event_types"] = events
+	}
 	invalid := commandError("invalid_response", "Invalid Personal receiver response", 1)
 	valid := func(m object) bool {
 		return m["app_id"] == app && m["environment_id"] == env && m["operator_id"] == user && idValid(str(m["id"]), "rcv")

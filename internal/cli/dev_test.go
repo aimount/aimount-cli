@@ -42,9 +42,12 @@ func TestDevForwardAndDisconnect(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer synthetic" || json.NewDecoder(r.Body).Decode(&body) != nil || strings.Contains(wire(body), local.URL) || len(str(body["proof"])) != 43 {
 			t.Error("invalid receiver authority")
 		}
-		status := object{"app_id": app, "environment_id": env, "operator_id": user, "id": id, "tools": true, "events": false, "expires_at": time.Now().Add(time.Hour)}
+		status := object{"app_id": app, "environment_id": env, "operator_id": user, "id": id, "tools": true, "events": true, "expires_at": time.Now().Add(time.Hour)}
 		switch filepath.Base(r.URL.Path) {
 		case "start":
+			if wire(body["event_types"]) != `["run.failed"]` || strings.Contains(wire(body), "example.org") || strings.Contains(wire(body), "HOOK_URL") {
+				t.Error("hosted destination or wrong Event selection")
+			}
 			status["state"] = "ready"
 			io.WriteString(w, wire(status))
 		case "connect":
@@ -74,8 +77,10 @@ func TestDevForwardAndDisconnect(t *testing.T) {
 	defer cloud.Close()
 	var diag bytes.Buffer
 	r := runner{ctx: ctx, errOut: &diag, in: strings.NewReader("y\n")}
-	_, err := r.dev(newClient(cloud.URL, "synthetic"), Options{Root: t.TempDir(), ForwardTo: local.URL + "/tool", NoWatch: true}, object{"app": object{"id": app}, "environment": object{"id": env}}, nil, object{"principal": object{"user_id": user}, "authentication": object{"management": object{"resources": object{"webhook_endpoint": true, "user_data": true}}}})
-	if calls.Load() != 1 || finished.Load() != 1 || closed.Load() != 1 || strings.Contains(diag.String(), "amount") {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"app.yaml": "tool_endpoint: {url: https://example.org/call}\nevent_endpoint: {var: HOOK_URL, events: [run.failed]}\n"})
+	_, err := r.dev(newClient(cloud.URL, "synthetic"), Options{Root: dir, ForwardTo: local.URL + "/tool", EventsTo: local.URL + "/event", NoWatch: true}, object{"app": object{"id": app}, "environment": object{"id": env}}, nil, object{"principal": object{"user_id": user}, "authentication": object{"management": object{"resources": object{"webhook_endpoint": true, "user_data": true}}}})
+	if calls.Load() != 1 || finished.Load() != 1 || closed.Load() != 1 || strings.Contains(diag.String(), "amount") || !strings.Contains(diag.String(), "Skipping hosted") {
 		t.Fatal("wrong delivery", calls.Load(), finished.Load(), closed.Load(), err)
 	}
 }

@@ -245,8 +245,17 @@ func validateEnvironment(stack object) {
 		app := strictObject(v, strings.Fields("tool_endpoint event_endpoint transcription"), nil, p)
 		for _, k := range []string{"tool_endpoint", "event_endpoint"} {
 			if raw, ok := app[k]; ok {
-				dest := strictObject(raw, []string{"url", "var"}, nil, p)
-				if len(dest) != 1 {
+				allowed := []string{"url", "var"}
+				if k == "event_endpoint" {
+					allowed = append(allowed, "events")
+				}
+				dest := strictObject(raw, allowed, nil, p)
+				if events, ok := dest["events"]; ok {
+					stackRefs(events, object{"run.completed": true, "run.failed": true, "run.cancelled": true}, 1, p)
+				}
+				_, hasURL := dest["url"]
+				_, hasVar := dest["var"]
+				if hasURL == hasVar {
 					fail(p, "expected one endpoint setting")
 				}
 				if loc, ok := dest["var"]; ok {

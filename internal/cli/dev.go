@@ -28,9 +28,24 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 	if err := noPendingPull(o.Root); err != nil {
 		return nil, err
 	}
+	var events []any
 	for _, name := range []string{"app.yaml", "access.yaml", "models", "agents", "tools", "storages", "environments"} {
 		if _, err := os.Lstat(filepath.Join(o.Root, name)); !os.IsNotExist(err) {
-			return nil, commandError("dev_sync_required", "This Stack needs remote synchronization before starting Personal", 1)
+			stack, _, err := buildEnvironment(r.ctx, o.Root, o.Layer)
+			if err != nil {
+				return nil, err
+			}
+			settings := obj(stack["app"])
+			if settings["tool_endpoint"] != nil || settings["event_endpoint"] != nil {
+				fmt.Fprintln(r.errOut, "Warning: Skipping hosted webhook addresses for Personal. Only local receivers can receive deliveries.")
+				events = list(obj(settings["event_endpoint"])["events"])
+				delete(settings, "tool_endpoint")
+				delete(settings, "event_endpoint")
+			}
+			if len(settings)+len(obj(stack["models"]))+len(obj(stack["agents"]))+len(obj(stack["tools"]))+len(obj(stack["storages"])) > 0 || stack["access"] != nil {
+				return nil, commandError("dev_sync_required", "This Stack needs remote synchronization before starting Personal", 1)
+			}
+			break
 		}
 	}
 	grants := obj(obj(identity["authentication"])["management"])
@@ -82,7 +97,7 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 		return nil, err
 	}
 	if forward {
-		return result, r.receive(c, o, app, env, str(obj(identity["principal"])["user_id"]))
+		return result, r.receive(c, o, app, env, str(obj(identity["principal"])["user_id"]), events)
 	}
 	return result, nil
 }
