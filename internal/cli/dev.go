@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -28,25 +30,12 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 	if err := noPendingPull(o.Root); err != nil {
 		return nil, err
 	}
-	var events []any
-	for _, name := range []string{"app.yaml", "access.yaml", "models", "agents", "tools", "storages", "environments"} {
-		if _, err := os.Lstat(filepath.Join(o.Root, name)); !os.IsNotExist(err) {
-			stack, _, err := buildEnvironment(r.ctx, o.Root, o.Layer)
-			if err != nil {
-				return nil, err
-			}
-			settings := obj(stack["app"])
-			if settings["tool_endpoint"] != nil || settings["event_endpoint"] != nil {
-				fmt.Fprintln(r.errOut, "Warning: Skipping hosted webhook addresses for Personal. Only local receivers can receive deliveries.")
-				events = list(obj(settings["event_endpoint"])["events"])
-			}
-			delete(settings, "tool_endpoint")
-			delete(settings, "event_endpoint")
-			if len(settings)+len(obj(stack["models"]))+len(obj(stack["agents"]))+len(obj(stack["tools"]))+len(obj(stack["storages"])) > 0 || stack["access"] != nil {
-				return nil, commandError("dev_sync_required", "This Stack needs remote synchronization before starting Personal", 1)
-			}
-			break
-		}
+	stack, events, skipped, err := r.devStack(o, team)
+	if err != nil {
+		return nil, err
+	}
+	if skipped {
+		fmt.Fprintln(r.errOut, "Warning: Skipping hosted webhook addresses for Personal. Only local receivers can receive deliveries.")
 	}
 	grants := obj(obj(identity["authentication"])["management"])
 	forward := o.ForwardTo != "" || o.EventsTo != ""
@@ -60,7 +49,11 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 		if grants["app"] != "write" && grants["app"] != "full" {
 			return nil, commandError("permission_denied", "Creating your Personal requires App write", 1)
 		}
-		if err := r.confirm("Create an empty Personal for "+app+" at "+textValue(c.API)+"?", o, false); err != nil {
+		prompt := "Create an empty Personal for "
+		if stack != nil {
+			prompt = "Create your Personal and review the local Stack for "
+		}
+		if err := r.confirm(prompt+app+" at "+textValue(c.API)+"?", o, false); err != nil {
 			return nil, err
 		}
 		slug, err := r.ask("Personal slug:", o)
@@ -88,6 +81,14 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 		}
 	}
 	result := object{"app_id": app, "environment_id": env}
+	var baseline, local string
+	if stack != nil {
+		local = wire(stack)
+		baseline, err = r.devSync(c, o, app, env, stack, team, "")
+		if err != nil {
+			return nil, err
+		}
+	}
 	if forward {
 		if err := r.confirm("Forward signed deliveries for "+env+" (Tools: "+textValue(o.ForwardTo)+", Events: "+textValue(o.EventsTo)+")?", o, o.Yes); err != nil {
 			return nil, err
@@ -96,10 +97,110 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 	if err := r.devCredentials(c, o, app, env, str(dev["env_file"]), obj(grants["resources"])); err != nil {
 		return nil, err
 	}
+	if stack != nil && !o.NoWatch {
+		ctx, cancel := context.WithCancel(r.ctx)
+		defer cancel()
+		watch := *r
+		watch.ctx = ctx
+		watchClient := *c
+		if !forward {
+			return result, watch.watchStack(&watchClient, o, app, env, local, baseline, team, events)
+		}
+		done := make(chan error, 1)
+		go func() { done <- watch.watchStack(&watchClient, o, app, env, local, baseline, team, events); cancel() }()
+		receiver := *r
+		receiver.ctx = ctx
+		err := receiver.receive(c, o, app, env, str(obj(identity["principal"])["user_id"]), events)
+		cancel()
+		if watchErr := <-done; watchErr != nil {
+			return nil, watchErr
+		}
+		return result, err
+	}
 	if forward {
 		return result, r.receive(c, o, app, env, str(obj(identity["principal"])["user_id"]), events)
 	}
 	return result, nil
+}
+
+func (r *runner) devStack(o Options, team object) (object, []any, bool, error) {
+	if err := noPendingPull(o.Root); err != nil {
+		return nil, nil, false, err
+	}
+	layer := ""
+	if _, err := os.Lstat(filepath.Join(o.Root, "environments/local")); !os.IsNotExist(err) || obj(team["environments"])["local"] != nil {
+		layer = "local"
+	}
+	stack, config, err := readEnvironment(r.ctx, o.Root, layer, map[string]pullEntry{})
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if wire(config) != wire(team) {
+		return nil, nil, false, commandError("local_changed", "aimount.yaml changed; restart dev to review the target and receivers", 2)
+	}
+	settings := obj(stack["app"])
+	skipped := settings["tool_endpoint"] != nil || settings["event_endpoint"] != nil
+	events := list(obj(settings["event_endpoint"])["events"])
+	delete(settings, "tool_endpoint")
+	delete(settings, "event_endpoint")
+	if len(settings) == 0 {
+		delete(stack, "app")
+	}
+	if len(settings)+len(obj(stack["models"]))+len(obj(stack["agents"]))+len(obj(stack["tools"]))+len(obj(stack["storages"])) == 0 && stack["access"] == nil {
+		stack = nil
+	}
+	return stack, events, skipped, nil
+}
+
+func (r *runner) devSync(c *Client, o Options, app, env string, stack, team object, baseline string) (string, error) {
+	o.WatchState = baseline
+	result, err := r.syncStack(c, o, app, env, stack, c.API != defaultAPI && o.API == "")
+	if err != nil {
+		return "", err
+	}
+	state := str(result["state"])
+	if len(state) != 64 {
+		return "", commandError("invalid_response", "Cannot establish Personal watch state", 1)
+	}
+	if team["generate"] != nil {
+		if _, err := generateTypes(r.ctx, o, stack, team); err != nil {
+			return "", err
+		}
+	}
+	return state, nil
+}
+
+func (r *runner) watchStack(c *Client, o Options, app, env, local, baseline string, team object, events []any) error {
+	invalid := false
+	for waitContext(r.ctx, time.Second) == nil {
+		stack, next, _, err := r.devStack(o, team)
+		if r.ctx.Err() != nil {
+			return nil
+		}
+		if e, ok := err.(*CommandError); ok {
+			return e
+		}
+		if err != nil || stack == nil {
+			if !invalid {
+				fmt.Fprintln(r.errOut, "Invalid or empty Stack. Keeping the last saved configuration.")
+			}
+			invalid = true
+			continue
+		}
+		invalid = false
+		if wire(next) != wire(events) {
+			return commandError("local_changed", "Event selection changed; restart dev to confirm delivery", 2)
+		}
+		if wire(stack) == local {
+			continue
+		}
+		local = wire(stack)
+		baseline, err = r.devSync(c, o, app, env, stack, team, baseline)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *runner) devCredentials(c *Client, o Options, app, env, name string, grants object) error {

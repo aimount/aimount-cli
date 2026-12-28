@@ -17,6 +17,72 @@ import (
 	"time"
 )
 
+func TestDevWatchStopsAtConsoleDivergence(t *testing.T) {
+	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
+	dir := t.TempDir()
+	files := assistantFiles()
+	files["aimount.yaml"] = "generate: [{language: typescript, output: generated.ts}]"
+	files["environments/local/agents/help/instruction.md"] = "first"
+	writeFiles(t, dir, files)
+	var writes atomic.Int32
+	var console atomic.Bool
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if !strings.Contains(r.URL.Path, "/environments/"+env+"/stack/") || !bytes.Contains(raw, []byte(`"instruction":"`)) {
+			t.Error("wrong target")
+		}
+		if bytes.Contains(raw, []byte("Base instruction")) {
+			t.Error("ignored local layer")
+		}
+		state := strings.Repeat("a", 64)
+		if console.Load() {
+			state = strings.Repeat("b", 64)
+		}
+		out := object{"app_id": app, "environment_id": env, "changed": true, "state": state, "changes": []any{object{"kind": "agent", "slug": "help", "operation": "update"}}, "retained": []any{}, "endpoints_hidden": false}
+		if strings.HasSuffix(r.URL.Path, "/plan") {
+			out["read_set"] = object{"environment_id": env, "membership_incarnation": "instance", "membership_version": 1, "membership_access_epoch": 1, "app_lifecycle_epoch": 1, "graph_digest": strings.Repeat("a", 64), "resources": []any{}, "credentials": []any{}}
+		} else {
+			writes.Add(1)
+		}
+		io.WriteString(w, wire(out))
+	}))
+	defer cloud.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	var diag bytes.Buffer
+	r := runner{ctx: ctx, in: strings.NewReader("y\n"), errOut: &diag}
+	_, team, err := buildEnvironment(ctx, dir, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.dev(newClient(cloud.URL, "synthetic"), Options{Root: dir, API: cloud.URL}, object{"app": object{"id": app}, "environment": object{"id": env}}, team, nil)
+		done <- err
+	}()
+	for i := 1; i <= 2; i++ {
+		for writes.Load() < int32(i) {
+			select {
+			case err := <-done:
+				t.Fatal("stopped early", err)
+			case <-ctx.Done():
+				t.Fatal("watch timeout")
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+		if i == 2 {
+			console.Store(true)
+		}
+		writeFiles(t, dir, map[string]string{"environments/local/agents/help/instruction.md": fmt.Sprintf("edit-%d", i)})
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "Console") || writes.Load() != 2 {
+		t.Fatal("overwrote a concurrent change", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "generated.ts")); err != nil {
+		t.Fatal("missing generated types")
+	}
+}
+
 func TestDevForwardAndDisconnect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

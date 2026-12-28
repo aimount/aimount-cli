@@ -621,6 +621,9 @@ func (r *runner) run(o Options) (Result, error) {
 				}
 				return finish("apply", v)
 			}
+			if implicitCustom {
+				o.API = ""
+			}
 			v, err := r.dev(client, o, target, team, identity)
 			if err != nil {
 				return result, err

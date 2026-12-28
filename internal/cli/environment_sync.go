@@ -38,7 +38,7 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 	if _, ok := raw["endpoints_hidden"].(bool); !ok {
 		return nil, invalid
 	}
-	result := fields(raw, "app_id", "environment_id", "changed", "endpoints_hidden", "retained")
+	result := fields(raw, "app_id", "environment_id", "changed", "endpoints_hidden", "retained", "state")
 	for _, k := range list(result["retained"]) {
 		if !slices.Contains([]string{"access", "event_endpoint", "tool_endpoint"}, str(k)) {
 			return nil, invalid
@@ -146,6 +146,21 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 	}
 	if o.Command == "plan" {
 		return plan, nil
+	}
+	if o.WatchState != "" {
+		if plan["state"] != o.WatchState {
+			return nil, commandError("stack_read_set_conflict", "Console changed the saved configuration. Review differences before restarting dev.", 2)
+		}
+		if len(list(read["credentials"])) > 0 {
+			return nil, commandError("confirmation_required", "Credential changes require separate review. Restart dev.", 3)
+		}
+		for _, v := range objects(plan["changes"]) {
+			if v["kind"] == "access" || v["operation"] == "delete" {
+				return nil, commandError("confirmation_required", "Sensitive changes require separate review. Restart dev.", 3)
+			}
+		}
+		o.Yes = true
+		o.NonInteractive = true
 	}
 	if o.Output != "json" {
 		writeEnvironmentPlan(r.errOut, plan)
