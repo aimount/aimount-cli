@@ -192,8 +192,13 @@ func TestDevPersonalBootstrap(t *testing.T) {
 				envs = append(envs, personal)
 			}
 			io.WriteString(w, wire(object{"id": app, "name": "Shop", "slug": "shop", "type": "assistant", "organization_id": "org_0123456789ABCDEF", "status": "active", "personal_enabled": true, "environments": envs}))
+		case "GET " + root + "/environments/env_0000000000000002/local":
+			io.WriteString(w, `{"resources":[{"kind":"model","slug":"chat"},{"kind":"tool","slug":"private"}]}`)
 		case "POST " + root + "/environments":
 			data, _ := io.ReadAll(r.Body)
+			if !bytes.Contains(data, []byte(`"include_local":[{"kind":"model","slug":"chat"}]`)) || bytes.Contains(data, []byte("private")) {
+				t.Error("wrong explicit Local selection")
+			}
 			if !strings.Contains(string(data), `"from_environment_id":"env_0000000000000002"`) {
 				t.Error("snapshot source not selected")
 			}
@@ -234,7 +239,7 @@ func TestDevPersonalBootstrap(t *testing.T) {
 	if created.Load() != 0 {
 		t.Fatal("created without consent")
 	}
-	run("y\n1\nmine\ny\n", true)
+	run("y\n1\ny\nn\nmine\ny\n", true)
 	path := filepath.Join(dir, ".env.local")
 	data, err := os.ReadFile(path)
 	if err != nil || !bytes.Contains(data, []byte("OTHER=keep\r\nAIMOUNT_ASSISTANT_API_KEY= "+value+" # backend\r\n")) || !bytes.Contains(data, []byte("AIMOUNT_ASSISTANT_ENVIRONMENT_ID="+env)) {

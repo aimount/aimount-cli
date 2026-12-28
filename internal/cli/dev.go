@@ -62,6 +62,7 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 			return nil, err
 		}
 		var source string
+		var include []any
 		if options := list(target["sources"]); stack == nil && len(options) > 0 {
 			options = append(options, object{"id": "empty", "name": "Start empty"})
 			selected, err := r.selectItem(options, "Choose a configuration snapshot without secrets or user data, or start empty", o, false)
@@ -70,6 +71,34 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 			}
 			if selected["id"] != "empty" {
 				source = str(selected["id"])
+				marks, err := c.request(r.ctx, "GET", managementBase+"apps/"+app+"/environments/"+source+"/local", "", "")
+				if err != nil {
+					problem, ok := err.(*APIError)
+					if !ok || problem.Status != 403 && problem.Status != 404 {
+						return nil, err
+					}
+					if err := r.confirm("Source configuration unavailable. Create an empty Personal instead?", o, false); err != nil {
+						return nil, err
+					}
+					source = ""
+				} else {
+					if list(marks["resources"]) == nil {
+						return nil, &APIError{Status: 200, Code: "invalid_response"}
+					}
+					for _, mark := range objects(marks["resources"]) {
+						kind, slug := str(mark["kind"]), str(mark["slug"])
+						if !slices.Contains([]string{"agent", "model", "tool", "access", "storage"}, kind) || kind != "access" && !nameRE.MatchString(slug) || kind == "access" && slug != "" {
+							return nil, &APIError{Status: 200, Code: "invalid_response"}
+						}
+						answer, err := r.ask("Local "+kind+" "+slug+" is excluded. Include its configuration? [y/N]", o)
+						if err != nil {
+							return nil, err
+						}
+						if strings.EqualFold(answer, "y") {
+							include = append(include, fields(mark, "kind", "slug"))
+						}
+					}
+				}
 			}
 		}
 		slug, err := r.ask("Personal slug:", o)
@@ -122,6 +151,9 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 		}
 		if source != "" {
 			input["from_environment_id"] = source
+			if len(include) > 0 {
+				input["include_local"] = include
+			}
 		}
 		body, key := wire(input), uuid()
 		if len(body) > 16<<20 {
@@ -139,6 +171,7 @@ func (r *runner) dev(c *Client, o Options, target, team, identity object) (objec
 					return nil, err
 				}
 				delete(input, "from_environment_id")
+				delete(input, "include_local")
 				body, key = wire(input), uuid()
 				ack, err = c.request(r.ctx, "POST", path, body, key)
 				if err == nil && ack["slug"] == slug {
