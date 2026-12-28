@@ -60,6 +60,9 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 	}
 	result := fields(raw, "app_id", "environment_id", "changed", "endpoints_hidden", "retained", "state")
 	for _, k := range list(result["retained"]) {
+		if slug, ok := strings.CutPrefix(str(k), "storage/"); ok && nameRE.MatchString(slug) {
+			continue
+		}
 		if !slices.Contains([]string{"access", "event_endpoint", "tool_endpoint"}, str(k)) {
 			return nil, invalid
 		}

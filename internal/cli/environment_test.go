@@ -13,6 +13,16 @@ import (
 	"testing"
 )
 
+func TestEnvironmentRetainedStorage(t *testing.T) {
+	app, env := "app_0123456789ABCDEF", "env_0123456789ABCDEF"
+	for _, name := range []string{"storage/manual", "storage/../foo", "storage/", "storage/x\nprivate"} {
+		_, err := stackResponse(object{"app_id": app, "environment_id": env, "changed": false, "changes": []any{}, "retained": []any{name}, "endpoints_hidden": false}, app, env, false)
+		if (err == nil) != (name == "storage/manual") {
+			t.Fatal("wrong retained Storage", name, err)
+		}
+	}
+}
+
 func TestEnvironmentMergeSelection(t *testing.T) {
 	diffs := []object{{"kind": "tool", "slug": "lookup", "decision": "update"}, {"kind": "agent", "slug": "private", "decision": "conflict", "local": true}, {"kind": "access", "slug": "", "decision": "keep"}}
 	for _, o := range []Options{{Yes: true}, {Take: []string{"agent/private"}, IncludeLocal: true}, {Keep: []string{"agent/private"}, IncludeLocal: true}} {
