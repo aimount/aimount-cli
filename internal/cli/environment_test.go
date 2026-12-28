@@ -12,6 +12,86 @@ import (
 	"testing"
 )
 
+func TestPullEnvironmentLayerPreservesBase(t *testing.T) {
+	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
+	dir := t.TempDir()
+	files := assistantFiles()
+	files["aimount.yaml"] = "environments:\n  staging: {extends: dev}\n  dev: {}\n"
+	files["environments/dev/agents/help/instruction.md"] = "Parent"
+	files["environments/staging/agents/help/instruction.md"] = "Local"
+	files["environments/qa/agents/help/instruction.md"] = "Sibling"
+	files["app.yaml"] = "tool_endpoint: {var: PRIVATE_URL}"
+	writeFiles(t, dir, files)
+	g, _, err := buildEnvironment(t.Context(), dir, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(g, "app")
+	obj(obj(g["agents"])["help"])["instruction"] = "Remote\n\n"
+	obj(obj(g["tools"])["lookup"])["enabled"] = false
+	for _, n := range objects(obj(obj(g["models"])["smart"])["connections"]) {
+		n["credentials"] = object{"mode": "api_key"}
+		n["extra"] = "private-field"
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/v0/auth/identity":
+			w.Write([]byte(`{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`))
+		case managementBase + "organizations/org_0123456789ABCDEF":
+			w.Write([]byte(`{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`))
+		case managementBase + "apps/" + app:
+			w.Write([]byte(`{"id":"` + app + `","name":"Shop","slug":"shop","type":"assistant","organization_id":"org_0123456789ABCDEF","status":"active"}`))
+		case managementBase + "apps/" + app + "/environments/resolve?slug=staging":
+			w.Write([]byte(`{"app_id":"` + app + `","id":"` + env + `","slug":"staging","type":"development"}`))
+		case managementBase + "apps/" + app + "/environments/" + env + "/stack":
+			w.Write([]byte(wire(object{"version": 1, "app_id": app, "environment_id": env, "graph": g, "endpoints_hidden": true})))
+		default:
+			t.Error("unexpected request", r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	run := func(yes bool) string {
+		t.Helper()
+		var out, diag strings.Builder
+		args := []string{"pull", "--dir", dir, "--env", "staging", "--app", "id:" + app, "--json"}
+		if yes {
+			args = append(args, "--yes")
+		}
+		code := Main(t.Context(), args, map[string]string{"AIMOUNT_API_URL": srv.URL, "AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &diag)
+		if (code == 0) != yes || strings.Contains(out.String(), "private-field") {
+			t.Fatal("pull", code, out.String(), diag.String())
+		}
+		return out.String()
+	}
+	run(false)
+	if got := run(true); !strings.Contains(got, "hidden") {
+		t.Fatal("no warning", got)
+	}
+	result, _, err := buildEnvironment(t.Context(), dir, "staging")
+	if err != nil || obj(obj(result["agents"])["help"])["instruction"] != "Remote\n\n" || obj(obj(result["tools"])["lookup"])["enabled"] != false || !strings.Contains(wire(result), "OPENAI_TEST") || !strings.Contains(wire(result), "PRIVATE_URL") {
+		t.Fatal("wrong rebuilt layer", err)
+	}
+	for name, before := range files {
+		if strings.HasPrefix(name, "environments/staging/") {
+			continue
+		}
+		if got, e := os.ReadFile(filepath.Join(dir, name)); e != nil || string(got) != before {
+			t.Fatal("unrelated edit", name)
+		}
+	}
+	for _, f := range []string{"models/smart.yaml", "agents/help/agent.yaml", "access.yaml", "app.yaml"} {
+		if _, e := os.Stat(filepath.Join(dir, "environments/staging", f)); !os.IsNotExist(e) {
+			t.Fatal("redundant layer file", f)
+		}
+	}
+	writeFiles(t, dir, map[string]string{"tools/lookup.yaml": strings.Replace(files["tools/lookup.yaml"], "Look up a product", "Inherited after pull", 1)})
+	updated, _, err := buildEnvironment(t.Context(), dir, "staging")
+	if err != nil || obj(obj(updated["tools"])["lookup"])["description"] != "Inherited after pull" {
+		t.Fatal("pull pinned unrelated inherited fields", err)
+	}
+}
+
 func TestRemoteTypesMatchLocalWithoutReadingPrivateFields(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, assistantFiles())

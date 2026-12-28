@@ -284,7 +284,7 @@ func (r *runner) run(o Options) (Result, error) {
 				return result, e
 			}
 		}
-		if !offline && !o.Remote {
+		if !offline && !o.Remote && o.Command != "pull" {
 			if err := rejectEnvironmentStack(root); err != nil {
 				return result, err
 			}
@@ -341,7 +341,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	var team object
-	if (o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.appInfo() || o.Remote) && bindingRoot != nil {
+	if (o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.Command == "pull" || o.appInfo() || o.Remote) && bindingRoot != nil {
 		root, err := os.OpenRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -360,6 +360,14 @@ func (r *runner) run(o Options) (Result, error) {
 		appTarget = len(o.Args) == 1 || o.App != "" || binding["app_id"] != nil || team["app"] != nil
 		if appTarget && len(o.Args) > 1 && !appAddress(o.Args[1]) {
 			return bad("app_required", "Provide an App as org/app or id:app_…")
+		}
+	}
+	if o.Command == "pull" {
+		appTarget = o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil || team["environment"] != nil
+		if !appTarget {
+			if err := rejectEnvironmentStack(o.Root); err != nil {
+				return result, err
+			}
 		}
 	}
 	if appTarget {
@@ -572,11 +580,22 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, err
 		}
 		target["api"], target["dir"] = api, o.Root
-		if o.Command == "dev" {
+		if o.Command == "dev" || o.Command == "pull" {
 			if binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
 				warning := "Using " + api + " " + str(obj(target["app"])["id"]) + " instead of the saved App for this command only."
 				fmt.Fprintln(r.errOut, "Warning: "+textValue(warning))
 				result.Warnings = append(result.Warnings, warning)
+			}
+			if o.Command == "pull" {
+				files, hidden, err := r.pullEnvironment(client, o, target, team)
+				if hidden {
+					result.Warnings = append(result.Warnings, hiddenEndpoints)
+				}
+				if err != nil {
+					return result, err
+				}
+				target["files"] = files
+				return finish("pull", target)
 			}
 			v, err := r.dev(client, o, target, team, identity)
 			if err != nil {

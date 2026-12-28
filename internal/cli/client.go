@@ -189,7 +189,7 @@ func resolveOptions(o Options, explicit map[string]bool, env map[string]string, 
 	if o.Command == "dev" && (o.ForwardTo != "" && !localReceiver(o.ForwardTo) || o.EventsTo != "" && !localReceiver(o.EventsTo)) {
 		return o, errors.New("dev receivers require HTTP or HTTPS on loopback with an explicit port")
 	}
-	if o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.appInfo() || o.Remote {
+	if o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.Command == "pull" || o.appInfo() || o.Remote {
 		o.AppFlag = o.App != ""
 		if app, ok := env["AIMOUNT_APP"]; ok && o.App == "" && o.Project == "" {
 			if !appAddress(app) {

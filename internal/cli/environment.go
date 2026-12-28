@@ -157,6 +157,10 @@ func stackConfig(root *os.Root) (object, error) {
 }
 
 func buildEnvironment(ctx context.Context, dir, selected string) (stack, config object, err error) {
+	return readEnvironment(ctx, dir, selected, nil)
+}
+
+func readEnvironment(ctx context.Context, dir, selected string, source map[string]pullEntry) (stack, config object, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, nil, err
@@ -169,10 +173,13 @@ func buildEnvironment(ctx context.Context, dir, selected string) (stack, config 
 	err = caught(func() {
 		remaining := 32 << 20
 		read := func(p string) []byte {
-			data, _, e := boundedPullFile(root, p, 256<<10)
+			data, mode, e := boundedPullFile(root, p, 256<<10)
 			remaining -= len(data)
 			if e != nil || remaining < 0 || !utf8.Valid(data) {
 				fail(p, "unreadable or oversized Stack file", "discovery")
+			}
+			if source != nil && data != nil {
+				source[p] = pullEntry{Path: p, Before: pullHash(data), Mode: uint32(mode)}
 			}
 			return data
 		}
@@ -205,7 +212,11 @@ func buildEnvironment(ctx context.Context, dir, selected string) (stack, config 
 		}
 		docs := map[string]object{}
 		instructions := map[string]string{}
-		for _, layer := range layerOrder(config, children("environments"), selected) {
+		dirs := children("environments")
+		if source != nil && selected != "" {
+			dirs = append(dirs, selected)
+		}
+		for _, layer := range layerOrder(config, dirs, selected) {
 			if layer != "" {
 				if st, e := root.Lstat(layer); !os.IsNotExist(e) && (e != nil || !st.IsDir()) {
 					fail(layer, "unsafe Environment directory")
@@ -291,7 +302,7 @@ func buildEnvironment(ctx context.Context, dir, selected string) (stack, config 
 				fail(file, "instruction without Agent")
 			}
 		}
-		if len(docs) == 0 {
+		if len(docs) == 0 && source == nil {
 			fail(dir, "no resource definitions", "discovery")
 		}
 		stack = object{"models": object{}, "agents": object{}, "tools": object{}, "storages": object{}}

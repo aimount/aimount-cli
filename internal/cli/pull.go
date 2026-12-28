@@ -73,6 +73,10 @@ func pullPath(path string) bool {
 		}
 	}
 	switch {
+	case len(p) >= 3 && p[0] == "environments" && nameRE.MatchString(p[1]):
+		return environmentPullPath(p[2:])
+	case environmentPullPath(p):
+		return true
 	case len(p) == 2 && (p[0] == "models" || p[0] == "apps"):
 		return strings.HasSuffix(p[1], ".yaml")
 	case len(p) == 3 && p[0] == "tools":
@@ -179,6 +183,10 @@ func readPullSnapshot(ctx context.Context, path string, inspect bool) (pullSnaps
 }
 
 func preparePull(ctx context.Context, path string, files map[string]string, beforeState map[string]pullEntry, validate func(string) error) (pullState, error) {
+	return preparePublication(ctx, path, files, beforeState, validate, snapshotPull)
+}
+
+func preparePublication(ctx context.Context, path string, files map[string]string, beforeState map[string]pullEntry, validate func(string) error, snapshot func(context.Context, string) (map[string]pullEntry, error)) (pullState, error) {
 	s := pullState{Version: 1, Root: path, Entries: []pullEntry{}, Dirs: []string{}}
 	if ctx.Err() != nil {
 		return s, commandError("cancelled", "Cancelled", 3)
@@ -316,7 +324,7 @@ func preparePull(ctx context.Context, path string, files map[string]string, befo
 	if err = syncPullDir(r, tmp); err != nil {
 		return s, err
 	}
-	after, err := snapshotPull(ctx, path)
+	after, err := snapshot(ctx, path)
 	if err != nil {
 		return s, err
 	}

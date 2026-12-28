@@ -205,7 +205,9 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	generate.Flags().Var(&stringOption{target: &o.App}, "app", "Remote App address org/app or id:app_…")
 	generate.Flags().Var(&stringOption{target: &o.Layer}, "env", "Local configuration or remote Environment slug or ID")
 	generate.Flags().BoolVar(&o.Check, "check", false, "Fail on missing or stale types without writing them")
-	pull := leaf(root, "pull", "Review and export the Project Stack into local YAML files", "  aimount pull")
+	pull := leaf(root, "pull", "Review and export a saved Environment into local YAML files", "  aimount pull --env staging")
+	pull.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	pull.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
 	pull.Flags().BoolVar(&o.Recover, "recover", false, "Recover an interrupted local pull without contacting the API")
 	root.SetHelpCommand(&cobra.Command{
 		Use: "help [command]", Short: "Help about any command",
@@ -286,6 +288,9 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 				return o, errors.New("Project cannot be empty")
 			}
 		}
+	}
+	if o.Recover && (o.App != "" || o.Layer != "") {
+		return o, errors.New("offline recovery takes no remote target")
 	}
 	if o.Recover && o.Yes {
 		return o, errors.New("--recover does not use --yes")
