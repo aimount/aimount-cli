@@ -23,11 +23,11 @@ func credentialIDValid(id string) bool {
 func credentialCollection(path string) string {
 	path, _, _ = strings.Cut(path, "?")
 	parts := strings.Split(path, "/")
-	if (len(parts) == 8 || len(parts) == 10) && strings.HasPrefix(path, managementBase+"apps/") && parts[5] == "environments" {
-		if len(parts) == 8 && parts[7] == "keys" {
+	if len(parts) >= 8 && strings.HasPrefix(path, managementBase+"apps/") && parts[5] == "environments" {
+		if (len(parts) == 8 || len(parts) == 9) && parts[7] == "keys" {
 			return "keys"
 		}
-		if len(parts) == 10 && parts[7] == "integration" && parts[9] == "secrets" {
+		if (len(parts) == 10 || len(parts) == 11) && parts[7] == "integration" && parts[9] == "secrets" {
 			return "secrets"
 		}
 	}
@@ -123,7 +123,19 @@ func listAppCredentials(ctx context.Context, c *Client, path, app string, runtim
 	safe := make([]object, 0, len(items))
 	seen := map[string]bool{}
 	for _, item := range items {
-		m := credentialMetadata(obj(item), app, runtime)
+		raw := obj(item)
+		if runtime && strings.HasPrefix(path, managementBase) {
+			meta := fields(raw, "id", "name", "created_at")
+			meta["app_id"] = app
+			if raw["expires_at"] != nil {
+				meta["expires_at"] = raw["expires_at"]
+			}
+			if obj(raw["permissions"])["quotas"] == "write" {
+				meta["scopes"] = []any{quotaWriteScope}
+			}
+			raw = meta
+		}
+		m := credentialMetadata(raw, app, runtime)
 		id := str(m["id"])
 		if m == nil || seen[id] {
 			return nil, invalid
@@ -135,6 +147,13 @@ func listAppCredentials(ctx context.Context, c *Client, path, app string, runtim
 }
 
 func credentialPath(project, app string, api bool) string {
+	if idValid(project, "env") {
+		base := managementBase + "apps/" + app + "/environments/" + project
+		if api {
+			return base + "/keys"
+		}
+		return base + "/integration/tools/secrets"
+	}
 	base := "/v0/projects/" + project + "/apps/" + app
 	if api {
 		return base + "/runtime-credentials"
@@ -161,7 +180,18 @@ func (r *runner) manageAppCredentials(c *Client, o Options, project, app string)
 			return nil, err
 		}
 		defer d.close()
-		meta, value, err := r.issue(c, o, project, app, name, api)
+		var meta object
+		var value string
+		if o.environmentCredentials() {
+			var id string
+			id, value, err = r.issueEnvironment(c, credentialPath(project, app, api), project, name, api, o.QuotasWrite)
+			meta = object{"id": id, "app_id": app, "name": name, "environment_id": project}
+			if o.QuotasWrite {
+				meta["scopes"] = []any{quotaWriteScope}
+			}
+		} else {
+			meta, value, err = r.issue(c, o, project, app, name, api)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -207,6 +237,9 @@ func (r *runner) manageAppCredentials(c *Client, o Options, project, app string)
 	if _, err = c.request(r.ctx, "DELETE", path+"/"+id, "", ""); err != nil {
 		if refusal(err) != nil {
 			return nil, err
+		}
+		if o.environmentCredentials() {
+			return nil, commandError("credential_revoke_unknown", "Revocation unconfirmed. Check ID "+id+" in Environment "+project, 1)
 		}
 		return nil, commandError("credential_revoke_unknown", "Revocation unconfirmed. Check ID "+id+" with: "+o.suggest(o.Command+" list id:"+app, project), 1)
 	}

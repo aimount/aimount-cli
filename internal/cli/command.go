@@ -227,7 +227,7 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	apply.Flags().BoolVar(&o.AllowAccessRemoval, "allow-access-removal", false, "Separately approve removal of reviewed Plans and Quotas")
 	apply.Flags().BoolVar(&o.AllowKeyDestinationChange, "allow-key-destination-change", false, "Approve sending replacement keys to changed provider origins")
 	apply.Flags().BoolVar(&o.Prune, "prune", false, "Allow irreversible deletion of omitted resources and owned data")
-	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Require an empty Project")
+	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Require a verified empty Environment")
 	renderCmd := leaf(root, "render", "Build one Assistant Stack offline", "  aimount render --env local")
 	renderCmd.Flags().Var(&stringOption{target: &o.Layer}, "env", "Local Environment configuration")
 	generate := leaf(root, "generate", "Generate Assistant types from the local or saved Stack", "  aimount generate --env local --check\n  aimount generate --remote --env production")

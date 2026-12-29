@@ -381,6 +381,9 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 	case "app api-key create", "app webhook-secret create", "app api-key revoke", "app webhook-secret revoke":
 		line("App", value["app_id"])
+		if value["environment_id"] != nil {
+			line("Environment", value["environment_id"])
+		}
 		line("Credential ID", value["id"])
 		line("Name", value["name"])
 		if len(list(value["scopes"])) > 0 {
@@ -392,7 +395,11 @@ func printText(out io.Writer, result Result, o Options) {
 			line("One-time value delivered to", value["delivery"])
 		}
 	case "app api-key list", "app webhook-secret list":
-		writeTarget(out, result.API, result.Project, o)
+		if value["environment_id"] != nil {
+			line("Environment", value["environment_id"])
+		} else {
+			writeTarget(out, result.API, result.Project, o)
+		}
 		line("App", value["app_id"])
 		items, _ := value["items"].([]object)
 		if len(items) == 0 {

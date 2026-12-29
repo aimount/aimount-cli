@@ -436,9 +436,16 @@ func (r *runner) devCredentials(c *Client, o Options, app, env, name string, gra
 
 func (r *runner) issuePersonal(c *Client, path, env, key string) (string, string, error) {
 	path += map[string]string{assistantKey: "/keys", toolSecret: "/integration/tools/secrets", eventSecret: "/integration/events/secrets"}[key]
-	name := "aimount dev " + uuid()
+	return r.issueEnvironment(c, path, env, "aimount dev "+uuid(), key == assistantKey, false)
+}
+
+func (r *runner) issueEnvironment(c *Client, path, env, name string, api, quotasWrite bool) (string, string, error) {
 	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. Check "+name+" in Console before issuing another credential.", 1)
-	m, err := c.request(r.ctx, "POST", path, wire(object{"name": name}), "")
+	body := object{"name": name}
+	if quotasWrite {
+		body["permissions"] = object{"sessions": "full", "users": "full", "user_tokens": true, "memory": "full", "files": "full", "agents": "read", "quotas": "write"}
+	}
+	m, err := c.request(r.ctx, "POST", path, wire(body), "")
 	if err != nil {
 		if problem := refusal(err); problem != nil {
 			return "", "", problem
@@ -447,7 +454,7 @@ func (r *runner) issuePersonal(c *Client, path, env, key string) (string, string
 	}
 	id := str(m["id"])
 	value, prefix := str(m["secret"]), "whsec_"
-	if key == assistantKey {
+	if api {
 		if m["environment_id"] != env {
 			return "", "", unknown
 		}

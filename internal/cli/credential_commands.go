@@ -18,10 +18,18 @@ func validCredentialName(s string) bool {
 	return s != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= 256 && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
+func (o Options) environmentCredentials() bool {
+	return (o.Command == apiKeys || o.Command == webhookSecrets) && (o.Layer != "" || strings.Contains(o.App, "/") || strings.HasPrefix(o.App, "id:app_") && o.Project == "")
+}
+
 func addCredentialCommands(app *cobra.Command, o *Options, inputs map[string]*stringOption) {
 	add := func(parent *cobra.Command, command, action, summary string) {
 		cmd := &cobra.Command{Use: action + " <app>", Short: summary + " (App slug or id:app_…)"}
 		parent.AddCommand(cmd)
+		if command != connect {
+			cmd.Short = summary + " (org/app or id:app_…)"
+			cmd.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+		}
 		if command == connect || command == apiKeys && action == "create" {
 			cmd.Flags().BoolVar(&o.QuotasWrite, "quotas-write", false, "Grant quotas:write to the new App API key (Owner or Administrator only)")
 		}
@@ -43,7 +51,7 @@ func addCredentialCommands(app *cobra.Command, o *Options, inputs map[string]*st
 			flag("out", "o", "New private file for the one-time value (required without prompts)", &o.SecretFile)
 		}
 		cmd.RunE = func(_ *cobra.Command, args []string) error {
-			if len(args) != 1 && !(action == "revoke" && len(args) == 2) || !validSelector(args[0], "app") {
+			if len(args) != 1 && !(action == "revoke" && len(args) == 2) || !validSelector(args[0], "app") && (command == connect || !appAddress(args[0])) {
 				return commandError("command_invalid", "Provide an App slug or id:app_… after the action; only revoke accepts a second argument", 1)
 			}
 			if len(args) == 2 {

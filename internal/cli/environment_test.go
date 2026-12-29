@@ -129,6 +129,72 @@ func TestEnvironmentMergeSelection(t *testing.T) {
 	}
 }
 
+func TestEnvironmentCredentials(t *testing.T) {
+	const app, env, id = "app_0123456789ABCDEF", "env_0123456789ABCDEF", "0123456789ABCDEF"
+	const base = managementBase + "apps/" + app + "/environments/"
+	dir := t.TempDir()
+	value := strings.Repeat("A", 43)
+	var issued, revoked int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","management":{"resources":{"app_credentials":true,"webhook_secrets":true}}}}`)
+		case managementBase + "organizations/org_0123456789ABCDEF":
+			io.WriteString(w, `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`)
+		case managementBase + "apps/" + app:
+			io.WriteString(w, `{"id":"`+app+`","name":"Shop","slug":"shop","type":"assistant","organization_id":"org_0123456789ABCDEF","status":"active"}`)
+		case base + "resolve?id=" + env:
+			io.WriteString(w, `{"app_id":"`+app+`","id":"`+env+`","slug":"production","type":"production"}`)
+		case base + env + "/keys", base + env + "/integration/tools/secrets":
+			if r.Method == "POST" {
+				issued++
+				w.WriteHeader(201)
+				if strings.HasSuffix(r.URL.Path, "keys") {
+					io.WriteString(w, `{"environment_id":"`+env+`","id":"`+id+`","token":"aim_runtime_`+id+`_`+value+`"}`)
+				} else {
+					io.WriteString(w, `{"name":"library","id":"`+id+`","secret":"whsec_`+value+`"}`)
+				}
+				return
+			}
+			io.WriteString(w, `{"environment_id":"`+env+`","items":[{"id":"`+id+`","name":"library","created_at":"2026-12-29T00:00:00Z","expires_at":null,"unexpected":"`+value+`"}],"next_cursor":null}`)
+		case base + env + "/keys/" + id, base + env + "/integration/tools/secrets/" + id:
+			if r.Method != "DELETE" {
+				t.Error("unexpected method")
+			}
+			revoked++
+			w.WriteHeader(204)
+		default:
+			t.Error("unexpected path", r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	for _, kind := range []string{"api-key", "webhook-secret"} {
+		path := filepath.Join(dir, kind)
+		for _, action := range []string{"create", "list", "revoke"} {
+			args := []string{"app", kind, action, "id:" + app, "--env", "id:" + env, "--dir", dir, "--json"}
+			if action == "create" {
+				args = append(args, "--out", path, "--name", "library")
+			}
+			if action == "revoke" {
+				args = append(args, id, "--yes")
+			}
+			var out, diag strings.Builder
+			code := Main(t.Context(), args, map[string]string{"AIMOUNT_API_URL": srv.URL, "AIMOUNT_ACCESS_TOKEN": "test"}, os.Stdin, &out, &diag)
+			if code != 0 || !strings.Contains(out.String(), env) || strings.Contains(out.String()+diag.String(), value) {
+				t.Fatal("wrong environment credential result", code, out.String(), diag.String())
+			}
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || !strings.HasSuffix(strings.TrimSpace(string(raw)), value) {
+			t.Fatal("missing private file", err)
+		}
+	}
+	if issued != 2 || revoked != 2 {
+		t.Fatal("wrong write count", issued, revoked)
+	}
+}
+
 func TestEnvironmentApplyDestinationConsent(t *testing.T) {
 	const app, env = "app_0123456789ABCDEF", "env_0123456789ABCDEF"
 	dir := t.TempDir()
@@ -179,6 +245,11 @@ func TestEnvironmentApplyDestinationConsent(t *testing.T) {
 	}
 	if writes != 1 {
 		t.Fatal("wrong write count", writes)
+	}
+	var out, diag strings.Builder
+	code := Main(t.Context(), []string{"apply", "--require-empty", "--yes", "--dir", dir, "--app", "id:" + app, "--env", "staging", "--json"}, map[string]string{"AIMOUNT_API_URL": srv.URL, "AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &diag)
+	if code == 0 || !strings.Contains(out.String(), `"not_empty"`) || writes != 1 {
+		t.Fatal("unconfirmed empty target", out.String())
 	}
 }
 

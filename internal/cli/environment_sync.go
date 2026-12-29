@@ -117,6 +117,9 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 	if !planning {
 		return result, nil
 	}
+	if empty, ok := raw["empty"].(bool); ok {
+		result["empty"] = empty
+	}
 	rs := obj(raw["read_set"])
 	if rs["environment_id"] != env || list(rs["resources"]) == nil || list(rs["credentials"]) == nil || str(rs["membership_incarnation"]) == "" || len(str(rs["graph_digest"])) != 64 {
 		return nil, invalid
@@ -279,7 +282,7 @@ func (r *runner) syncStack(c *Client, o Options, app, env string, graph object, 
 	if o.Output != "json" {
 		writeEnvironmentPlan(r.errOut, plan)
 	}
-	if o.RequireEmpty && slices.ContainsFunc(objects(read["resources"]), func(v object) bool { return v["id"] != env }) {
+	if o.RequireEmpty && (plan["empty"] != true || plan["endpoints_hidden"] != false || slices.ContainsFunc(objects(read["resources"]), func(v object) bool { return v["id"] != env })) {
 		return nil, commandError("not_empty", "Target Environment is not empty", 2)
 	}
 	if plan["changed"] == false {
