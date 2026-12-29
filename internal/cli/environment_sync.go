@@ -24,6 +24,16 @@ func writeEnvironmentPlan(w io.Writer, plan object) {
 			continue
 		}
 		writeResourceDiff(w, v)
+		if impact := obj(v["impact"]); impact != nil {
+			for _, field := range []struct{ key, label string }{{"agents", "Affected Agents"}, {"plans", "Affected Plans"}, {"lost_defaults", "Lost defaults"}} {
+				if names := list(impact[field.key]); len(names) > 0 {
+					fmt.Fprintln(w, "      "+field.label+":", names)
+				}
+			}
+			if impact["transcription"] == true {
+				fmt.Fprintln(w, "      Dictation uses this Model.")
+			}
+		}
 	}
 	if plan["changed"] == false {
 		fmt.Fprintln(w, "No changes.")
@@ -102,6 +112,29 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 			}
 		}
 		if planning {
+			if raw, ok := v["impact"]; ok {
+				impact := obj(raw)
+				if _, ok := impact["transcription"].(bool); !ok || kind != "model" {
+					return nil, invalid
+				}
+				for _, key := range []string{"agents", "plans", "lost_defaults"} {
+					if list(impact[key]) == nil {
+						return nil, invalid
+					}
+					for _, val := range list(impact[key]) {
+						parts := strings.Split(str(val), "/")
+						if key == "lost_defaults" && (len(parts) < 2 || len(parts) > 3) || key != "lost_defaults" && len(parts) != 1 {
+							return nil, invalid
+						}
+						for _, part := range parts {
+							if !nameRE.MatchString(part) {
+								return nil, invalid
+							}
+						}
+					}
+				}
+				change["impact"] = fields(impact, "agents", "plans", "lost_defaults", "transcription")
+			}
 			for _, side := range []string{"before", "after"} {
 				if raw, ok := v[side]; ok {
 					if obj(raw) == nil {

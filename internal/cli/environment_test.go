@@ -81,6 +81,7 @@ func TestEnvironmentApplyManualReplay(t *testing.T) {
 func TestEnvironmentPlanExplainsChanges(t *testing.T) {
 	app, env := "app_0123456789ABCDEF", "env_0123456789ABCDEF"
 	changes := []any{
+		object{"kind": "model", "slug": "chat", "operation": "update", "before": object{"enabled": true}, "after": object{"enabled": false}, "impact": object{"agents": []any{"support"}, "plans": []any{"paid"}, "lost_defaults": []any{"paid/support/quick"}, "transcription": true, "private": "do-not-print"}},
 		object{"kind": "agent", "slug": "support", "operation": "update", "previous_revision": 3, "before": object{"enabled": true, "instruction": "old", "modes": object{"quick": object{"model": "small"}}}, "after": object{"enabled": false, "instruction": "new", "modes": object{"quick": object{"model": "large"}}, "private": "do-not-print"}},
 		object{"kind": "tool", "slug": "lookup", "operation": "delete", "previous_revision": 1},
 		object{"kind": "integration", "slug": "", "operation": "update", "after": object{"tool_endpoint": object{"url_source": "env", "url": "https://private.example/secret"}}},
@@ -91,7 +92,7 @@ func TestEnvironmentPlanExplainsChanges(t *testing.T) {
 	}
 	var out strings.Builder
 	writeEnvironmentPlan(&out, plan)
-	for _, word := range []string{"revision 3", "Disabled", "Instructions changed", "quick", "small", "large", "irreversible", "env"} {
+	for _, word := range []string{"revision 3", "Disabled", "Instructions changed", "quick", "small", "large", "irreversible", "env", "Affected Agents: [support]", "Affected Plans: [paid]", "Lost defaults: [paid/support/quick]", "Dictation"} {
 		if !strings.Contains(out.String(), word) {
 			t.Error("missing", word, out.String())
 		}
