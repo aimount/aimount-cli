@@ -609,6 +609,25 @@ func TestForwardingRefusesRedirectAndNonlocalDial(t *testing.T) {
 	}
 }
 
+func TestEnvironmentCostTiers(t *testing.T) {
+	files := assistantFiles()
+	const card = `{input_tokens: "1.234567", output_tokens: "2", tiers: [{above_input_tokens: 7, input_tokens: "3", output_tokens: "9.123456"}, {above_input_tokens: 8192, input_tokens: "12", output_tokens: "18"}]}`
+	model := strings.Replace(files["models/smart.yaml"], "  connections:", "  cost: "+card+"\n  pricing: {multiplier: \"1.5\"}\n  connections:", 1)
+	model = strings.Replace(model, "      name: Primary", "      name: Primary\n      cost: "+strings.Replace(card, "1.234567", "5.123456", 1), 1)
+	root := t.TempDir()
+	for _, bad := range []string{"", "7", "6", "8.1"} {
+		files["models/smart.yaml"] = model
+		if bad != "" {
+			files["models/smart.yaml"] = strings.Replace(model, "above_input_tokens: 8192", "above_input_tokens: "+bad, 1)
+		}
+		writeFiles(t, root, files)
+		got := offline(t, root, bad == "", "render", "--json")
+		if bad == "" && (strings.Count(got, `"above_input_tokens":8192`) != 2 || !strings.Contains(got, `"input_tokens":"5.123456"`) || !strings.Contains(got, `"input_tokens":"1.234567"`) || !strings.Contains(got, `"multiplier":"1.5"`)) {
+			t.Fatal("lost independent cost schedules", got)
+		}
+	}
+}
+
 func TestEnvironmentRender(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, assistantFiles())
