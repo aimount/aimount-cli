@@ -320,6 +320,27 @@ func TestEnvironmentCustomLanguage(t *testing.T) {
 	}
 }
 
+func TestEnvironmentCompaction(t *testing.T) {
+	root := t.TempDir()
+	files := assistantFiles()
+	files["models/smart.yaml"] = strings.Replace(files["models/smart.yaml"], "  type: language", "  type: language\n  effort: {allowed: [low, none], default: low}", 1)
+	files["agents/help/agent.yaml"] += "\n  compaction: {effort: none}"
+	files["app.yaml"] = "compaction: {model: smart, effort: low}"
+	writeFiles(t, root, files)
+	got := offline(t, root, true, "render", "--json")
+	if !strings.Contains(got, `"compaction":{"effort":"none"}`) || !strings.Contains(got, `"compaction":{"effort":"low","model":"smart"}`) {
+		t.Fatal(got)
+	}
+	for _, bad := range []string{"{}", "{model: missing}", "{model: smart, effort: high}", "{effort: bogus}", "{model: smart, key: secret}"} {
+		writeFiles(t, root, map[string]string{"app.yaml": "compaction: " + bad})
+		offline(t, root, false, "render")
+	}
+	writeFiles(t, root, map[string]string{"app.yaml": "compaction: null"})
+	if got := offline(t, root, true, "render", "--json"); !strings.Contains(got, `"compaction":null`) {
+		t.Fatal(got)
+	}
+}
+
 func TestEnvironmentCustomDictation(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"models/voice.yaml": `version: 1

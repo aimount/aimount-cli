@@ -88,15 +88,15 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 		if slug, ok := strings.CutPrefix(str(k), "storage/"); ok && nameRE.MatchString(slug) {
 			continue
 		}
-		if !slices.Contains([]string{"access", "event_endpoint", "tool_endpoint", "transcription"}, str(k)) {
+		if !slices.Contains([]string{"access", "event_endpoint", "tool_endpoint", "transcription", "compaction"}, str(k)) {
 			return nil, invalid
 		}
 	}
 	changes := []any{}
 	for _, v := range objects(raw["changes"]) {
 		kind := str(v["kind"])
-		singleton := kind == "access" || kind == "integration" || kind == "transcription"
-		if !slices.Contains([]string{"agent", "model", "tool", "access", "integration", "storage", "transcription"}, kind) || !slices.Contains([]string{"create", "update", "delete"}, str(v["operation"])) || !singleton && !nameRE.MatchString(str(v["slug"])) {
+		singleton := kind == "access" || kind == "integration" || kind == "transcription" || kind == "compaction"
+		if !slices.Contains([]string{"agent", "model", "tool", "access", "integration", "storage", "transcription", "compaction"}, kind) || !slices.Contains([]string{"create", "update", "delete"}, str(v["operation"])) || !singleton && !nameRE.MatchString(str(v["slug"])) {
 			return nil, invalid
 		}
 		if singleton && v["slug"] != "" {
@@ -137,6 +137,10 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 			}
 			for _, side := range []string{"before", "after"} {
 				if raw, ok := v[side]; ok {
+					if raw == nil && (kind == "compaction" || kind == "transcription") {
+						change[side] = nil
+						continue
+					}
 					if obj(raw) == nil {
 						return nil, invalid
 					}
@@ -165,7 +169,7 @@ func stackResponse(raw object, app, env string, planning bool) (object, error) {
 	}
 	resources, creds := []any{}, []any{}
 	for _, v := range objects(rs["resources"]) {
-		prefix := map[string]string{"agent": "agt", "model": "mdl", "tool": "tol", "storage": "sto", "access": "env", "integration": "env", "transcription": "env"}[str(v["kind"])]
+		prefix := map[string]string{"agent": "agt", "model": "mdl", "tool": "tol", "storage": "sto", "access": "env", "integration": "env", "transcription": "env", "compaction": "env"}[str(v["kind"])]
 		if prefix == "" || !idValid(str(v["id"]), prefix) || str(v["etag"]) == "" || prefix == "env" && (v["id"] != env || v["slug"] != "") || prefix != "env" && !nameRE.MatchString(str(v["slug"])) {
 			return nil, invalid
 		}

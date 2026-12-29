@@ -144,6 +144,9 @@ func portableStack(remote, local object, hidden bool) (object, error) {
 				return nil, invalid
 			}
 			s := fields(obj(raw), strings.Fields(keys)...)
+			if kind == "agents" && obj(raw)["compaction"] != nil {
+				s["compaction"] = fields(obj(obj(raw)["compaction"]), "model", "effort")
+			}
 			if _, ok := s["enabled"].(bool); !ok {
 				return nil, invalid
 			}
@@ -179,6 +182,9 @@ func portableStack(remote, local object, hidden bool) (object, error) {
 			return nil, invalid
 		}
 		settings = fields(obj(v), "transcription", "tool_endpoint", "event_endpoint")
+		if obj(v)["compaction"] != nil {
+			settings["compaction"] = fields(obj(obj(v)["compaction"]), "model", "effort")
+		}
 	}
 	for _, key := range []string{"tool_endpoint", "event_endpoint"} {
 		prior, configured := obj(local["app"])[key]
@@ -260,11 +266,13 @@ func (r *runner) pullEnvironment(c *Client, o Options, target, team object) ([]s
 			}
 		}
 	}
-	if obj(parent["app"])["transcription"] != nil && obj(stack["app"])["transcription"] == nil {
-		if stack["app"] == nil {
-			stack["app"] = object{}
+	for _, key := range []string{"transcription", "compaction"} {
+		if obj(parent["app"])[key] != nil && obj(stack["app"])[key] == nil {
+			if stack["app"] == nil {
+				stack["app"] = object{}
+			}
+			obj(stack["app"])[key] = nil
 		}
-		obj(stack["app"])["transcription"] = nil
 	}
 	files := layerFiles(parent, stack, prefix)
 	if err := r.reviewPull(o, managed, files); err != nil {

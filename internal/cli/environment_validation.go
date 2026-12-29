@@ -218,6 +218,26 @@ func stackTool(s object, p string) {
 	}
 }
 
+func compactionPolicy(raw any, models object, path string) object {
+	c := strictObject(raw, []string{"model", "effort"}, nil, path)
+	if len(c) == 0 {
+		fail(path, "expected compaction model or effort")
+	}
+	if v, ok := c["effort"]; ok && !slices.Contains(effortLevels, str(v)) {
+		fail(path, "invalid compaction effort")
+	}
+	if v, ok := c["model"]; ok {
+		m := obj(models[str(v)])
+		if m["type"] != "language" {
+			fail(path, "expected a language Model for compaction")
+		}
+		if e := c["effort"]; e != nil && !slices.Contains(list(obj(m["effort"])["allowed"]), e) {
+			fail(path, "unsupported compaction effort")
+		}
+	}
+	return c
+}
+
 func validateEnvironment(stack object) {
 	models := obj(stack["models"])
 	agents := obj(stack["agents"])
@@ -231,9 +251,17 @@ func validateEnvironment(stack object) {
 	for slug, v := range obj(stack["storages"]) {
 		strictObject(v, strings.Fields("name enabled description"), nil, "storages/"+slug+".yaml")
 	}
+	var inherited object
+	if raw := obj(stack["app"])["compaction"]; raw != nil {
+		inherited = compactionPolicy(raw, models, "app.yaml")
+	}
 	for slug, v := range agents {
 		p := "agents/" + slug + "/agent.yaml"
-		s := strictObject(v, strings.Fields("name enabled description instruction tools storages memory modes default_mode"), []string{"modes"}, p)
+		s := strictObject(v, strings.Fields("name enabled description instruction tools storages memory modes default_mode compaction"), []string{"modes"}, p)
+		policy := inherited
+		if raw, ok := s["compaction"]; ok {
+			policy = compactionPolicy(raw, models, p)
+		}
 		for _, k := range []string{"tools", "storages"} {
 			if refs, ok := s[k]; ok {
 				stackRefs(refs, obj(stack[k]), 0, p)
@@ -259,6 +287,9 @@ func validateEnvironment(stack object) {
 			if e, ok := mode["effort"]; ok && !slices.Contains(list(obj(model["effort"])["allowed"]), e) {
 				fail(p, "unsupported Mode effort")
 			}
+			if policy != nil && policy["model"] == nil && !slices.Contains(list(obj(model["effort"])["allowed"]), policy["effort"]) {
+				fail(p, "unsupported inherited compaction effort")
+			}
 		}
 	}
 	if v, ok := stack["access"]; ok {
@@ -267,12 +298,12 @@ func validateEnvironment(stack object) {
 	if v, ok := stack["app"]; ok {
 		const p = "app.yaml"
 		app := maps.Clone(obj(v))
-		for _, key := range []string{"tool_endpoint", "event_endpoint", "transcription"} {
+		for _, key := range []string{"tool_endpoint", "event_endpoint", "transcription", "compaction"} {
 			if app[key] == nil {
 				delete(app, key)
 			}
 		}
-		strictObject(app, strings.Fields("tool_endpoint event_endpoint transcription"), nil, p)
+		strictObject(app, strings.Fields("tool_endpoint event_endpoint transcription compaction"), nil, p)
 		for _, k := range []string{"tool_endpoint", "event_endpoint"} {
 			if raw, ok := app[k]; ok {
 				allowed := []string{"url", "var"}

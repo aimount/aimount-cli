@@ -8,10 +8,15 @@ import (
 
 func reviewConfiguration(kind string, raw object) object {
 	switch kind {
+	case "compaction":
+		return fields(raw, "model", "effort")
 	case "transcription":
 		return fields(raw, "model", "language", "max_duration_seconds", "prompt")
 	case "agent":
 		v := fields(raw, "name", "description", "enabled", "instruction", "memory", "default_mode", "tools", "storages")
+		if raw["compaction"] != nil {
+			v["compaction"] = fields(obj(raw["compaction"]), "model", "effort")
+		}
 		modes := object{}
 		for slug, m := range obj(raw["modes"]) {
 			modes[slug] = fields(obj(m), "name", "description", "model", "effort", "max_output_tokens")
@@ -54,7 +59,7 @@ func reviewConfiguration(kind string, raw object) object {
 
 func writeResourceDiff(w io.Writer, change object) {
 	before, after := obj(change["before"]), obj(change["after"])
-	if after == nil {
+	if after == nil && change["kind"] != "compaction" {
 		return
 	}
 	var r review
@@ -64,7 +69,10 @@ func writeResourceDiff(w io.Writer, change object) {
 	r.field("Name", str(before["name"]), str(after["name"]))
 	r.description("Description", before, after)
 	switch change["kind"] {
+	case "compaction":
+		r.schema("Compaction", before, after)
 	case "agent":
+		r.schema("Compaction", before["compaction"], after["compaction"])
 		if old, next := str(before["instruction"]), str(after["instruction"]); old != next {
 			r.line(instructionDiff(old, next, false))
 		}
