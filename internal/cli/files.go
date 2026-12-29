@@ -827,7 +827,7 @@ func validModalities(inputs []any, output any) bool {
 
 // These optional settings are only defined for compatible Chat Completions.
 func invalidConnectionOption(n object) string {
-	compatibleChat := n["provider"] == "openai_compatible" && n["api"] == "chat_completions"
+	compatibleChat := (n["provider"] == "custom" || n["provider"] == "openai_compatible") && n["api"] == "chat_completions"
 	if v, ok := n["thinking"]; ok && (!compatibleChat || v != "disabled") {
 		return "thinking"
 	}

@@ -197,7 +197,7 @@ func TestEnvironmentPullRetargetedConnection(t *testing.T) {
 		bindStackInputs(remote)
 		n := objects(obj(obj(remote["models"])["smart"])["connections"])[0]
 		if changed {
-			n["provider"] = "openai_compatible"
+			n["provider"] = "custom"
 			n["api"] = "responses"
 			n["base_url"] = "https://other.example/api"
 		}
@@ -220,7 +220,28 @@ func TestEnvironmentPullVariableDestinations(t *testing.T) {
 	}
 }
 
-func TestEnvironmentCompatibleDictation(t *testing.T) {
+func TestEnvironmentCustomLanguage(t *testing.T) {
+	for _, api := range []string{"responses", "chat_completions"} {
+		dir := t.TempDir()
+		files := assistantFiles()
+		base := "provider: custom\n      api: " + api + "\n      base_url: https://provider.example/v1"
+		if api == "chat_completions" {
+			base += "\n      thinking: disabled\n      output_token_parameter: max_tokens"
+		}
+		file := strings.Replace(files["models/smart.yaml"], "provider: openai", base, 1)
+		files["models/smart.yaml"] = file
+		writeFiles(t, dir, files)
+		if got := offline(t, dir, true, "render", "--json"); !strings.Contains(got, `"provider":"custom"`) {
+			t.Fatal("wrong provider")
+		}
+		for _, bad := range []string{strings.Replace(file, "custom", "openai_compatible", 1), strings.Replace(file, "api: "+api, "", 1), strings.Replace(file, "base_url: https://provider.example/v1", "", 1)} {
+			writeFiles(t, dir, map[string]string{"models/smart.yaml": bad})
+			offline(t, dir, false, "render")
+		}
+	}
+}
+
+func TestEnvironmentCustomDictation(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"models/voice.yaml": `version: 1
 kind: model
@@ -232,7 +253,7 @@ spec:
   connections:
     - slug: primary
       name: Custom
-      provider: openai_compatible
+      provider: custom
       api: audio_transcriptions
       base_url: https://voice.example/v1
       model: cx/transcribe

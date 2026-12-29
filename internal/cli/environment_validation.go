@@ -177,7 +177,7 @@ func stackModel(s object, p string, inputs *[]stackInput) {
 			if cr["api_key"] == nil || n["base_url"] != nil || n["api"] != nil {
 				fail(p, "invalid OpenAI route")
 			}
-		case "openai_compatible":
+		case "custom":
 			stackEndpoint(n["base_url"], p)
 			if kind == "speech_to_text" && n["api"] != "audio_transcriptions" || kind == "language" && !slices.Contains([]string{"responses", "chat_completions"}, str(n["api"])) {
 				fail(p, "invalid compatible route")
@@ -302,7 +302,7 @@ func validateEnvironment(stack object) {
 				fail(p, "expected a transcription Model")
 			}
 			for _, n := range objects(model["connections"]) {
-				if n["enabled"] != false && n["provider"] == "openai_compatible" && n["model"] == "cx/transcribe" && (t["prompt"] != nil || t["language"] != nil && t["language"] != "auto") {
+				if n["enabled"] != false && n["provider"] == "custom" && n["model"] == "cx/transcribe" && (t["prompt"] != nil || t["language"] != nil && t["language"] != "auto") {
 					fail(p, "this transcription connection requires automatic language detection and no prompt")
 				}
 			}
