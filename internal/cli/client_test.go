@@ -465,9 +465,9 @@ func TestConsumedResponseShapesAreTolerantAndPrivate(t *testing.T) {
 		{"/v0/projects/prj_0123456789ABCDEF", `{"id":"prj_0000000000000001","slug":"example_project","name":"Safe Project","status":"active"}`, ""},
 		{"/v0/projects/prj_0123456789ABCDEF", `{"id":"prj_0123456789ABCDEF","name":"example_project","display_name":"Safe Project","status":"active"}`, ""},
 		{"/v0/projects", `{"items":[{"id":"prj_0123456789ABCDEF","slug":"store","name":"Store",` + testProjectOwner + `"status":"active","version":9223372036854775808}],"next_cursor":null}`, ""},
-		{"/v0/organizations", `{"items":[{"id":"org_0123456789ABCDEF","slug":"example_org","name":"Safe Organization","future_secret":"never-output"}],"next_cursor":null}`, `{"items":[{"id":"org_0123456789ABCDEF","name":"Safe Organization","slug":"example_org"}],"next_cursor":null}`},
-		{"/v0/organizations", `{"items":[]}`, ""},
-		{"/v0/organizations", `{"items":[],"next_cursor":""}`, ""},
+		{"/v1/management/organizations", `{"items":[{"id":"org_0123456789ABCDEF","slug":"example_org","name":"Safe Organization","future_secret":"never-output"}],"next_cursor":null}`, `{"items":[{"id":"org_0123456789ABCDEF","name":"Safe Organization","slug":"example_org"}],"next_cursor":null}`},
+		{"/v1/management/organizations", `{"items":[]}`, ""},
+		{"/v1/management/organizations", `{"items":[],"next_cursor":""}`, ""},
 		{"/v0/auth/identity", `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF","display_name":{"private":"never-output"}},"authentication":{"method":"pat"}}`, ""},
 	} {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(tc.body)) }))
@@ -831,7 +831,7 @@ func TestAppReadSetIdentityAndCoverage(t *testing.T) {
 }
 
 func TestDiscoveryPaginationStopsAtNull(t *testing.T) {
-	const path = "/v0/organizations"
+	const path = "/v1/management/organizations"
 	const opaque = "opaque +/?&="
 	var requests atomic.Int32
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

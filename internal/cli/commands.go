@@ -698,7 +698,7 @@ func (r *runner) run(o Options) (Result, error) {
 		return finish(o.Command, target)
 	}
 	if o.Command == "org" {
-		items, err := client.pages(r.ctx, "/v0/organizations")
+		items, err := client.pages(r.ctx, managementBase+"organizations")
 		if err != nil {
 			return result, err
 		}

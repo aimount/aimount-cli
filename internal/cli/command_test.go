@@ -620,7 +620,7 @@ func TestHumanOutputFromCommands(t *testing.T) {
 		switch r.URL.Path {
 		case "/v0/auth/identity":
 			w.Write([]byte(`{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`))
-		case "/v0/organizations":
+		case "/v1/management/organizations":
 			w.Write([]byte(`{"items":[{"id":"org_0123456789ABCDEF","slug":"demo_org","name":"Demo","role":"owner"}],"next_cursor":null}`))
 		case "/v0/projects":
 			w.Write([]byte(`{"items":[{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Pet Care\u001b[31m\nInjected",` + testProjectOwner + `"status":"active"}],"next_cursor":null}`))

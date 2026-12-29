@@ -271,7 +271,7 @@ func printText(out io.Writer, result Result, o Options) {
 	case "org list":
 		context(value)
 		if len(list(value["items"])) == 0 {
-			fmt.Fprintln(out, "No accessible Organizations. Ask for an invitation in Aimount Cloud.")
+			fmt.Fprintln(out, "No accessible Organizations. Ask for an invitation in Aimount Console.")
 			return
 		}
 		table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)

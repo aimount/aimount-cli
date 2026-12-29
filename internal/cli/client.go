@@ -768,8 +768,9 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 		return discoveryProject(m)
 	}
 	base, _, _ := strings.Cut(path, "?")
-	if method == "GET" && (base == "/v0/projects" || base == "/v0/organizations" || strings.HasPrefix(base, "/v0/organizations/")) {
-		if base != "/v0/organizations" && !strings.HasSuffix(base, "/projects") {
+	organizations := base == managementBase+"organizations" || base == "/v0/organizations"
+	if method == "GET" && (base == "/v0/projects" || organizations || strings.HasPrefix(base, "/v0/organizations/")) {
+		if !organizations && !strings.HasSuffix(base, "/projects") {
 			if validateDiscoveryResource(m, "org") != nil || m["id"] != strings.TrimPrefix(base, "/v0/organizations/") {
 				return bad(s, "invalid_response")
 			}
@@ -782,7 +783,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 		out := make([]any, 0, len(items))
 		for _, v := range items {
 			item := obj(v)
-			if base == "/v0/organizations" {
+			if organizations {
 				if validateDiscoveryResource(item, "org") != nil {
 					return bad(s, "invalid_response")
 				}

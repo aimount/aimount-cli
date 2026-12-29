@@ -34,8 +34,8 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	var output bytes.Buffer
 	root := &cobra.Command{
 		Use: "aimount", Short: "Manage Aimount App resources as a declarative Stack",
-		Long:          "Manage Models, Tools, Agents and Apps in a Project.\nUse pull to export configuration, plan to review changes, and apply to save them.",
-		Example:       "  aimount auth login\n  aimount link --project id:prj_0000000000000001 --dir ./stack\n  aimount pull --dir ./stack\n  aimount plan --dir ./stack",
+		Long:          "Manage one App Environment per Stack.\nUse pull to export configuration, plan to review changes, and apply to save them.",
+		Example:       "  aimount auth login\n  aimount link acme/store --dir ./stack\n  aimount pull --dir ./stack --env staging\n  aimount plan --dir ./stack --env staging",
 		SilenceErrors: true, SilenceUsage: true,
 		SuggestionsMinimumDistance: 2,
 		CompletionOptions:          cobra.CompletionOptions{DisableDefaultCmd: true},
