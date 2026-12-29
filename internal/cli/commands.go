@@ -301,6 +301,18 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	client := newClient(api, token)
 	defer client.http.CloseIdleConnections()
+	if o.Command == "auth" && o.Args[0] == "revoke-current" {
+		if !explicitToken {
+			return bad("credential_required", "Set AIMOUNT_ACCESS_TOKEN explicitly. Use auth logout for a saved session.")
+		}
+		if err := r.confirm("Revoke both secrets of the token in AIMOUNT_ACCESS_TOKEN?", o, o.Yes); err != nil {
+			return result, err
+		}
+		if _, err := client.request(r.ctx, "DELETE", currentTokenPath, "", ""); err != nil {
+			return result, err
+		}
+		return finish("auth revoke-current", object{"revoked": true})
+	}
 	var identity object
 	login := o.Command == "auth" && o.Args[0] == "login"
 	if token != "" {
@@ -450,11 +462,21 @@ func (r *runner) run(o Options) (Result, error) {
 		if o.Output != "json" && (o.Command == "apply" || o.Command == "pull" || o.environmentCredentials() && o.Args[0] != "list") {
 			writeEnvironmentTarget(r.errOut, target, o.Verbose)
 		}
-		if o.environmentCredentials() || o.Command == "model" || o.Command == "storage" || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
+		if o.environmentCredentials() || o.Command == "automation-token" || o.Command == "model" || o.Command == "storage" || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
 			if o.Command != "plan" && binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
 				warning := "Using " + api + " " + str(obj(target["app"])["id"]) + " instead of the saved App for this command only."
 				fmt.Fprintln(r.errOut, "Warning: "+textValue(warning))
 				result.Warnings = append(result.Warnings, warning)
+			}
+			if o.Command == "automation-token" {
+				if automation || obj(obj(obj(identity["authentication"])["management"])["resources"])["automation_tokens"] != true {
+					return bad("permission_denied", "Use a personal token with automation_tokens")
+				}
+				v, err := r.automationToken(client, o, target)
+				if err != nil {
+					return result, err
+				}
+				return finish("automation-token "+o.Args[0], v)
 			}
 			if o.Command == "storage" {
 				v, err := r.storage(client, o, target)

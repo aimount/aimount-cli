@@ -23,6 +23,7 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	TokenPolicy, TokenExpiry, Overlap            string
 	DocumentPath, Folder, DownloadTo             string
 	Overwrite, DryRun                            bool
 	Take, Keep                                   []string
@@ -377,7 +378,8 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	creatingEnvironment := method == "POST" && strings.HasPrefix(path, managementBase+"apps/") && strings.HasSuffix(path, "/environments")
 	storage := strings.Contains(path, "/storages/")
 	storageWrite := storage && key != ""
-	mutation := storageWrite || creatingEnvironment || creatingApp || method == "POST" && (strings.HasSuffix(path, "/stack/apply") || strings.HasSuffix(path, "/merge/apply"))
+	automationWrite := method != "GET" && strings.Contains(path, "/automation-tokens")
+	mutation := automationWrite || storageWrite || creatingEnvironment || creatingApp || method == "POST" && (strings.HasSuffix(path, "/stack/apply") || strings.HasSuffix(path, "/merge/apply"))
 	planning := method == "POST" && (strings.HasSuffix(path, "/stack/plan") || strings.HasSuffix(path, "/merge/plan"))
 	bad := func(status int, code string) (object, error) {
 		return nil, &APIError{Status: status, Code: code, Unknown: mutation || replace}
@@ -402,7 +404,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	if tag != "" {
 		r.Header.Set("If-Match", tag)
 	}
-	if storageWrite || (credential != "" || connection) && method == "POST" {
+	if automationWrite || storageWrite || (credential != "" || connection) && method == "POST" {
 		// Use a fresh HTTP/1 connection: neither connection reuse nor protocol retries can replay issuance.
 		h = boundedHTTP()
 		t := h.Transport.(*http.Transport)
@@ -488,6 +490,18 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			apiErr.Fields = stackErrorFields(problem)
 		}
 		return nil, apiErr
+	}
+	if automationWrite {
+		want := 200
+		if method == "DELETE" {
+			want = 204
+		} else if method == "POST" && strings.HasSuffix(path, "/automation-tokens") {
+			want = 201
+		}
+		if s != want {
+			return bad(s, "invalid_response")
+		}
+		return m, nil
 	}
 	if path == currentTokenPath && s != 204 {
 		return bad(s, "invalid_response")

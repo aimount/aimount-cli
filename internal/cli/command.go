@@ -123,6 +123,35 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	login.Flags().BoolVar(&o.Development, "development", false, "Request Development access if the saved token lacks it")
 	login.MarkFlagsMutuallyExclusive("development", "app-create")
 	leaf(auth, "logout", "Revoke and remove the saved CLI session for the selected API", "")
+	leaf(auth, "revoke-current", "Revoke the token supplied in AIMOUNT_ACCESS_TOKEN", "")
+	automation := group("automation-token", "Manage CI tokens for one Environment with a personal token")
+	automation.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	automation.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+	for _, action := range []string{"list", "create", "edit", "rotate", "revoke"} {
+		cmd := leaf(automation, action, action+" Environment automation credentials", "")
+		if action != "list" && action != "create" {
+			cmd.Use = action + " <aut_…>"
+			cmd.Args = func(_ *cobra.Command, args []string) error {
+				if len(args) != 1 || !idValid(args[0], "aut") {
+					return errors.New("provide an Automation Token ID")
+				}
+				return nil
+			}
+		}
+		if action == "create" || action == "edit" {
+			cmd.Flags().Var(&stringOption{target: &o.CredentialName}, "name", "Token name")
+			cmd.Flags().Var(&stringOption{target: &o.TokenPolicy}, "policy", "JSON file with resources and optional document_storage_ids (default on create: Deployment)")
+		}
+		if action == "create" || action == "rotate" {
+			cmd.Flags().Var(&stringOption{target: &o.SecretFile}, "out", "New private file for the one-time token")
+		}
+		if action == "rotate" {
+			cmd.Flags().Var(&stringOption{target: &o.Overlap}, "overlap", "Previous secret lifetime: none (default), 1h, 24h or 7d")
+		}
+		if action != "list" && action != "revoke" {
+			cmd.Flags().Var(&stringOption{target: &o.TokenExpiry}, "expires", "Expiry as RFC 3339 or never")
+		}
+	}
 	org := group("org", "View accessible Organizations")
 	leaf(org, "list", "List Organizations and roles", "")
 	inputs["org"] = &stringOption{target: &o.Organization}

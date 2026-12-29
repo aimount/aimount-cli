@@ -327,11 +327,40 @@ App creation alone. A new authorization replaces the token for the same account.
 Denial or a concurrent change leaves the current saved authorization intact.
 Replacing a local token does not revoke it on the server.
 
-For CI, supply a restricted personal token via `AIMOUNT_ACCESS_TOKEN`. Explicit tokens
+For CI, supply an Environment Automation Token via `AIMOUNT_ACCESS_TOKEN`. Explicit tokens
 and non-interactive login only check existing permissions; neither opens a browser
 nor changes the saved login. `aimount status --verbose` shows the grants. In JSON, check
 `app_create`, `management.app`, `management.usage` and `management.resources` under
 `.result.identity.authentication`; absence means no grant.
+
+## Automation Tokens
+
+Use a personal token with `automation_tokens` and the permissions you delegate.
+Choose a private destination outside the repository. The CLI creates a new file
+with mode `0600`; it never includes the bearer in JSON or text output.
+
+```sh
+aimount automation-token create --app acme/paperdesk --env staging --name Deploy --out "$HOME/deploy.token"
+aimount automation-token list --app acme/paperdesk --env staging --json
+aimount automation-token rotate aut_0123456789ABCDEF --app acme/paperdesk --env staging --overlap 1h --out "$HOME/next.token"
+aimount automation-token edit aut_0123456789ABCDEF --app acme/paperdesk --env staging --policy policy.json
+aimount automation-token revoke aut_0123456789ABCDEF --app acme/paperdesk --env staging
+```
+
+Creation defaults to Deployment (full Agents, Models, Tools and Access, write
+Storages) and no expiry. Supply `--expires` with an RFC 3339 timestamp or `never`.
+`--policy` replaces all permissions of both secrets. For example, to publish
+documents only in a selected Storage, use
+`{"resources":{"documents":"write"},"document_storage_ids":["sto_0123456789ABCDEF"]}`.
+Omitting the ID list covers all current and future Storages in the Environment.
+
+In CI, inject the file value through your secret manager. Check `aimount status`
+and select the same Environment for `plan`, `apply` or `storage sync`. A rotation
+immediately retires the previous secret unless `--overlap 1h`, `24h` or `7d` is
+selected. A second rotation retires the oldest secret immediately. If delivery
+is uncertain, inspect the inventory before rotating or revoking the affected ID.
+`aimount auth revoke-current --yes` revokes both secrets of the explicit
+`AIMOUNT_ACCESS_TOKEN`; `auth logout` acts only on the saved login.
 
 ## App credentials
 
