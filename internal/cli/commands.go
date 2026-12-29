@@ -585,11 +585,33 @@ func (r *runner) run(o Options) (Result, error) {
 				result.Warnings = append(result.Warnings, warning)
 			}
 			if o.environmentCredentials() {
+				grants := obj(obj(obj(identity["authentication"])["management"])["resources"])
+				if o.Command != webhookSecrets && grants["app_credentials"] != true {
+					return bad("app_credentials_required", "Select a token with app_credentials")
+				}
+				if o.QuotasWrite && grants["quota_adjustments"] != true {
+					return bad("permission_denied", "Issuing a quotas:write key requires quota_adjustments")
+				}
+				if (o.Command == webhookSecrets || o.WebhookName != "") && grants["webhook_secrets"] != true {
+					return bad("permission_denied", "Signing secrets require webhook_secrets")
+				}
+				if o.Output != "json" && o.Args[0] != "list" {
+					row(r.errOut, "API", api)
+					row(r.errOut, "Organization", projectLabel(obj(target["organization"]), o.Verbose))
+					row(r.errOut, "App", projectLabel(obj(target["app"]), o.Verbose))
+					row(r.errOut, "Environment", projectLabel(obj(target["environment"]), true))
+				}
 				v, err := r.manageAppCredentials(client, o, str(obj(target["environment"])["id"]), str(obj(target["app"])["id"]))
 				if err != nil {
 					return result, err
 				}
 				v["environment_id"] = obj(target["environment"])["id"]
+				if o.Channel != "" {
+					v["channel"] = o.Channel
+				}
+				if o.Command == connect {
+					return finish(connect, v)
+				}
 				return finish(o.Command+" "+o.Args[0], v)
 			}
 			if o.Command == "env" {
@@ -822,16 +844,8 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 		return finish("model "+o.Args[0], v)
 	}
-	if o.Command == "app" || o.Command == apiKeys || o.Command == webhookSecrets || o.Command == connect {
-		slug := o.App
-		if o.Command == "app" {
-			slug = o.Args[1]
-		} else if !hasAppCredentials(identity) {
-			if explicitToken {
-				return bad("app_credentials_required", "AIMOUNT_ACCESS_TOKEN cannot manage App credentials; unset it and run in a terminal: "+o.suggest("auth login", ""))
-			}
-			return bad("app_credentials_required", "To approve App credential management, run in a terminal: "+o.suggest("auth login", ""))
-		}
+	if o.Command == "app" {
+		slug := o.Args[1]
 		bindings, e := client.discoveryBindings(r.ctx, path+"/bindings")
 		if e != nil {
 			return result, e
@@ -846,21 +860,7 @@ func (r *runner) run(o Options) (Result, error) {
 		if app == "" {
 			return bad("app_not_found", "App "+slug+" not found in this Project. Check the App selector and target: "+o.suggest("status", projectID))
 		}
-		if o.Command == "app" {
-			return finish("app info", object{"app_id": app, "selector": slug, "project": project, "api": api})
-		}
-		if o.Output != "json" && o.Args[0] != "list" {
-			writeTarget(r.errOut, api, project, o)
-			fmt.Fprintln(r.errOut, "App:", textValue(slug))
-		}
-		v, e := r.manageAppCredentials(client, o, projectID, app)
-		if e != nil {
-			return result, e
-		}
-		if o.Command == connect {
-			return finish(connect, v)
-		}
-		return finish(o.Command+" "+o.Args[0], v)
+		return finish("app info", object{"app_id": app, "selector": slug, "project": project, "api": api})
 	}
 	if o.Command == "link" {
 		if differs {

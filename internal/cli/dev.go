@@ -417,7 +417,7 @@ func (r *runner) devCredentials(c *Client, o Options, app, env, name string, gra
 	var issued []string
 	var issueErr error
 	for _, key := range missing {
-		id, value, e := r.issuePersonal(c, path, env, key)
+		id, value, e := r.issueEnvironment(c, app, env, "aimount dev "+uuid(), key, false)
 		if e != nil {
 			issueErr = e
 			break
@@ -434,13 +434,22 @@ func (r *runner) devCredentials(c *Client, o Options, app, env, name string, gra
 	return issueErr
 }
 
-func (r *runner) issuePersonal(c *Client, path, env, key string) (string, string, error) {
-	path += map[string]string{assistantKey: "/keys", toolSecret: "/integration/tools/secrets", eventSecret: "/integration/events/secrets"}[key]
-	return r.issueEnvironment(c, path, env, "aimount dev "+uuid(), key == assistantKey, false)
-}
-
-func (r *runner) issueEnvironment(c *Client, path, env, name string, api, quotasWrite bool) (string, string, error) {
-	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. Check "+name+" in Console before issuing another credential.", 1)
+func (r *runner) issueEnvironment(c *Client, app, env, name, key string, quotasWrite bool) (string, string, error) {
+	if r.ctx.Err() != nil {
+		return "", "", commandError("cancelled", "Cancelled before issuing credential", 3)
+	}
+	api := key == assistantKey
+	path := credentialPath(env, app, key)
+	group := webhookSecrets
+	if api {
+		group = apiKeys
+	}
+	recovery := group + " list id:" + app + " --env id:" + env
+	if key == eventSecret {
+		recovery += " --channel events"
+	}
+	hint := (Options{API: c.API}).suggest(recovery, "")
+	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. Check IDs before another attempt: "+hint, 1)
 	body := object{"name": name}
 	if quotasWrite {
 		body["permissions"] = object{"sessions": "full", "users": "full", "user_tokens": true, "memory": "full", "files": "full", "agents": "read", "quotas": "write"}
@@ -464,8 +473,11 @@ func (r *runner) issueEnvironment(c *Client, path, env, name string, api, quotas
 	}
 	encoded, ok := strings.CutPrefix(value, prefix)
 	decoded, e := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	if !credentialIDValid(id) || !ok || len(encoded) != 43 || e != nil || len(decoded) != 32 {
+	if !credentialIDValid(id) || api && !ok {
 		return "", "", unknown
+	}
+	if !ok || len(encoded) != 43 || e != nil || len(decoded) != 32 {
+		return "", "", deliveryError(object{"id": id, "app_id": app})
 	}
 	return id, value, nil
 }

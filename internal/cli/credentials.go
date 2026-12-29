@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,10 +10,6 @@ import (
 
 const appCredentialsScope = "app_credentials"
 const quotaWriteScope = "quotas:write"
-
-func hasAppCredentials(identity object) bool {
-	return obj(identity["authentication"])[appCredentialsScope] == true
-}
 
 func credentialIDValid(id string) bool {
 	return len(id) == 16 && strings.Trim(id, "0123456789ABCDEFGHJKMNPQRSTVWXYZ") == ""
@@ -29,11 +24,6 @@ func credentialCollection(path string) string {
 		}
 		if (len(parts) == 10 || len(parts) == 11) && parts[7] == "integration" && parts[9] == "secrets" {
 			return "secrets"
-		}
-	}
-	if (len(parts) == 7 || len(parts) == 8) && parts[1] == "v0" && parts[2] == "projects" && parts[4] == "apps" {
-		if parts[6] == "runtime-credentials" || parts[6] == "tool-secrets" {
-			return parts[6]
 		}
 	}
 	return ""
@@ -124,8 +114,11 @@ func listAppCredentials(ctx context.Context, c *Client, path, app string, runtim
 	seen := map[string]bool{}
 	for _, item := range items {
 		raw := obj(item)
-		if runtime && strings.HasPrefix(path, managementBase) {
-			meta := fields(raw, "id", "name", "created_at")
+		if runtime {
+			meta := fields(raw, "id", "name", "created_at", "revoked_at")
+			if raw["app_id"] != nil && raw["app_id"] != app {
+				return nil, invalid
+			}
 			meta["app_id"] = app
 			if raw["expires_at"] != nil {
 				meta["expires_at"] = raw["expires_at"]
@@ -146,29 +139,27 @@ func listAppCredentials(ctx context.Context, c *Client, path, app string, runtim
 	return safe, nil
 }
 
-func credentialPath(project, app string, api bool) string {
-	if idValid(project, "env") {
-		base := managementBase + "apps/" + app + "/environments/" + project
-		if api {
-			return base + "/keys"
-		}
-		return base + "/integration/tools/secrets"
+func (o Options) signingChannel() (string, string) {
+	if o.Channel == "events" {
+		return "Event", eventSecret
 	}
-	base := "/v0/projects/" + project + "/apps/" + app
-	if api {
-		return base + "/runtime-credentials"
-	}
-	return base + "/tool-secrets"
+	return "Tool", toolSecret
 }
 
-func (r *runner) manageAppCredentials(c *Client, o Options, project, app string) (object, error) {
+func credentialPath(env, app, key string) string {
+	base := managementBase + "apps/" + app + "/environments/" + env
+	return base + map[string]string{assistantKey: "/keys", toolSecret: "/integration/tools/secrets", eventSecret: "/integration/events/secrets"}[key]
+}
+
+func (r *runner) manageAppCredentials(c *Client, o Options, env, app string) (object, error) {
 	if o.Command == connect {
-		return r.connectApp(c, o, project, app)
+		return r.connectApp(c, o, env, app)
 	}
 	api := o.Command == apiKeys
-	label := "webhook signing secret"
+	channel, key := o.signingChannel()
+	label := channel + " signing secret"
 	if api {
-		label = "App API key"
+		label, key = "App API key", assistantKey
 	}
 	if o.Args[0] == "create" {
 		name, err := r.credentialName(o, o.CredentialName, label)
@@ -180,20 +171,25 @@ func (r *runner) manageAppCredentials(c *Client, o Options, project, app string)
 			return nil, err
 		}
 		defer d.close()
-		var meta object
-		var value string
-		if o.environmentCredentials() {
-			var id string
-			id, value, err = r.issueEnvironment(c, credentialPath(project, app, api), project, name, api, o.QuotasWrite)
-			meta = object{"id": id, "app_id": app, "name": name, "environment_id": project}
-			if o.QuotasWrite {
-				meta["scopes"] = []any{quotaWriteScope}
+		var id, value string
+		for {
+			id, value, err = r.issueEnvironment(c, app, env, name, key, o.QuotasWrite)
+			p := refusal(err)
+			if o.NonInteractive || p == nil || p.Code != "credential_name_conflict" {
+				break
 			}
-		} else {
-			meta, value, err = r.issue(c, o, project, app, name, api)
+			fmt.Fprintln(r.errOut, p.Error())
+			name, err = r.credentialName(o, "", label)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err != nil {
 			return nil, err
+		}
+		meta := object{"id": id, "app_id": app, "name": name, "environment_id": env}
+		if o.QuotasWrite {
+			meta["scopes"] = []any{quotaWriteScope}
 		}
 		delivery := r.deliver(o, d, value, value)
 		if delivery == "" {
@@ -202,7 +198,7 @@ func (r *runner) manageAppCredentials(c *Client, o Options, project, app string)
 		meta["delivery"] = delivery
 		return meta, nil
 	}
-	path := credentialPath(project, app, api)
+	path := credentialPath(env, app, key)
 	items, err := listAppCredentials(r.ctx, c, path, app, api)
 	if err != nil {
 		return nil, err
@@ -238,10 +234,7 @@ func (r *runner) manageAppCredentials(c *Client, o Options, project, app string)
 		if refusal(err) != nil {
 			return nil, err
 		}
-		if o.environmentCredentials() {
-			return nil, commandError("credential_revoke_unknown", "Revocation unconfirmed. Check ID "+id+" in Environment "+project, 1)
-		}
-		return nil, commandError("credential_revoke_unknown", "Revocation unconfirmed. Check ID "+id+" with: "+o.suggest(o.Command+" list id:"+app, project), 1)
+		return nil, commandError("credential_revoke_unknown", "Revocation unconfirmed. Check ID "+id+" in Environment "+env, 1)
 	}
 	return object{"id": id, "app_id": app, "name": selected["name"], "revoked": true}, nil
 }
@@ -272,69 +265,6 @@ func refusal(err error) *APIError {
 		return api
 	}
 	return nil
-}
-
-func (r *runner) issue(c *Client, o Options, project, app, name string, api bool) (object, string, error) {
-	path := credentialPath(project, app, api)
-	label, group := "webhook signing secret", webhookSecrets
-	if api {
-		label, group = "App API key", apiKeys
-	}
-	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. The one-time value cannot be recovered. Check IDs before another attempt: "+o.suggest(group+" list id:"+app, project), 1)
-	for {
-		if r.ctx.Err() != nil {
-			return nil, "", commandError("cancelled", "Cancelled before issuing "+label, 3)
-		}
-		body := object{"name": name}
-		if api && o.QuotasWrite {
-			body["scopes"] = []string{quotaWriteScope}
-		}
-		response, err := c.request(r.ctx, "POST", path, wire(body), "")
-		if err != nil {
-			problem := refusal(err)
-			if problem == nil {
-				return nil, "", unknown
-			}
-			if problem.Code != "credential_name_conflict" || o.NonInteractive {
-				return nil, "", err
-			}
-			fmt.Fprintln(r.errOut, problem.Error())
-			name, err = r.credentialName(o, "", label)
-			if err != nil {
-				return nil, "", err
-			}
-			continue
-		}
-		meta, value, prefix := response, str(response["secret"]), "whsec_"
-		if api {
-			meta, value, prefix = obj(response["credential"]), str(response["token"]), "aim_runtime_"
-		}
-		safe := credentialMetadata(meta, app, api)
-		if safe == nil || safe["name"] != name || safe["revoked_at"] != nil || api && (len(list(safe["scopes"])) != 0) != o.QuotasWrite {
-			return nil, "", unknown
-		}
-		b64, ok := strings.CutPrefix(value, prefix)
-		if !ok {
-			return nil, "", deliveryError(safe)
-		}
-		if api {
-			id, rest, found := strings.Cut(b64, "_")
-			if !found || !credentialIDValid(id) {
-				return nil, "", deliveryError(safe)
-			}
-			if id != safe["id"] {
-				return nil, "", unknown
-			}
-			b64 = rest
-		}
-		if len(b64) != 43 {
-			return nil, "", deliveryError(safe)
-		}
-		if decoded, err := base64.RawURLEncoding.Strict().DecodeString(b64); err != nil || len(decoded) != 32 {
-			return nil, "", deliveryError(safe)
-		}
-		return safe, value, nil
-	}
 }
 
 func deliveryError(safe object) error {

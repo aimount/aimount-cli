@@ -363,6 +363,7 @@ func printText(out io.Writer, result Result, o Options) {
 		line("App", value["selector"])
 		line("App ID", value["app_id"])
 	case connect:
+		line("Channel", value["channel"])
 		if o.Verbose {
 			line("App", value["app_id"])
 			line("API key ID", value["api_key_id"])
@@ -380,6 +381,7 @@ func printText(out io.Writer, result Result, o Options) {
 			line("Settings delivered to", value["delivery"])
 		}
 	case "app api-key create", "app webhook-secret create", "app api-key revoke", "app webhook-secret revoke":
+		line("Channel", value["channel"])
 		line("App", value["app_id"])
 		if value["environment_id"] != nil {
 			line("Environment", value["environment_id"])
@@ -395,6 +397,7 @@ func printText(out io.Writer, result Result, o Options) {
 			line("One-time value delivered to", value["delivery"])
 		}
 	case "app api-key list", "app webhook-secret list":
+		line("Channel", value["channel"])
 		if value["environment_id"] != nil {
 			line("Environment", value["environment_id"])
 		} else {

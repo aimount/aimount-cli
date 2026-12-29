@@ -390,26 +390,30 @@ nor changes the saved login. `aimount status --verbose` shows the grants. In JSO
 
 ```sh
 # Interactive: choose a clipboard or file, name the key and opt in to signing.
-aimount app connect paperdesk
+aimount app connect acme/paperdesk --env production
 # CI: write only missing settings; omit --webhook-name for a text-only backend.
-aimount app connect id:app_0123456789ABCDEF --name "Production backend" \
+aimount app connect id:app_0123456789ABCDEF --env production --name "Production backend" \
   --webhook-name "Production signing" -o .env.local --yes --json
+# Add an independent Event secret to the same backend without replacing the key.
+aimount app connect id:app_0123456789ABCDEF --env production --channel events \
+  --webhook-name "Production events" -o .env.local --yes --json
 
 # Manual rotation: issue, switch and verify every receiver, then revoke the old ID.
 mkdir -m 700 ./local-secrets  # Keep secrets and dotenv files out of version control
-aimount app api-key create paperdesk --name "Backend v2" --out ./local-secrets/key
+aimount app api-key create acme/paperdesk --env production --name "Backend v2" --out ./local-secrets/key
 # Optional: issue a separate key allowed to Reset or Grant User Quotas.
-aimount app api-key create paperdesk --name "Support" --quotas-write -o ./local-secrets/support
-aimount app webhook-secret create paperdesk --name "Signing v2" -o ./local-secrets/signing
-aimount app api-key list paperdesk --json
-aimount app webhook-secret list paperdesk --json
-aimount app api-key revoke paperdesk 0000000000000001 --yes
-aimount app webhook-secret revoke paperdesk id:0000000000000002 --yes
+aimount app api-key create acme/paperdesk --env production --name "Support" --quotas-write -o ./local-secrets/support
+aimount app webhook-secret create acme/paperdesk --env production --channel tools --name "Signing v2" -o ./local-secrets/signing
+aimount app api-key list acme/paperdesk --env production --json
+aimount app webhook-secret list acme/paperdesk --env production --channel events --json
+aimount app api-key revoke acme/paperdesk 0000000000000001 --env production --yes
+aimount app webhook-secret revoke acme/paperdesk id:0000000000000002 --env production --channel tools --yes
 ```
 
-Always specify an App slug or `id:app_…` in the selected Project. Names are
+Specify `org/app` or `id:app_…` and select the target with `--env` when ambiguous.
+`--channel` defaults to `tools`; `events` uses its own inventory and signatures. Names are
 case-sensitive labels, not selectors: 1–256 Unicode code points, without control
-characters or leading/trailing whitespace. A name is unique within its App and
+characters or leading/trailing whitespace. A name is unique within its Environment and
 kind until explicit revocation; an expired key still holds its name. Up to two
 webhook secrets can overlap; each request carries signatures for both. Revoke
 by ID or choose interactively from the unrevoked inventory; review and confirm
@@ -424,18 +428,20 @@ the value. Use a user-owned directory without group/other write permissions.
 an existing entry. JSON create/revoke results include `.result.id` and
 `.result.app_id`; list exposes `.result.items` and `.result.app_id`.
 
-App API keys can read Quota balances and history for their App. Only an Owner
-or Administrator can add `--quotas-write` to `app api-key create` or `app connect`
-to allow Reset and Grant. This sends `scopes: ["quotas:write"]` only when issuing
+App API keys use `app_credentials`; signing secrets use `webhook_secrets`.
+Add `--quotas-write` to `app api-key create` or `app connect` to allow Reset and
+Grant. This requires `quota_adjustments` and sends `permissions.quotas: write` only when issuing
 a new key. The default grants no adjustment authority. `connect` never upgrades
 an existing key. Create and list show granted `scopes`; `connect` reports them
 as `api_key_scopes` for a newly issued key. Key privileges are outside Stack.
 
 Only `connect` may atomically extend an explicitly chosen dotenv file. The file
 summary shows the absolute destination before approval and distinguishes a
-matching App ID, fields already set and missing settings.
-It does not verify existing keys or display their values. It plans
-`AIMOUNT_APP_ID`, `AIMOUNT_API_KEY` and optionally `AIMOUNT_WEBHOOK_SECRET`;
+matching Environment ID, fields already set and missing settings.
+It checks the API, Environment and existing key ID against the inventory, without
+sending that key. It plans `AIMOUNT_API_URL`, `AIMOUNT_ASSISTANT_ENVIRONMENT_ID`,
+`AIMOUNT_ASSISTANT_API_KEY` and optionally `AIMOUNT_ASSISTANT_TOOL_SECRET` or
+`AIMOUNT_ASSISTANT_EVENT_SECRET`;
 confirm the additions or pass `--yes`. The destination is relative to the process
 working directory, not `--dir`. A simple UTF-8 dotenv file (up to 1 MiB) may have
 comments, optional `export` and single-line literal assignments. Duplicates,
@@ -446,7 +452,7 @@ the destination directory before issuance. Run file deliveries to the same
 directory sequentially. `connect` rechecks the original before rename; avoid
 concurrent edits because other programs need not honor the lock.
 
-If webhook setup fails after key creation, `connect` still delivers the App ID
+If webhook setup fails after key creation, `connect` still delivers the API, Environment ID
 and key and exits with an error. Reuse the same file to add only missing settings.
 `credential_create_unknown` means issuance could not be confirmed: list and
 reconcile IDs before another attempt. `credential_name_conflict` (HTTP 409) gives

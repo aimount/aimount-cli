@@ -1416,21 +1416,21 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 
 func TestExecutableAppCredentials(t *testing.T) {
 	bin := buildBinary(t)
-	const project = "prj_0123456789ABCDEF"
+	const env = "env_0123456789ABCDEF"
 	const app = "app_0123456789ABCDEF"
 	const id = "0000000000000002"
 	const stamp = "2026-11-01T00:00:00Z"
-	const base = "/v0/projects/" + project
+	const base = "/v1/management/apps/" + app
 	secret := strings.Repeat("A", 43)
 	for _, tc := range []struct {
 		name, group, scenario, expectedCode string
 	}{
 		{"runtime", "api-key", "success", ""},
 		{"quota-write", "api-key", "success", ""},
-		{"missing-scope", "api-key", "missing-scope", "credential_create_unknown"},
+		{"missing-scope", "api-key", "missing-scope", "permission_denied"},
 		{"webhook", "webhook-secret", "success", ""},
 		{"scope", "api-key", "unscoped", "app_credentials_required"},
-		{"app-guard", "api-key", "guard", "app_not_found"},
+		{"app-guard", "api-key", "guard", "invalid_response"},
 		{"symlink", "api-key", "symlink", "credential_file_exists"},
 		{"parent-symlink", "api-key", "parent-symlink", "credential_file_unavailable"},
 		{"refusal", "webhook-secret", "refusal", "tool_secret_limit"},
@@ -1461,11 +1461,11 @@ func TestExecutableAppCredentials(t *testing.T) {
 				}
 				final = filepath.Join(link, "secret")
 			}
-			route := base + "/apps/" + app + "/tool-secrets"
+			route := base + "/environments/" + env + "/integration/tools/secrets"
 			value := "whsec_" + secret
 			runtimeKey := tc.group == "api-key"
 			if runtimeKey {
-				route = base + "/apps/" + app + "/runtime-credentials"
+				route = base + "/environments/" + env + "/keys"
 				tokenID := id
 				if tc.scenario == "wrong-token-id" {
 					tokenID = "0000000000000004"
@@ -1475,11 +1475,9 @@ func TestExecutableAppCredentials(t *testing.T) {
 			meta := `{"id":"` + id + `","created_at":"` + stamp + `","app_id":"` + app + `","name":"Production backend","future_hash":"` + value + `"}`
 			withScope := tc.name == "quota-write" || tc.scenario == "missing-scope"
 			if tc.name == "quota-write" {
-				meta = strings.TrimSuffix(meta, "}") + `,"scopes":["quotas:write"]}`
+				meta = strings.TrimSuffix(meta, "}") + `,"permissions":{"quotas":"write"}}`
 			}
-			if tc.scenario == "wrong-target" {
-				meta = strings.Replace(meta, app, "app_0000000000000001", 1)
-			} else if tc.scenario == "wrong-name" {
+			if tc.scenario == "wrong-name" {
 				meta = strings.Replace(meta, "Production backend", "wrong_name", 1)
 			}
 			var posts atomic.Int32
@@ -1492,21 +1490,26 @@ func TestExecutableAppCredentials(t *testing.T) {
 				}
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v0/auth/identity":
-					scope := `,"app_credentials":true`
+					scope := `,"management":{"resources":{"app_credentials":true,"webhook_secrets":true,"quota_adjustments":true}}`
+					if tc.scenario == "missing-scope" {
+						scope = ` ,"management":{"resources":{"app_credentials":true}}`
+					}
 					if tc.scenario == "unscoped" {
 						scope = ""
 					}
 					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+scope+`}}`)
-				case "GET " + base:
-					io.WriteString(w, `{"id":"`+project+`","slug":"example","name":"Example",`+testProjectOwner+`"status":"active"}`)
-				case "GET " + base + "/stack/bindings":
-					io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"paperdesk","id":"`+app+`"}]}`)
+				case "GET " + base, "GET /v1/management/apps/app_0000000000000001":
+					io.WriteString(w, `{"id":"`+app+`","slug":"paperdesk","name":"Example","organization_id":"org_0123456789ABCDEF","type":"assistant","status":"active"}`)
+				case "GET /v1/management/organizations/org_0123456789ABCDEF":
+					io.WriteString(w, `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`)
+				case "GET " + base + "/environments/resolve":
+					io.WriteString(w, `{"id":"`+env+`","app_id":"`+app+`","slug":"staging","type":"development"}`)
 				case "POST " + route:
 					attempt := posts.Add(1)
 					body, _ := io.ReadAll(r.Body)
 					want := `{"name":"Production backend"}`
 					if withScope {
-						want = `{"name":"Production backend","scopes":["quotas:write"]}`
+						want = `{"name":"Production backend","permissions":{"agents":"read","files":"full","memory":"full","quotas":"write","sessions":"full","user_tokens":true,"users":"full"}}`
 					}
 					if string(body) != want || r.Header.Get("Content-Type") != "application/json" {
 						t.Error("wrong credential create wire body")
@@ -1575,7 +1578,11 @@ func TestExecutableAppCredentials(t *testing.T) {
 					}
 					w.WriteHeader(201)
 					if runtimeKey {
-						io.WriteString(w, `{"credential":`+meta+`,"token":"`+value+`"}`)
+						target := env
+						if tc.scenario == "wrong-target" {
+							target = "env_0000000000000001"
+						}
+						io.WriteString(w, `{"id":"`+id+`","environment_id":"`+target+`","token":"`+value+`"}`)
 					} else if tc.scenario == "malformed-value" {
 						io.WriteString(w, meta)
 					} else {
@@ -1585,7 +1592,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 					lists.Add(1)
 					if runtimeKey && r.URL.RawQuery == "" {
 						revoked := strings.TrimSuffix(strings.Replace(meta, id, "0000000000000003", 1), "}") + `,"revoked_at":"` + stamp + `"}`
-						io.WriteString(w, `{"items":[`+revoked+`],"next_cursor":"synthetic+/"}`)
+						io.WriteString(w, `{"environment_id":"`+env+`","items":[`+revoked+`],"next_cursor":"synthetic+/"}`)
 						return
 					}
 					if runtimeKey {
@@ -1593,7 +1600,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 							t.Error("runtime key list did not advance cursor")
 						}
 						expired := strings.TrimSuffix(meta, "}") + `,"expires_at":"2026-11-02T00:00:00Z"}`
-						io.WriteString(w, `{"items":[`+expired+`],"next_cursor":null}`)
+						io.WriteString(w, `{"environment_id":"`+env+`","items":[`+expired+`],"next_cursor":null}`)
 					} else {
 						io.WriteString(w, `{"items":[`+meta+`]}`)
 					}
@@ -1615,12 +1622,12 @@ func TestExecutableAppCredentials(t *testing.T) {
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			expected := "paperdesk"
+			expected := "id:" + app
 			if tc.scenario == "guard" {
 				expected = "id:app_0000000000000001"
 			}
 			command := func(action string, extra ...string) *exec.Cmd {
-				args := append([]string{"app", tc.group, action, expected, "--json", "--api-url", s.URL, "--project", "id:" + project}, extra...)
+				args := append([]string{"app", tc.group, action, expected, "--json", "--api-url", s.URL, "--env", "id:" + env}, extra...)
 				cmd := exec.CommandContext(ctx, bin, args...)
 				cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic-PAT")
 				return cmd
@@ -1647,7 +1654,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 						t.Fatal("known issuance did not report exact safe IDs")
 					}
 				case "credential_create_unknown":
-					want := "aimount app " + tc.group + " list id:" + app + " --project id:" + project + " --api-url '" + s.URL + "'"
+					want := "aimount app " + tc.group + " list id:" + app + " --env id:" + env + " --api-url '" + s.URL + "'"
 					if !strings.Contains(envelope.Error.Message, want) {
 						t.Fatal("credential recovery lost its target")
 					}
@@ -1708,7 +1715,7 @@ func TestExecutableAppCredentials(t *testing.T) {
 			}
 			expectedPosts := int32(1)
 			switch tc.scenario {
-			case "unscoped", "guard", "symlink", "parent-symlink":
+			case "unscoped", "missing-scope", "guard", "symlink", "parent-symlink":
 				expectedPosts = 0
 			case "crash":
 				expectedPosts = 2

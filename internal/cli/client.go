@@ -45,6 +45,7 @@ type Options struct {
 	AppPicker                                    bool
 	App                                          string
 	SecretFile, CredentialName, WebhookName      string
+	Channel                                      string
 	Connection, FromEnv                          string
 	TestKey, QuotasWrite                         bool
 }
@@ -549,7 +550,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 		if s != want {
 			return bad(s, "invalid_response")
 		}
-		if (credential == "runtime-credentials" || credential == "keys") && method == "GET" {
+		if credential == "keys" && method == "GET" {
 			if cursor, ok := pageCursor(m); !ok || len(cursor) > 2048 {
 				return bad(s, "invalid_response")
 			}

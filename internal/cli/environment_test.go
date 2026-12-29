@@ -146,7 +146,7 @@ func TestEnvironmentCredentials(t *testing.T) {
 			io.WriteString(w, `{"id":"`+app+`","name":"Shop","slug":"shop","type":"assistant","organization_id":"org_0123456789ABCDEF","status":"active"}`)
 		case base + "resolve?id=" + env:
 			io.WriteString(w, `{"app_id":"`+app+`","id":"`+env+`","slug":"production","type":"production"}`)
-		case base + env + "/keys", base + env + "/integration/tools/secrets":
+		case base + env + "/keys", base + env + "/integration/tools/secrets", base + env + "/integration/events/secrets":
 			if r.Method == "POST" {
 				issued++
 				w.WriteHeader(201)
@@ -158,7 +158,7 @@ func TestEnvironmentCredentials(t *testing.T) {
 				return
 			}
 			io.WriteString(w, `{"environment_id":"`+env+`","items":[{"id":"`+id+`","name":"library","created_at":"2026-12-29T00:00:00Z","expires_at":null,"unexpected":"`+value+`"}],"next_cursor":null}`)
-		case base + env + "/keys/" + id, base + env + "/integration/tools/secrets/" + id:
+		case base + env + "/keys/" + id, base + env + "/integration/tools/secrets/" + id, base + env + "/integration/events/secrets/" + id:
 			if r.Method != "DELETE" {
 				t.Error("unexpected method")
 			}
@@ -170,10 +170,17 @@ func TestEnvironmentCredentials(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	for _, kind := range []string{"api-key", "webhook-secret"} {
-		path := filepath.Join(dir, kind)
+	for _, channel := range []string{"", "tools", "events"} {
+		kind := "api-key"
+		if channel != "" {
+			kind = "webhook-secret"
+		}
+		path := filepath.Join(dir, kind+channel)
 		for _, action := range []string{"create", "list", "revoke"} {
 			args := []string{"app", kind, action, "id:" + app, "--env", "id:" + env, "--dir", dir, "--json"}
+			if channel != "" {
+				args = append(args, "--channel", channel)
+			}
 			if action == "create" {
 				args = append(args, "--out", path, "--name", "library")
 			}
@@ -182,7 +189,7 @@ func TestEnvironmentCredentials(t *testing.T) {
 			}
 			var out, diag strings.Builder
 			code := Main(t.Context(), args, map[string]string{"AIMOUNT_API_URL": srv.URL, "AIMOUNT_ACCESS_TOKEN": "test"}, os.Stdin, &out, &diag)
-			if code != 0 || !strings.Contains(out.String(), env) || strings.Contains(out.String()+diag.String(), value) {
+			if code != 0 || !strings.Contains(out.String(), env) || strings.Contains(out.String()+diag.String(), value) || channel != "" && !strings.Contains(out.String(), `"channel":"`+channel+`"`) {
 				t.Fatal("wrong environment credential result", code, out.String(), diag.String())
 			}
 		}
@@ -191,7 +198,7 @@ func TestEnvironmentCredentials(t *testing.T) {
 			t.Fatal("missing private file", err)
 		}
 	}
-	if issued != 2 || revoked != 2 {
+	if issued != 3 || revoked != 3 {
 		t.Fatal("wrong write count", issued, revoked)
 	}
 }

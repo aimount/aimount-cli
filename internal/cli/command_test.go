@@ -133,7 +133,7 @@ func TestCredentialNameArguments(t *testing.T) {
 				t.Errorf("%s accepted %v", group, args)
 			}
 		}
-		for _, args := range [][]string{{"create", "shop"}, {"revoke", "shop"}, {"list", "id:app_0000000000000001"}, {"create", "shop", "-o", "new", "--name", "Мой backend"}} {
+		for _, args := range [][]string{{"create", "acme/shop"}, {"revoke", "acme/shop"}, {"list", "id:app_0000000000000001"}, {"create", "acme/shop", "-o", "new", "--name", "Мой backend"}} {
 			if _, err := parseOptions(append([]string{"app", group}, args...), nil, true); err != nil {
 				t.Errorf("refused %s %v: %v", group, args, err)
 			}

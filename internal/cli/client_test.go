@@ -148,10 +148,12 @@ func TestApplyTransportCannotReplayOnReusedConnection(t *testing.T) {
 }
 
 func TestInteractiveRevokeFailsClosed(t *testing.T) {
-	const runtimePath = "/v0/projects/prj_0000000000000001/apps/app_0000000000000001/runtime-credentials"
+	const runtimePath = "/v1/management/apps/app_0000000000000001/environments/env_0000000000000001/keys"
 	const app = "app_0000000000000001"
 	const item = `{"id":"0000000000000001","name":"backend","app_id":"` + app + `","created_at":"2026-11-01T00:00:00Z"}`
-	runtimePage := func(row string) string { return `{"items":[` + row + `],"next_cursor":null}` }
+	runtimePage := func(row string) string {
+		return `{"environment_id":"env_0000000000000001","items":[` + row + `],"next_cursor":null}`
+	}
 	for _, tc := range []struct{ label, group, first, next, code string }{
 		{"revoked-only", apiKeys, runtimePage(strings.TrimSuffix(item, "}") + `,"revoked_at":"2026-11-02T00:00:00Z"}`), "", "credential_not_found"},
 		{"multiple-pages", apiKeys, strings.Replace(runtimePage(item), "null", `"next"`, 1), runtimePage(item), "invalid_response"},
@@ -164,7 +166,7 @@ func TestInteractiveRevokeFailsClosed(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			path := runtimePath
 			if tc.group == webhookSecrets {
-				path = strings.Replace(runtimePath, "runtime-credentials", "tool-secrets", 1)
+				path = strings.Replace(runtimePath, "/keys", "/integration/tools/secrets", 1)
 			}
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" || r.URL.Path != path {
@@ -181,7 +183,7 @@ func TestInteractiveRevokeFailsClosed(t *testing.T) {
 			defer s.Close()
 			o := Options{Command: tc.group, Args: []string{"revoke"}}
 			r := runner{ctx: t.Context(), in: strings.NewReader("1\n"), errOut: io.Discard}
-			_, err := r.manageAppCredentials(newClient(s.URL, "synthetic"), o, "prj_0000000000000001", app)
+			_, err := r.manageAppCredentials(newClient(s.URL, "synthetic"), o, "env_0000000000000001", app)
 			var code string
 			switch e := err.(type) {
 			case *APIError:
