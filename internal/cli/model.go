@@ -10,12 +10,12 @@ import (
 	"text/tabwriter"
 )
 
-var connectionETag = regexp.MustCompile(`^"[!#-~]{1,126}"$`)
+var strongETag = regexp.MustCompile(`^"[!#-~]{1,126}"$`)
 
 func connectionSnapshot(m object, tag string) (object, error) {
 	bad := &APIError{Status: 200, Code: "invalid_response"}
 	connections := list(m["connections"])
-	if !connectionETag.MatchString(tag) || len(connections) == 0 || len(connections) > 100 {
+	if !strongETag.MatchString(tag) || len(connections) == 0 || len(connections) > 100 {
 		return nil, bad
 	}
 	items := make([]any, 0, len(connections))
