@@ -162,9 +162,9 @@ type deviceGrant struct {
 // Only the public identifier from an authenticated response may enter diagnostics.
 func revokeHint(id string) string {
 	if idValid(id, "pat") {
-		return "In Aimount Cloud → Personal access tokens, manually revoke the unsaved token " + id + "."
+		return "In Aimount Console → Personal access tokens, manually revoke the unsaved token " + id + "."
 	}
-	return "In Aimount Cloud → Personal access tokens, check for a newly issued token from this login and revoke it manually if present."
+	return "In Aimount Console → Personal access tokens, check for a newly issued token from this login and revoke it manually if present."
 }
 
 func deviceLogin(ctx context.Context, api string, errOut io.Writer, scope string) (deviceGrant, error) {

@@ -281,7 +281,7 @@ func (r *runner) run(o Options) (Result, error) {
 				return result, e
 			}
 			if status == "unconfirmed" {
-				message := "Local authorization removed. Server revocation was not confirmed. Check Personal access tokens in Aimount Cloud."
+				message := "Local authorization removed. Server revocation was not confirmed. Check Personal access tokens in Aimount Console."
 				if explicitToken {
 					message += " AIMOUNT_ACCESS_TOKEN remains selected."
 				}
