@@ -341,14 +341,16 @@ with `aimount link id:prj_0000000000000001` instead of creating another Project.
 
 ## Model provider keys
 
-Use a PAT with `model_credentials`. These commands address a remote Model by slug
-or `id:mdl_…`; they do not read model YAML or apply the Stack.
+Select an App with `link` or `--app`. Address a Model in one Environment by slug
+or `id:mdl_…`. Inspection needs `models:read`, testing also needs `agent_testing`
+and replacing a key needs `provider_credentials`. A test with a new key needs both
+permissions. These commands do not read Model YAML or apply a Stack.
 
 ```sh
-aimount model info default   # Connections, key state and dependent Runs; no provider call
-aimount model test default --connection primary
-aimount model replace-key default --connection primary --test
-aimount model replace-key default --connection primary --from-env NEW_PROVIDER_KEY --yes --json
+aimount model info default --env staging   # Key state and dependent Runs; no provider call
+aimount model test default --env staging --connection primary
+aimount model replace-key default --env staging --connection primary --test
+aimount model replace-key default --env staging --connection primary --from-env NEW_PROVIDER_KEY --yes --json
 ```
 
 Select a Connection by slug when more than one exists. Replacement reads hidden
@@ -359,7 +361,7 @@ without line breaks or other invalid HTTP header bytes. Values are not trimmed.
 billable check before a separate write confirmation. `--yes` approves the requested
 actions. `--json` never prompts. If a replacement response is lost, only the
 current interactive process can offer the exact request again. Otherwise run
-`aimount model info default` before taking further action. Use `model info` for
+`aimount model info default --env staging` before taking further action. Use `model info` for
 both inspection and rotation monitoring; there is no separate status subcommand.
 
 Keep earlier keys valid at the provider while `previous_runs` is positive. Zero

@@ -347,7 +347,9 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 	case "model info", "model test", "model replace-key":
 		if result.Command == "model info" {
-			writeTarget(out, result.API, result.Project, o)
+			row(out, "API", result.API)
+			line("App", value["app_id"])
+			line("Environment", value["environment_id"])
 		}
 		printModel(out, result.Command, value, o)
 	case "app info", "app create":

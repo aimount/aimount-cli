@@ -51,9 +51,11 @@ func connectionSnapshot(m object, tag string) (object, error) {
 	return object{"etag": tag, "connections": items}, nil
 }
 
-func (r *runner) model(client *Client, o Options, project string) (object, error) {
+func (r *runner) model(client *Client, o Options, app, env string) (object, error) {
 	action, selector := o.Args[0], o.Args[1]
-	base := "/v0/projects/" + project + "/models/" + selector + "/connections"
+	models := managementBase + "apps/" + app + "/environments/" + env + "/models/"
+	base := models + selector + "/connections"
+	status := o.suggest("model info "+selector+" --app id:"+app+" --env id:"+env, "")
 	snapshot, err := client.request(r.ctx, "GET", base+"/status", "", "")
 	if err != nil {
 		return nil, err
@@ -67,10 +69,10 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 			}
 		}
 		if len(items) == 0 {
-			return nil, commandError("connection_not_found", "No saved connection has that slug. Check: "+o.suggest("model info "+selector, project), 1)
+			return nil, commandError("connection_not_found", "No saved connection has that slug. Check: "+status, 1)
 		}
 	}
-	result := object{"project_id": project, "model": selector, "connections": items}
+	result := object{"app_id": app, "environment_id": env, "model": selector, "connections": items}
 	if action == "info" {
 		return result, nil
 	}
@@ -80,8 +82,10 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 	n := obj(items[0])
 	tag := str(snapshot["etag"])
 	path := base + "/" + str(n["slug"])
-	status := o.suggest("model info "+selector, project)
 	if o.Output != "json" {
+		row(r.errOut, "API", client.API)
+		row(r.errOut, "App", app)
+		row(r.errOut, "Environment", env)
 		fmt.Fprintf(r.errOut, "Model: %s\nConnection: %s (%s)\n", selector, n["slug"], connectionDestination(n))
 	}
 	input := object{}
@@ -156,7 +160,7 @@ func (r *runner) model(client *Client, o Options, project string) (object, error
 	// Never describe a stale count as current or retry a confirmed write if a
 	// follow-up read fails. Re-read by immutable Model and Connection IDs.
 	result["connections"] = []any{}
-	fresh, err := client.request(r.ctx, "GET", "/v0/projects/"+project+"/models/id:"+str(result["model_id"])+"/connections/status", "", "")
+	fresh, err := client.request(r.ctx, "GET", models+"id:"+str(result["model_id"])+"/connections/status", "", "")
 	if err == nil {
 		for _, item := range list(fresh["connections"]) {
 			if obj(item)["id"] == n["id"] {
@@ -193,7 +197,7 @@ func printModel(out io.Writer, command string, v object, o Options) {
 		fmt.Fprintln(out, "Provider key replaced.")
 	}
 	if v["status_unavailable"] == true {
-		fmt.Fprintln(out, "Current status unavailable. Keep the previous key active and check:", o.suggest("model info id:"+str(v["model_id"]), str(v["project_id"])))
+		fmt.Fprintln(out, "Current status unavailable. Keep the previous key active and check:", o.suggest("model info id:"+str(v["model_id"])+" --app id:"+str(v["app_id"])+" --env id:"+str(v["environment_id"]), ""))
 	}
 	items := objects(v["connections"])
 	if len(items) == 0 || command == "model test" {

@@ -336,7 +336,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	var team object
-	if (o.environmentCredentials() || o.Command == "env" || o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.stackCommand() || o.appInfo() || o.Remote) && bindingRoot != nil {
+	if (o.environmentCredentials() || o.Command == "model" || o.Command == "env" || o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.stackCommand() || o.appInfo() || o.Remote) && bindingRoot != nil {
 		root, err := os.OpenRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -350,7 +350,7 @@ func (r *runner) run(o Options) (Result, error) {
 			o.Layer = str(team["environment"])
 		}
 	}
-	appTarget := o.environmentCredentials() || o.Command == "env" || o.Command == "dev" || o.Remote || (o.Command == "status" || o.Command == "link") && (o.AppPicker || o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
+	appTarget := o.environmentCredentials() || o.Command == "model" || o.Command == "env" || o.Command == "dev" || o.Remote || (o.Command == "status" || o.Command == "link") && (o.AppPicker || o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
 	if o.appInfo() {
 		appTarget = len(o.Args) == 1 || o.App != "" || binding["app_id"] != nil || team["app"] != nil
 		if appTarget && len(o.Args) > 1 && !appAddress(o.Args[1]) {
@@ -578,14 +578,24 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, err
 		}
 		target["api"], target["dir"] = api, o.Root
-		if o.environmentCredentials() || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
+		if o.environmentCredentials() || o.Command == "model" || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
 			if o.Command != "plan" && binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
 				warning := "Using " + api + " " + str(obj(target["app"])["id"]) + " instead of the saved App for this command only."
 				fmt.Fprintln(r.errOut, "Warning: "+textValue(warning))
 				result.Warnings = append(result.Warnings, warning)
 			}
-			if o.environmentCredentials() {
+			if o.Command == "model" || o.environmentCredentials() {
 				grants := obj(obj(obj(identity["authentication"])["management"])["resources"])
+				if o.Command == "model" {
+					if (o.Args[0] == "test" || o.TestKey) && grants["agent_testing"] != true || o.Args[0] == "replace-key" && grants["provider_credentials"] != true {
+						return bad("permission_denied", "Check agent_testing for tests and provider_credentials for key replacement")
+					}
+					v, err := r.model(client, o, str(obj(target["app"])["id"]), str(obj(target["environment"])["id"]))
+					if err != nil {
+						return result, err
+					}
+					return finish("model "+o.Args[0], v)
+				}
 				if o.Command != webhookSecrets && grants["app_credentials"] != true {
 					return bad("app_credentials_required", "Select a token with app_credentials")
 				}
@@ -830,19 +840,6 @@ func (r *runner) run(o Options) (Result, error) {
 		v["saved_api"] = binding["api_url"]
 		v["saved_project"] = binding["project_id"]
 		return finish("status", v)
-	}
-	if o.Command == "model" {
-		if obj(identity["authentication"])["model_credentials"] != true {
-			return bad("model_credentials_required", "Use a token granted Model credential management or unset AIMOUNT_ACCESS_TOKEN and run: "+o.suggest("auth login", ""))
-		}
-		if o.Args[0] != "info" && o.Output != "json" {
-			writeTarget(r.errOut, api, project, o)
-		}
-		v, err := r.model(client, o, projectID)
-		if err != nil {
-			return result, err
-		}
-		return finish("model "+o.Args[0], v)
 	}
 	if o.Command == "app" {
 		slug := o.Args[1]

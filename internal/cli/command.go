@@ -176,6 +176,8 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		}
 	}
 	model := group("model", "Inspect remote Model connections and manage provider keys")
+	model.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	model.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
 	for _, action := range []struct{ name, help string }{
 		{"info", "Show Connections, provider key state and dependent Runs without a provider request"},
 		{"test", "Send a potentially billable test using the saved connection"},
