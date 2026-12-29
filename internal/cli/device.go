@@ -59,7 +59,7 @@ func managementPermissions(raw any) object {
 	return result
 }
 
-var patPattern = regexp.MustCompile(`^aim_pat_[0-9A-HJKMNP-TV-Z]{16}_[A-Za-z0-9_-]{43}$`)
+var patPattern = regexp.MustCompile(`^aim_(pat_[0-9A-HJKMNP-TV-Z]{16})_[A-Za-z0-9_-]{43}$`)
 
 func hasCLIGrants(identity object) bool {
 	auth := obj(identity["authentication"])
@@ -156,7 +156,7 @@ func deviceForm(h *http.Client, api string) func(context.Context, string, map[st
 }
 
 type deviceGrant struct {
-	token, patID string
+	token, patID, userID string
 }
 
 // Only the public identifier from an authenticated response may enter diagnostics.
@@ -289,14 +289,18 @@ func exchange(ctx context.Context, device object, clock deviceClock, scope strin
 		backoff = interval
 		id := str(v["aimount_pat_id"])
 		if status >= 200 && status < 300 {
-			_, expiresOK := exactInt(v["expires_in"], maxSafe, 1)
-			if v["token_type"] != "Bearer" || !expiresOK || !patPattern.MatchString(str(v["access_token"])) {
-				return deviceGrant{}, errors.New("Device token response invalid; no replacement login was started. " + revokeHint(id))
+			_, expiresOK := exactInt(v["expires_in"], 365*86400, 1)
+			token, user := str(v["access_token"]), str(v["aimount_user_id"])
+			_, hasUser := v["aimount_user_id"]
+			_, hasID := v["aimount_pat_id"]
+			parts := patPattern.FindStringSubmatch(token)
+			if v["token_type"] != "Bearer" || !expiresOK || parts == nil || hasUser && !idValid(user, "usr") || hasID && id != parts[1] {
+				return deviceGrant{}, errors.New("Device token response invalid; no replacement login was started. " + revokeHint(""))
 			}
 			if v["scope"] != scope {
 				return deviceGrant{}, errors.New("Device response did not grant all requested permissions; no local publication. " + revokeHint(id))
 			}
-			return deviceGrant{token: str(v["access_token"]), patID: id}, nil
+			return deviceGrant{token: token, patID: parts[1], userID: user}, nil
 		}
 		switch v["error"] {
 		case "authorization_pending":

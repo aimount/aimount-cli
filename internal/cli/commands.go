@@ -355,8 +355,9 @@ func (r *runner) run(o Options) (Result, error) {
 		if e != nil {
 			return unsaved(e)
 		}
-		if id := str(obj(identity["authentication"])["pat_id"]); idValid(id, "pat") {
-			grant.patID = id
+		auth, account := obj(identity["authentication"]), obj(identity["principal"])
+		if auth["method"] != "pat" || grant.userID != "" && grant.userID != account["user_id"] || auth["pat_id"] != nil && auth["pat_id"] != grant.patID {
+			return unsaved(commandError("invalid_response", "Device identity does not match issuance; saved authorization was not replaced", 1))
 		}
 		if !granted(identity) {
 			return unsaved(commandError("device_consent_required", "Device login did not grant all requested permissions; saved authorization was not replaced", 1))
