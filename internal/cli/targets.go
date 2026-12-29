@@ -108,6 +108,48 @@ func (c *Client) listApps(ctx context.Context, selector string) ([]any, error) {
 	return items, nil
 }
 
+func (c *Client) automationTarget(ctx context.Context, p object, o Options, binding, team object) (object, error) {
+	app, env, org := str(p["app_id"]), str(p["environment_id"]), str(p["organization_id"])
+	conflict := commandError("binding_conflict", "Target does not match the Automation Token's Environment", 1)
+	if !o.AppFlag && binding["app_id"] != nil && binding["app_id"] != app {
+		return nil, conflict
+	}
+	for _, v := range []string{o.App, str(team["app"])} {
+		if v == "" || v == "id:"+app || v == str(p["organization_slug"])+"/"+str(p["app_slug"]) {
+			continue
+		}
+		owner, slug, ok := strings.Cut(v, "/")
+		if !ok {
+			return nil, conflict
+		}
+		if owner != p["organization_slug"] {
+			id, err := c.resolveAddress(ctx, "organizations", "org", owner)
+			if err != nil {
+				return nil, err
+			}
+			if id != org {
+				return nil, conflict
+			}
+		}
+		id, err := c.resolveAddress(ctx, "organizations/"+org+"/apps", "app", slug)
+		if err != nil {
+			return nil, err
+		}
+		if id != app {
+			return nil, conflict
+		}
+	}
+	if o.Layer == "" && str(team["environment"]) == "" && p["environment_required"] == true && o.Command != "link" && !o.appInfo() {
+		return nil, commandError("environment_required", "Select the Environment with --env", 1)
+	}
+	for _, v := range []string{o.Layer, str(team["environment"])} {
+		if v != "" && v != "id:"+env && v != p["environment_slug"] {
+			return nil, conflict
+		}
+	}
+	return object{"app_id": app, "organization": object{"id": org, "slug": p["organization_slug"], "name": p["organization_name"]}, "app": object{"id": app, "organization_id": org, "name": p["app_name"], "slug": p["app_slug"], "status": "active", "type": "assistant"}, "environment": object{"id": env, "slug": p["environment_slug"], "app_id": app, "type": p["environment_type"]}}, nil
+}
+
 func (c *Client) appTarget(ctx context.Context, o Options, binding, team object) (object, error) {
 	invalid := &APIError{Status: 200, Code: "invalid_response"}
 	appID := str(binding["app_id"])

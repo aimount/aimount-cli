@@ -358,7 +358,9 @@ func (r *runner) run(o Options) (Result, error) {
 		result.Next = o.linkHint(api, "")
 		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "credential_source": "saved PAT"})
 	}
-	if token == "" || str(obj(identity["principal"])["user_id"]) == "" {
+	principal := obj(identity["principal"])
+	automation := explicitToken && principal["type"] == "automation"
+	if token == "" || !automation && str(principal["user_id"]) == "" {
 		return bad("authentication_required", "Not signed in. Run: "+o.suggest("auth login"))
 	}
 	if login {
@@ -370,6 +372,9 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 		result.Next = o.linkHint(api, "")
 		return finish("auth login", object{"api": api, "identity": identity, "credential_source": source})
+	}
+	if automation && (appList || o.Command == "org" || o.Command == "dev" || o.Command == "app" && o.Args[0] == "create" || o.AppPicker) {
+		return bad("permission_denied", "Automation Token is limited to one Environment. Select it with --app and --env.")
 	}
 	if o.Command == "app" && o.Args[0] == "create" {
 		target, err := r.createApp(client, identity, o)
@@ -428,6 +433,9 @@ func (r *runner) run(o Options) (Result, error) {
 					return result, e
 				}
 			}
+		}
+		if automation {
+			target, err = client.automationTarget(r.ctx, principal, o, binding, team)
 		}
 		if target == nil && err == nil {
 			target, err = client.appTarget(r.ctx, o, binding, team)

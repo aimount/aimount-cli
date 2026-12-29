@@ -120,6 +120,11 @@ func printText(out io.Writer, result Result, o Options) {
 	}
 	account := func() {
 		principal := obj(obj(value["identity"])["principal"])
+		if principal["type"] == "automation" {
+			row(out, "Automation Token", str(principal["token_id"]))
+			row(out, "Scope", str(principal["organization_slug"])+"/"+str(principal["app_slug"])+" / "+str(principal["environment_slug"]))
+			return
+		}
 		name := str(principal["display_name"])
 		if strings.TrimSpace(name) == "" {
 			name = str(principal["user_id"])
