@@ -448,7 +448,7 @@ func (r *runner) issueEnvironment(c *Client, app, env, name, key string, quotasW
 	if key == eventSecret {
 		recovery += " --channel events"
 	}
-	hint := (Options{API: c.API}).suggest(recovery, "")
+	hint := (Options{API: c.API}).suggest(recovery)
 	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. Check IDs before another attempt: "+hint, 1)
 	body := object{"name": name}
 	if quotasWrite {

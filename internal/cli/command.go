@@ -61,7 +61,6 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		target      *string
 	}{
 		{"api-url", "App API HTTPS URL (or AIMOUNT_API_URL)", &o.API},
-		{"project", "org/project or id:prj_… (or AIMOUNT_PROJECT / local binding)", &o.Project},
 	} {
 		input := &stringOption{target: f.target}
 		inputs[f.name] = input
@@ -126,17 +125,9 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	leaf(auth, "logout", "Revoke and remove the saved CLI session for the selected API", "")
 	org := group("org", "View accessible Organizations")
 	leaf(org, "list", "List Organizations and roles", "")
-	project := group("project", "Discover and create Projects")
-	projects := leaf(project, "list", "List active Projects across Organizations", "  aimount project list --org acme")
 	inputs["org"] = &stringOption{target: &o.Organization}
-	create := leaf(project, "create", "Create a remote Project without linking a directory", `  aimount project create --name "My Store" --slug my_store --org acme`)
-	for _, cmd := range []*cobra.Command{projects, create} {
-		cmd.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
-	}
-	inputs["name"] = &stringOption{target: &o.ProjectName}
-	inputs["slug"] = &stringOption{target: &o.ProjectSlug}
-	create.Flags().Var(inputs["name"], "name", "Project display name")
-	create.Flags().Var(inputs["slug"], "slug", "Project slug in the selected Organization")
+	inputs["name"] = &stringOption{target: &o.AppName}
+	inputs["slug"] = &stringOption{target: &o.AppSlug}
 	link := leaf(root, "link", "Bind a directory to an App", "  aimount link acme/store -d ./stack")
 	link.Use = "link [org/app | id:app_…]"
 	link.Long = "Bind this Stack directory to an App and its API."
@@ -212,10 +203,10 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	info.Use = "info [org/app | id:app_…]"
 	info.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 	info.Args = func(_ *cobra.Command, args []string) error {
-		if len(args) > 1 || len(args) == 1 && (o.App != "" || !validSelector(args[0], "app") && !appAddress(args[0])) {
+		if len(args) > 1 || len(args) == 1 && (o.App != "" || !appAddress(args[0])) {
 			return commandError("command_invalid", "Provide one App as org/app or id:app_…", 1)
 		}
-		if len(args) == 1 && appAddress(args[0]) {
+		if len(args) == 1 {
 			o.App = args[0]
 		}
 		return nil
@@ -305,20 +296,12 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		return o, nil
 	}
 	if o.Command == "link" && len(o.Args) > 0 {
-		if inputs["project"].set || o.App != "" {
+		if o.App != "" {
 			return o, errors.New("Specify the link target once")
 		}
-		if !strings.HasPrefix(o.Args[0], "id:prj_") {
-			o.App = o.Args[0]
-			if o.App == "" {
-				return o, errors.New("App cannot be empty")
-			}
-		} else {
-			o.Project = o.Args[0]
-			inputs["project"].set = true
-			if o.Project == "" {
-				return o, errors.New("Project cannot be empty")
-			}
+		o.App = o.Args[0]
+		if o.App == "" {
+			return o, errors.New("App cannot be empty")
 		}
 	}
 	if o.Recover && (o.App != "" || o.Layer != "") {

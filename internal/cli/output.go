@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"text/tabwriter"
 	"unicode"
@@ -35,12 +34,8 @@ func displayPath(path string) string {
 }
 
 // Use only validated command words and IDs, never the original argv or credentials.
-func (o Options) suggest(command, project string) string {
+func (o Options) suggest(command string) string {
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-	// A local binding already selects this Project. Pin one-off overrides by ID.
-	if project != "" && (o.Project != "" || o.Verbose) {
-		command += " --project id:" + project
-	}
 	if o.API != "" {
 		command += " --api-url " + quote(o.API)
 	}
@@ -57,30 +52,18 @@ func (o Options) suggest(command, project string) string {
 // Account commands ignore directory bindings, but link uses the directory API by default.
 func (o Options) linkHint(api, selector string) string {
 	o.API = api
-	return o.suggest(strings.TrimSpace("link "+selector), "")
+	return o.suggest(strings.TrimSpace("link " + selector))
 }
 
 func (o Options) relinkHint() string {
 	// Do not infer the installation from an incomplete or damaged binding.
 	if o.API == "" {
-		return o.suggest("link <org>/<project> --api-url <url>", "")
+		return o.suggest("link <org>/<app> --api-url <url>")
 	}
-	return o.linkHint(o.API, "<org>/<project>")
+	return o.linkHint(o.API, "<org>/<app>")
 }
-
-// Keep routine hints readable; only recovery and verbose output need immutable IDs.
-func (o Options) next(command string, project object) string {
-	if o.Verbose {
-		return o.suggest(command, str(project["id"]))
-	}
-	if o.Project != "" {
-		command += " --project " + qualifiedName(project)
-	}
-	return o.suggest(command, "")
-}
-
-func projectLabel(project object, verbose bool) string {
-	name, slug, id := str(project["name"]), str(project["slug"]), str(project["id"])
+func resourceLabel(resource object, verbose bool) string {
+	name, slug, id := str(resource["name"]), str(resource["slug"]), str(resource["id"])
 	if name == "" {
 		name = slug
 	} else if slug != "" && name != slug {
@@ -116,42 +99,11 @@ func row(out io.Writer, label, value string) {
 		fmt.Fprintf(out, "  %-14s %s\n", label, textValue(value))
 	}
 }
-func writeTarget(out io.Writer, api string, project object, o Options) {
-	if api != defaultAPI || o.Verbose {
-		row(out, "API", api)
-	}
-	if project != nil {
-		row(out, "Organization", projectLabel(obj(project["organization"]), o.Verbose))
-		row(out, "Project", projectLabel(project, o.Verbose))
-	} else if o.Command == "status" {
-		row(out, "Project", "Not linked")
-	}
-	if slices.Contains([]string{"plan", "apply", "pull", "link", "status"}, o.Command) {
-		row(out, "Stack", stackPath(o.Root, o.Verbose))
-	}
-}
-func (result Result) writeStackTarget(out io.Writer, o Options) {
-	writeTarget(out, result.API, result.Project, o)
-	fmt.Fprint(out, result.OverrideWarning)
-}
-
-func qualifiedName(project object) string {
-	return str(obj(project["organization"])["slug"]) + "/" + str(project["slug"])
-}
-
-func targetWarning(api, bound, linked string, project object) string {
-	var out strings.Builder
-	fmt.Fprintln(&out, "\n  ! Target differs from the linked project.")
-	if bound != api {
-		if bound == "" {
-			bound = "Unknown (relink required)"
-		}
-		row(&out, "Linked API", bound)
-		row(&out, "Target API", api)
-	}
-	row(&out, "Linked project", linked)
-	row(&out, "Target project", qualifiedName(project))
-	return out.String()
+func writeEnvironmentTarget(out io.Writer, target object, verbose bool) {
+	row(out, "API", str(target["api"]))
+	row(out, "Organization", resourceLabel(obj(target["organization"]), verbose))
+	row(out, "App", resourceLabel(obj(target["app"]), verbose))
+	row(out, "Environment", resourceLabel(obj(target["environment"]), true))
 }
 
 func printText(out io.Writer, result Result, o Options) {
@@ -162,7 +114,9 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 	}
 	context := func(target object) {
-		writeTarget(out, str(target["api"]), obj(target["project"]), o)
+		if api := str(target["api"]); api != defaultAPI || o.Verbose {
+			row(out, "API", api)
+		}
 	}
 	account := func() {
 		principal := obj(obj(value["identity"])["principal"])
@@ -183,8 +137,8 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 		auth := obj(obj(value["identity"])["authentication"])
 		fmt.Fprintln(out, "\n  Token permissions")
+		row(out, "Create Apps", fmt.Sprint(auth["app_create"] == true))
 		if m := obj(auth["management"]); m != nil {
-			row(out, "Create Apps", fmt.Sprint(auth["app_create"] == true))
 			row(out, "App", str(m["app"]))
 			row(out, "Usage", fmt.Sprint(m["usage"] == true))
 			r := obj(m["resources"])
@@ -193,14 +147,6 @@ func printText(out io.Writer, result Result, o Options) {
 					row(out, key, fmt.Sprint(v))
 				}
 			}
-			return
-		}
-		for _, p := range []struct{ key, label string }{{"app_credentials", "Manage App credentials"}, {"model_credentials", "Manage Model credentials"}, {"project_create", "Create Projects"}} {
-			mark := "–"
-			if auth[p.key] == true {
-				mark = "✓"
-			}
-			fmt.Fprintln(out, " ", mark, p.label)
 		}
 	}
 	switch result.Command {
@@ -235,10 +181,6 @@ func printText(out io.Writer, result Result, o Options) {
 			fmt.Fprintln(out, "No saved CLI session.")
 		}
 		context(value)
-	case "project create":
-		context(value)
-		fmt.Fprintln(out, "\n  ✓ Project created")
-		line("Next", o.linkHint(result.API, qualifiedName(obj(value["project"]))))
 	case "app list":
 		context(value)
 		saved := ""
@@ -247,7 +189,7 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 		items := list(value["items"])
 		var b strings.Builder
-		owners := writeProjects(&b, groupedProjects(items), saved, o.Verbose, -1)
+		owners := writeApps(&b, groupedApps(items), saved, o.Verbose, -1)
 		if owners == 0 {
 			fmt.Fprintln(out, "No active Apps.")
 			return
@@ -261,13 +203,6 @@ func printText(out io.Writer, result Result, o Options) {
 			fmt.Fprintf(out, " · %d organizations", owners)
 		}
 		fmt.Fprintln(out)
-	case "project list":
-		context(value)
-		saved := ""
-		if value["api"] == value["saved_api"] {
-			saved = str(value["saved_project"])
-		}
-		fmt.Fprint(out, projectListText(list(value["items"]), saved, o.Verbose))
 	case "org list":
 		context(value)
 		if len(list(value["items"])) == 0 {
@@ -308,43 +243,23 @@ func printText(out io.Writer, result Result, o Options) {
 			if result.API != defaultAPI || o.Verbose {
 				row(out, "API", result.API)
 			}
-			row(out, "Organization", projectLabel(obj(value["organization"]), o.Verbose))
-			row(out, "App", projectLabel(app, o.Verbose))
+			row(out, "Organization", resourceLabel(obj(value["organization"]), o.Verbose))
+			row(out, "App", resourceLabel(app, o.Verbose))
 			if env := obj(value["environment"]); env != nil {
-				row(out, "Environment", projectLabel(env, o.Verbose))
+				row(out, "Environment", resourceLabel(env, o.Verbose))
 			}
 			row(out, "Stack", stackPath(o.Root, o.Verbose))
 			if result.Command == "link" {
 				fmt.Fprintln(out, "App linked.")
 			}
+			if result.Command == "status" {
+				permissions()
+			}
 			return
 		}
 		context(value)
-		project := obj(value["project"])
-		id := str(project["id"])
-		if result.Command == "link" {
-			fmt.Fprintln(out, "\n  ✓ Project linked.")
-		} else {
-			if o.Project != "" {
-				fmt.Fprintln(out, "  Project selected by override (binding unchanged)")
-			}
-			fmt.Fprint(out, result.OverrideWarning)
-			permissions()
-		}
-		fmt.Fprintln(out)
-		found, err := stackPresent(o.Root)
-		switch {
-		case os.IsNotExist(err):
-			line("Next", "Create the directory or choose an existing one with --dir.")
-		case err != nil:
-			line("Next", "Check the directory and its permissions before continuing.")
-		case id == "":
-			line("Next", o.suggest("link", ""))
-		case found:
-			line("Next", o.next("plan", project))
-		default:
-			line("Next", o.next("pull", project))
-		}
+		permissions()
+		line("Next", o.linkHint(result.API, ""))
 	case "model info", "model test", "model replace-key":
 		if result.Command == "model info" {
 			row(out, "API", result.API)
@@ -353,17 +268,16 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 		printModel(out, result.Command, value, o)
 	case "app info", "app create":
+		context(value)
 		if result.Command == "app create" {
 			fmt.Fprintln(out, "App created.")
 		}
-		if app := obj(value["app"]); app != nil {
-			row(out, "Organization", projectLabel(obj(value["organization"]), o.Verbose))
-			row(out, "App", projectLabel(app, o.Verbose))
-			return
+		org, app := obj(value["organization"]), obj(value["app"])
+		row(out, "Organization", resourceLabel(org, o.Verbose))
+		row(out, "App", resourceLabel(app, o.Verbose))
+		if result.Command == "app create" {
+			line("Next", o.linkHint(result.API, str(org["slug"])+"/"+str(app["slug"])))
 		}
-		context(value)
-		line("App", value["selector"])
-		line("App ID", value["app_id"])
 	case connect:
 		line("Channel", value["channel"])
 		if o.Verbose {
@@ -402,8 +316,6 @@ func printText(out io.Writer, result Result, o Options) {
 		line("Channel", value["channel"])
 		if value["environment_id"] != nil {
 			line("Environment", value["environment_id"])
-		} else {
-			writeTarget(out, result.API, result.Project, o)
 		}
 		line("App", value["app_id"])
 		items, _ := value["items"].([]object)
@@ -436,41 +348,17 @@ func printText(out io.Writer, result Result, o Options) {
 			fmt.Fprintln(out, "Configure the provider key in the target Environment:", v["slug"], v["target"])
 		}
 	case "plan":
-		target := obj(value["target"])
-		if target["environment"] != nil {
-			writeEnvironmentPlan(out, obj(value["plan"]))
-			return
-		}
-		result.writeStackTarget(out, o)
-		plan := obj(value["plan"])
-		fmt.Fprint(out, semantic(plan, o.Verbose))
-		if len(list(plan["changes"])) == 0 {
-			return
-		}
-		project := obj(target["project"])
-		if o.API == "" && result.API != "" && result.API != defaultAPI && len(list(plan["required_secrets"])) > 0 {
-			fmt.Fprintln(out, "  Verify the API before supplying provider keys from the environment.")
-			o.API = result.API
-		}
-		for _, change := range objects(plan["changes"]) {
-			if change["operation"] == "DELETE" {
-				line("Only if deletion is intended", o.next("apply --prune", project))
-				return
-			}
-		}
-		line("Next", o.next("apply", project))
+		writeEnvironmentTarget(out, obj(value["target"]), o.Verbose)
+		writeEnvironmentPlan(out, obj(value["plan"]))
 	case "apply":
 		if value["changed"] == true {
 			fmt.Fprintln(out, "  ✓ Stack applied")
-			if summary := appliedSummary(objects(value["resources"])); summary != "" {
-				fmt.Fprintln(out, "   ", summary)
-			}
 		} else {
 			fmt.Fprintln(out, "  ✓ No changes. Your Stack is up to date.")
 		}
 		if o.Verbose {
-			for _, resource := range objects(value["resources"]) {
-				fmt.Fprintf(out, "  %s %s %s\n", textValue(str(resource["operation"])), textValue(str(resource["kind"])), textValue(str(resource["id"])))
+			for _, resource := range objects(value["changes"]) {
+				fmt.Fprintf(out, "  %s %s %s\n", textValue(str(resource["operation"])), textValue(str(resource["kind"])), textValue(str(resource["slug"])))
 			}
 		}
 		line("Next", result.Next)

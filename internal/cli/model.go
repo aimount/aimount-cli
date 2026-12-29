@@ -28,7 +28,7 @@ func connectionSnapshot(m object, tag string) (object, error) {
 			return nil, bad
 		}
 		ids[id], slugs[slug] = true, true
-		if n["provider"] == "custom" || n["provider"] == "openai_compatible" {
+		if n["provider"] == "custom" {
 			base := str(n["base_url"])
 			u, err := url.Parse(base)
 			if err != nil || len(base) > 2048 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(base, "?#\\") {
@@ -55,7 +55,7 @@ func (r *runner) model(client *Client, o Options, app, env string) (object, erro
 	action, selector := o.Args[0], o.Args[1]
 	models := managementBase + "apps/" + app + "/environments/" + env + "/models/"
 	base := models + selector + "/connections"
-	status := o.suggest("model info "+selector+" --app id:"+app+" --env id:"+env, "")
+	status := o.suggest("model info " + selector + " --app id:" + app + " --env id:" + env)
 	snapshot, err := client.request(r.ctx, "GET", base+"/status", "", "")
 	if err != nil {
 		return nil, err
@@ -197,7 +197,7 @@ func printModel(out io.Writer, command string, v object, o Options) {
 		fmt.Fprintln(out, "Provider key replaced.")
 	}
 	if v["status_unavailable"] == true {
-		fmt.Fprintln(out, "Current status unavailable. Keep the previous key active and check:", o.suggest("model info id:"+str(v["model_id"])+" --app id:"+str(v["app_id"])+" --env id:"+str(v["environment_id"]), ""))
+		fmt.Fprintln(out, "Current status unavailable. Keep the previous key active and check:", o.suggest("model info id:"+str(v["model_id"])+" --app id:"+str(v["app_id"])+" --env id:"+str(v["environment_id"])))
 	}
 	items := objects(v["connections"])
 	if len(items) == 0 || command == "model test" {
@@ -224,7 +224,7 @@ func printModel(out io.Writer, command string, v object, o Options) {
 		if numberIs(n["previous_runs"], 1) {
 			unit = "active Run"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%v %s", projectLabel(n, false), connectionDestination(n), state, n["previous_runs"], unit)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%v %s", resourceLabel(n, false), connectionDestination(n), state, n["previous_runs"], unit)
 		if o.Verbose {
 			fmt.Fprintf(table, "\t%v\t%s", n["version"], n["id"])
 		}

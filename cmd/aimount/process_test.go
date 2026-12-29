@@ -21,7 +21,38 @@ import (
 	"time"
 )
 
-const testProjectOwner = `"organization_id":"org_0123456789ABCDEF","organization":{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"},`
+const testAppPath = "/v1/management/apps/app_0123456789ABCDEF"
+const testStackPath = testAppPath + "/environments/env_0123456789ABCDEF/stack"
+const testStackIDs = `"app_id":"app_0123456789ABCDEF","environment_id":"env_0123456789ABCDEF","endpoints_hidden":false`
+const testStackExport = `{"version":1,` + testStackIDs + `,"graph":{"models":{},"tools":{},"agents":{},"storages":{"product":{"name":"Product","enabled":true,"future_secret":"never-output"}}}}`
+const testStackReview = `"read_set":{"environment_id":"env_0123456789ABCDEF","membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"app_lifecycle_epoch":2,"graph_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[],"future_secret":"synthetic-private","resources":`
+
+func stackTarget(w http.ResponseWriter, r *http.Request) bool {
+	switch r.URL.Path {
+	case "/v0/auth/identity":
+		io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+	case testAppPath:
+		io.WriteString(w, `{"id":"app_0123456789ABCDEF","name":"Shop","slug":"shop","type":"assistant","organization_id":"org_0123456789ABCDEF","status":"active"}`)
+	case "/v1/management/organizations/org_0123456789ABCDEF":
+		io.WriteString(w, `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`)
+	case testAppPath + "/environments/resolve":
+		io.WriteString(w, `{"app_id":"app_0123456789ABCDEF","id":"env_0123456789ABCDEF","slug":"production","type":"production"}`)
+	default:
+		return false
+	}
+	return true
+}
+func stackStorage(t *testing.T, root string) string {
+	t.Helper()
+	p := filepath.Join(root, "storages", "product.yaml")
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("version: 1\nkind: storage\nslug: product\nspec: {name: Product}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
 
 func TestExecutableEnvelopesAndNoRuntime(t *testing.T) {
 	bin := buildBinary(t)
@@ -102,19 +133,13 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 			t.Run(command+"/"+tc.code, func(t *testing.T) {
 				home := t.TempDir()
 				root := filepath.Join(home, "stack")
-				if err := os.MkdirAll(filepath.Join(root, "apps"), 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Product\n  models: []\n  agents: []\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				stackStorage(t, root)
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if stackTarget(w, r) {
+						return
+					}
 					switch r.URL.Path {
-					case "/v0/auth/identity":
-						io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
-					case "/v0/projects/prj_0123456789ABCDEF":
-						io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Example Project",`+testProjectOwner+`"status":"active"}`)
-					case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
+					case testStackPath + "/plan":
 						w.WriteHeader(tc.status)
 						json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": tc.code}})
 					default:
@@ -125,7 +150,7 @@ func TestExecutablePlannerErrorsPreserveExitCategories(t *testing.T) {
 				defer server.Close()
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				cmd := exec.CommandContext(ctx, bin, command, "--dir", root, "--api-url", server.URL, "--project", "id:prj_0123456789ABCDEF", "--json")
+				cmd := exec.CommandContext(ctx, bin, command, "--dir", root, "--api-url", server.URL, "--app", "id:app_0123456789ABCDEF", "--json")
 				cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 				out, err := cmd.Output()
 				var exit *exec.ExitError
@@ -268,104 +293,51 @@ func isolatedEnv(home string, extra ...string) []string {
 func TestExecutableApplyRequireEmptyReviewsThenUsesCAS(t *testing.T) {
 	bin := buildBinary(t)
 	home := t.TempDir()
-	root := filepath.Join(home, "stack")
-	if err := os.MkdirAll(filepath.Join(root, "apps"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "apps/product.yaml"), []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: []\n  agents: []\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "apps/past.yaml"), []byte("version: 1\nkind: app\nslug: past\narchived: true\nspec:\n  name: Past app\n  models: []\n  agents: []\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	const readSet = `{"resources":[],"bindings":[],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[]}`
-	var writes atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.Path {
-		case "GET /v0/auth/identity":
-			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
-		case "GET /v0/projects/prj_0123456789ABCDEF":
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
-		case "POST /v0/projects/prj_0123456789ABCDEF/stack/plan":
-			io.WriteString(w, `{"version":1,"read_set":`+readSet+`,"changes":[{"kind":"app","slug":"past","operation":"CREATE","archived":true,"after":{"name":"Past app","models":{},"agents":{}}},{"kind":"app","slug":"product","operation":"CREATE","after":{"name":"Reviewed app","models":{},"agents":{}}}]}`)
-		case "POST /v0/projects/prj_0123456789ABCDEF/stack/apply":
-			writes.Add(1)
-			var input struct {
-				ReadSet map[string]any `json:"read_set"`
-				Prune   *bool          `json:"prune"`
+	stackStorage(t, home)
+	for _, tc := range []struct {
+		name, extra, resources string
+		allowed                bool
+	}{
+		{"empty", `,"empty":true`, "[]", true}, {"missing", "", "[]", false}, {"nonempty", `,"empty":false`, "[]", false},
+		{"hidden", `,"empty":true`, "[]", false}, {"resource", `,"empty":true`, `[{"kind":"storage","id":"sto_0123456789ABCDEF","slug":"manual","etag":"v1"}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var plans, writes atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if stackTarget(w, r) {
+					return
+				}
+				const result = `{` + testStackIDs + `,"changed":true,"retained":[],"changes":[{"kind":"storage","slug":"product","operation":"create"}]`
+				switch r.URL.Path {
+				case testStackPath + "/plan":
+					plans.Add(1)
+					out := result + tc.extra + `,` + testStackReview + tc.resources + `}}`
+					if tc.name == "hidden" {
+						out = strings.Replace(out, `"endpoints_hidden":false`, `"endpoints_hidden":true`, 1)
+					}
+					io.WriteString(w, out)
+				case testStackPath + "/apply":
+					writes.Add(1)
+					body, _ := io.ReadAll(r.Body)
+					if !strings.Contains(string(body), `"app_lifecycle_epoch":2`) || !strings.HasPrefix(r.Header.Get("Idempotency-Key"), "s1.") {
+						t.Error("missing reviewed version or operation key")
+					}
+					io.WriteString(w, result+`}`)
+				default:
+					t.Error("unexpected request", r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer s.Close()
+			c := exec.CommandContext(t.Context(), bin, "apply", "--require-empty", "--yes", "--dir", home, "--api-url", s.URL, "--app", "id:app_0123456789ABCDEF", "--json")
+			c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
+			out, err := c.CombinedOutput()
+			if plans.Load() != 1 || tc.allowed != (err == nil) || tc.allowed != (writes.Load() == 1) || !tc.allowed && !strings.Contains(string(out), "not_empty") {
+				t.Fatal(err, string(out), plans.Load(), writes.Load())
 			}
-			var expected map[string]any
-			if err := json.Unmarshal([]byte(readSet), &expected); err != nil {
-				t.Error(err)
-			}
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Error(err)
-			}
-			actualWire, _ := json.Marshal(input.ReadSet)
-			expectedWire, _ := json.Marshal(expected)
-			if !bytes.Equal(actualWire, expectedWire) || input.Prune == nil || *input.Prune || !strings.HasPrefix(r.Header.Get("Idempotency-Key"), "s1.") {
-				t.Error("apply did not carry the approved read set, non-prune mode and idempotency key")
-			}
-			io.WriteString(w, `{"version":1,"changed":true,"resources":[{"kind":"app","id":"app_0123456789ABCDEG","etag":"past-etag","version":1,"revision":1,"operation":"CREATE","changed":true},{"kind":"app","id":"app_0123456789ABCDEF","etag":"new-etag","version":1,"revision":1,"operation":"CREATE","changed":true}]}`)
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	args := []string{"apply", "--require-empty", "--dir", root, "--api-url", server.URL, "--project", "id:prj_0123456789ABCDEF"}
-	cmd := ttyCommand(ctx, bin, append(args, "--json")...)
-	cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 3 || !bytes.Contains(out, []byte(`"code":"confirmation_required"`)) || bytes.Contains(out, []byte("[y/N] ")) || writes.Load() != 0 {
-		t.Fatalf("JSON apply prompted or mutated: %v %s", err, out)
-	}
-
-	// Redirect only stdout, as the launcher does, so the operator sees the preview.
-	receipt := filepath.Join(home, "receipt")
-	wrapper := filepath.Join(home, "capture")
-	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec \"$@\" >\"$AIMOUNT_TEST_RECEIPT\"\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	cmd = ttyCommand(ctx, wrapper, append([]string{bin}, args...)...)
-	cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_TEST_RECEIPT="+receipt)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdin.Close()
-	output := &processOutput{notify: make(chan struct{}, 1)}
-	cmd.Stdout, cmd.Stderr = output, output
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	for !strings.Contains(output.String(), "Apply these changes? [y/N]") {
-		select {
-		case <-output.notify:
-		case <-ctx.Done():
-			cmd.Wait()
-			t.Fatal("confirmation prompt not visible", output.String())
-		}
-	}
-	preview := output.String()
-	writesBefore := writes.Load()
-	io.WriteString(stdin, "y\n")
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("approved apply failed: %v %s", err, output.String())
-	}
-	if !strings.Contains(preview, "Reviewed app") || !strings.Contains(preview, "Past app") || !strings.Contains(preview, "[archived]") || !strings.Contains(preview, "Plan: 2 to create, 0 to update, 0 to delete.") || strings.Contains(preview, "prj_0123456789ABCDEF") || !strings.Contains(preview, "Acme (acme)") || writesBefore != 0 || writes.Load() != 1 {
-		t.Fatalf("missing plan or premature mutation: %q, writes %d before/%d after", preview, writesBefore, writes.Load())
-	}
-	data, err := os.ReadFile(receipt)
-	want := "  ✓ Stack applied\n    2 created\nNext: aimount app connect product --project acme/example_project --api-url '" + server.URL + "' --dir '" + root + "'\n"
-	if err != nil || !strings.HasSuffix(string(data), want) || bytes.Contains(data, []byte("[y/N]")) {
-		t.Fatalf("invalid stdout receipt: %v %q", err, data)
+		})
 	}
 }
-
 func TestExecutableLinkPicker(t *testing.T) {
 	bin, home := buildBinary(t), t.TempDir()
 	const acme = `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`
@@ -538,45 +510,23 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	bin := buildBinary(t)
 	home := t.TempDir()
 	root := filepath.Join(home, "stack")
-	os.MkdirAll(filepath.Join(root, "models"), 0700)
-	os.WriteFile(filepath.Join(root, "models/smart.yaml"), []byte("version: 1\nkind: model\nslug: smart\nspec:\n  name: Smart\n  limits: {context_window_tokens: 8192, max_output_tokens: 1024}\n  capabilities: {input_modalities: [text], output_modalities: [text]}\n  connections:\n    - slug: primary\n      name: Primary\n      provider: openai_compatible\n      api: responses\n      base_url: https://provider.example/v1\n      model: test\n      credentials: {none: {}}\n"), 0600)
-	if err := os.MkdirAll(filepath.Join(root, "agents/support"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	for file, data := range map[string]string{
-		"agents/support/agent.yaml":     "version: 1\nkind: agent\nslug: support\nspec:\n  name: Support Assistant\n  tools: [{slug: lookup, contract: v1}]\n",
-		"agents/support/instruction.md": "Help\n",
-	} {
-		if err := os.WriteFile(filepath.Join(root, file), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	const agentIntent = `"agents":[{"archived":false,"slug":"support","spec":{"instruction":"Help\n","name":"Support Assistant","tools":[{"contract":"v1","slug":"lookup"}]}}]`
-	os.MkdirAll(filepath.Join(root, "apps"), 0700)
-	appPath := filepath.Join(root, "apps/renamed.yaml")
-	os.WriteFile(appPath, []byte("version: 1\nkind: app\nslug: product\nspec:\n  name: Reviewed app\n  models: []\n  agents: []\n"), 0600)
+	appPath := stackStorage(t, root)
 	plans := 0
 	type captured struct{ path, body, key string }
 	writes := []captured{}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v0/auth/identity":
-			io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
-		case r.URL.Path == "/v0/projects/prj_0123456789ABCDEF":
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
-		case strings.HasSuffix(r.URL.Path, "/stack/bindings"):
-			io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"}]}`)
-		case strings.HasSuffix(r.URL.Path, "/stack/plan"):
+		if stackTarget(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case testStackPath + "/plan":
 			plans++
 			body, _ := io.ReadAll(r.Body)
-			if !strings.Contains(string(body), agentIntent) {
-				t.Error("plan lost Agent/Tool slug references")
+			if !strings.Contains(string(body), `"name":"Product"`) {
+				t.Error("missing Storage")
 			}
-			if !strings.Contains(string(body), `"apps":[{"archived":false,"slug":"product","spec":{"agents":{},"models":{},"name":"Reviewed app"}}]`) {
-				t.Error("plan lost complete App graph")
-			}
-			io.WriteString(w, `{"version":1,"read_set":{"resources":[{"kind":"app","id":"app_0123456789ABCDEF","etag":"original-app-etag"}],"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"}],"membership_incarnation":"00000000-0000-4000-8000-000000000001","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","credentials":[],"future_secret":"synthetic-private"},"changes":[{"kind":"model","slug":"smart","operation":"CREATE"},{"kind":"app","slug":"product","operation":"UPDATE","before":{"name":"Saved app","models":{},"agents":{}},"after":{"name":"Reviewed app","models":{},"agents":{}}}]}`)
-		case strings.HasSuffix(r.URL.Path, "/stack/apply"):
+			io.WriteString(w, `{`+testStackIDs+`,"changed":true,"retained":[],"changes":[{"kind":"storage","slug":"product","operation":"update","before":{"name":"Saved"},"after":{"name":"Product"}}],`+testStackReview+`[{"kind":"storage","slug":"product","id":"sto_0123456789ABCDEF","etag":"original-etag"}]}}`)
+		case testStackPath + "/apply":
 			b, _ := io.ReadAll(r.Body)
 			writes = append(writes, captured{r.URL.Path, string(b), r.Header.Get("Idempotency-Key")})
 			if len(writes) == 1 {
@@ -584,10 +534,8 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 				w.WriteHeader(503)
 				io.WriteString(w, `{"error":{"code":"service_unavailable"}}`)
 			} else {
-				io.WriteString(w, `{"version":1,"changed":true,"resources":[{"kind":"app","id":"app_0123456789ABCDEF","etag":"new-etag","version":2,"revision":2,"operation":"UPDATE","changed":true}]}`)
+				io.WriteString(w, `{`+testStackIDs+`,"changed":true,"retained":[],"changes":[{"kind":"storage","slug":"product","operation":"update"}]}`)
 			}
-		case strings.HasSuffix(r.URL.Path, "/stack"):
-			io.WriteString(w, `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Saved app","models":{},"agents":{}}}]}`)
 		default:
 			w.WriteHeader(404)
 		}
@@ -595,7 +543,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := ttyCommand(ctx, bin, "apply", "--yes", "--dir", root, "--api-url", s.URL, "--project", "id:prj_0123456789ABCDEF")
+	c := ttyCommand(ctx, bin, "apply", "--yes", "--dir", root, "--api-url", s.URL, "--app", "id:app_0123456789ABCDEF")
 	c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 	stdin, e := c.StdinPipe()
 	if e != nil {
@@ -626,7 +574,7 @@ func TestExecutableManualExactApplyRetry(t *testing.T) {
 	if plans != 1 || len(writes) != 2 || writes[0] != writes[1] || !strings.Contains(writes[0].body, `"membership_incarnation":"00000000-0000-4000-8000-000000000001"`) || strings.Contains(writes[0].body, "synthetic-private") || strings.Contains(output.String(), "synthetic-private") {
 		t.Fatal("original operation not retained", plans, len(writes))
 	}
-	if !strings.Contains(writes[0].body, agentIntent) || !strings.Contains(writes[0].body, `"name":"Reviewed app"`) || !strings.Contains(writes[0].body, `"etag":"original-app-etag"`) || !strings.Contains(output.String(), "~ product") || !strings.Contains(output.String(), `Name: Saved app → Reviewed app`) {
+	if !strings.Contains(writes[0].body, `"name":"Product"`) || !strings.Contains(writes[0].body, `"etag":"original-etag"`) || !strings.Contains(output.String(), "Name: Saved → Product") || !strings.HasPrefix(writes[0].key, "s1.") {
 		t.Fatal("App graph/read-set/review not retained")
 	}
 }
@@ -642,17 +590,14 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if stackTarget(w, r) {
+			return
+		}
 		switch r.URL.Path {
-		case "/v0/auth/identity":
-			io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
-		case "/v0/projects/prj_0123456789ABCDEF":
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
-		case "/v0/projects/prj_0123456789ABCDEF/stack":
-			io.WriteString(w, `{"version":1,"models":[],"tools":[],"agents":[],"apps":[{"slug":"product","spec":{"name":"Product","models":{},"agents":{}}}]}`)
-		case "/v0/projects/prj_0123456789ABCDEF/stack/plan":
-			io.WriteString(w, `{"version":1,"read_set":{"resources":[],"bindings":[],"credentials":[],"membership_incarnation":"synthetic","membership_version":1,"membership_access_epoch":0,"project_lifecycle_epoch":0,"storage_dependency_digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"changes":[]}`)
-		case "/v0/projects/prj_0123456789ABCDEF/stack/apply":
-			io.WriteString(w, `{"version":1,"changed":false,"resources":[]}`)
+		case testStackPath:
+			io.WriteString(w, testStackExport)
+		case testStackPath + "/plan":
+			io.WriteString(w, `{`+testStackIDs+`,"changed":false,"retained":[],"changes":[],`+testStackReview+`[]}}`)
 		default:
 			t.Error("unexpected Stack read")
 		}
@@ -660,7 +605,7 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, "/bin/sh", "-ec", `"$1" link --project id:prj_0123456789ABCDEF; "$1" pull; test -f apps/product.yaml; "$1" plan; "$1" apply; "$1" pull --yes; "$1" plan; test -f apps/product.yaml; test "$(cat notes.txt)" = untouched`, "--", bin)
+	c := exec.CommandContext(ctx, "/bin/sh", "-ec", `"$1" link --app id:app_0123456789ABCDEF; "$1" pull; test -f storages/product.yaml; "$1" plan; "$1" apply; "$1" pull --yes; "$1" plan; test -f storages/product.yaml; test "$(cat notes.txt)" = untouched`, "--", bin)
 	c.Dir = root
 	c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic", "AIMOUNT_API_URL="+s.URL)
 	out, e := c.CombinedOutput()
@@ -679,31 +624,22 @@ func TestExecutablePullInsideRootKeepsParentShell(t *testing.T) {
 
 func TestExecutableAppPullAtomicPublication(t *testing.T) {
 	bin := buildBinary(t)
-	for _, mode := range []string{"canonical", "connected", "missing-agent", "previous-format", "managed-symlink", "local-edit", "legacy-root-name", "legacy-spec-display-name", "malformed-managed-yaml"} {
+	for _, mode := range []string{"canonical", "managed-symlink", "local-edit", "managed-edit", "malformed-managed-yaml", "bad-schema", "foreign-environment"} {
 		t.Run(mode, func(t *testing.T) {
-			publish := mode == "canonical" || mode == "connected" || mode == "local-edit"
+			publish := mode == "canonical" || mode == "local-edit"
 			home := t.TempDir()
 			root := filepath.Join(home, "stack")
-			if err := os.MkdirAll(filepath.Join(root, "apps/examples"), 0750); err != nil {
+			if err := os.MkdirAll(filepath.Join(root, "storages/examples"), 0750); err != nil {
 				t.Fatal(err)
 			}
-			original := "version: 1\nkind: app\nslug: old\nspec: {name: Old, models: [], agents: []}\n"
-			legacy := mode == "legacy-root-name" || mode == "legacy-spec-display-name"
-			malformed := mode == "malformed-managed-yaml"
-			if legacy || malformed {
-				original = strings.Replace(original, "agents: []}", "agents: [], tool_endpoint: {var: CUSTOM_TOOLS_URL}}", 1)
-				if mode == "legacy-root-name" {
-					original = strings.Replace(original, "slug: old", "name: old", 1)
-				} else if malformed {
-					original = strings.Replace(original, "{name: Old", "{name: Old, name: Duplicate", 1)
-				} else {
-					original = strings.Replace(original, "{name: Old", "{display_name: Old", 1)
-				}
+			original := "version: 1\nkind: storage\nslug: old\nspec: {name: Old}\n"
+			if mode == "malformed-managed-yaml" {
+				original = "["
 			}
-			if err := os.WriteFile(filepath.Join(root, "apps/old.yaml"), []byte(original), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, "storages/old.yaml"), []byte(original), 0600); err != nil {
 				t.Fatal(err)
 			}
-			for path, contents := range map[string]string{"notes.txt": "unmanaged\n", "project.yaml": "unmanaged project\n", "apps/examples/deeper.yaml": "unmanaged example\n", "apps/ignored.yml": "unmanaged extension\n"} {
+			for path, contents := range map[string]string{"notes.txt": "unmanaged\n", "storages/examples/deeper.yaml": "unmanaged example\n", "storages/ignored.yml": "unmanaged extension\n"} {
 				if err := os.WriteFile(filepath.Join(root, path), []byte(contents), 0640); err != nil {
 					t.Fatal(err)
 				}
@@ -712,7 +648,7 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "managed-symlink" {
-				if err := os.Symlink("old.yaml", filepath.Join(root, "apps/product.yaml")); err != nil {
+				if err := os.Symlink("old.yaml", filepath.Join(root, "storages/product.yaml")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -721,36 +657,29 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if stackTarget(w, r) {
+					return
+				}
 				switch r.URL.Path {
-				case "/v0/auth/identity":
-					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
-				case "/v0/projects/prj_0123456789ABCDEF":
-					io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example_project",`+testProjectOwner+`"status":"active","name":"Safe"}`)
-				case "/v0/projects/prj_0123456789ABCDEF/stack/bindings":
-					io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"app_0123456789ABCDEF"},{"kind":"app","slug":"old","id":"app_0123456789ABCDEF"}]}`)
-				case "/v0/projects/prj_0123456789ABCDEF/stack":
-					app, models, tools, agents := `"models":{},"agents":{}`, "[]", "[]", "[]"
-					if mode == "connected" {
-						app = `"models":{"fast":{"model":{"id":"mdl_0123456789ABCDEF","slug":"smart"}}},"agents":{"main":{"agent":{"id":"agt_0123456789ABCDEF","slug":"zulu"}},"helper":{"agent":{"slug":"zulu"}},"form":{"agent":{"slug":"alpha"},"models":["fast"],"storages":[{"id":"sto_0123456789ABCDEF","slug":"docs"}],"memory":"read_write"}},"quotas":{"messages":{"agents":["helper","form"],"metric":"requests","period":"1h"}},"plans":{"plus":{"name":"Plus","agents":{"main":{"input":false},"form":{"memory":"read"}},"limits":{"messages":5},"users":["never-output"]}}`
-						models = `[{"slug":"smart","spec":{"name":"Smart","limits":{"context_window_tokens":8192,"max_output_tokens":1024},"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"connections":[{"slug":"primary","name":"Primary","provider":"openai_compatible","api":"responses","base_url":"https://provider.example/v1","model":"test","credentials":{"mode":"none"}}]}}]`
-						tools = `[{"slug":"lookup","spec":{"name":"Lookup Tool","enabled":true,"current_contract":"v1","contracts":[{"name":"v1","description":"Lookup","type":"client","input_schema":{"type":"object","additionalProperties":false},"output_schema":{}}]}}]`
-						agents = `[{"slug":"zulu","spec":{"name":"Zulu Assistant","instruction":"Help","tools":[{"slug":"lookup","contract":"v1","id":"tol_0123456789ABCDEF"}]}},{"slug":"alpha","spec":{"name":"Alpha","instruction":"Help","tools":[{"slug":"lookup"}]}}]`
+				case testStackPath:
+					response := testStackExport
+					if mode == "bad-schema" {
+						response = strings.Replace(response, `"tools":{}`, `"tools":{"lookup":{"enabled":true,"name":"Lookup","description":"Check","timeout_seconds":10,"input_schema":{"type":"object","pattern":"(?=never-output)"},"output_schema":{}}}`, 1)
 					}
-					if legacy || malformed {
-						app += `,"tool_endpoint":{"url_source":"env"}`
+					if mode == "foreign-environment" {
+						response = strings.Replace(response, "env_0123456789ABCDEF", "env_0123456789ABCDEG", 1)
 					}
-					if mode == "missing-agent" {
-						app = `"models":{},"agents":{"main":{"agent":{"slug":"missing"}}}`
-					}
-					if mode == "previous-format" {
-						app = `"agents":[{"slug":"missing"}]`
+					if mode == "managed-edit" {
+						if err := os.WriteFile(filepath.Join(root, "storages/old.yaml"), []byte(original+"# edit\n"), 0600); err != nil {
+							t.Error(err)
+						}
 					}
 					if mode == "local-edit" {
 						if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("edited during pull\n"), 0640); err != nil {
 							t.Error(err)
 						}
 					}
-					io.WriteString(w, `{"version":1,"models":`+models+`,"tools":`+tools+`,"agents":`+agents+`,"apps":[{"slug":"product","archived":true,"spec":{"name":"Product",`+app+`},"users":["never-output"],"runtime_key":"never-output"}]}`)
+					io.WriteString(w, response)
 				default:
 					t.Error("unexpected request", r.URL.Path)
 					w.WriteHeader(404)
@@ -759,27 +688,11 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 			defer s.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			c := exec.CommandContext(ctx, bin, "pull", "--yes", "--dir", root, "--api-url", s.URL, "--project", "id:prj_0123456789ABCDEF", "--json")
+			c := exec.CommandContext(ctx, bin, "pull", "--yes", "--dir", root, "--api-url", s.URL, "--app", "id:app_0123456789ABCDEF", "--json")
 			c.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic")
 			out, err := c.CombinedOutput()
-			if legacy {
-				var exit *exec.ExitError
-				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "apps/old.yaml") || !strings.Contains(string(out), "root name to slug") || !strings.Contains(string(out), "spec.display_name to spec.name") || !strings.Contains(string(out), "var") {
-					t.Fatal("expected manual rename diagnostic", err, string(out))
-				}
-			}
-			if malformed {
-				var exit *exec.ExitError
-				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "apps/old.yaml: invalid YAML") {
-					t.Fatal("expected managed YAML diagnostic", err, string(out))
-				}
-			}
-			if legacy || malformed {
-				for _, path := range []string{"apps/product.yaml", ".aimount/pull"} {
-					if _, err := os.Lstat(filepath.Join(root, path)); !os.IsNotExist(err) {
-						t.Fatal("refused pull published", path, err)
-					}
-				}
+			if mode == "managed-edit" {
+				original += "# edit\n"
 			}
 			if publish && err != nil || !publish && err == nil || strings.Contains(string(out), "never-output") {
 				t.Fatal("wrong atomic pull outcome", err, string(out))
@@ -789,36 +702,21 @@ func TestExecutableAppPullAtomicPublication(t *testing.T) {
 				t.Fatal("root inode changed", err)
 			}
 			if publish {
-				data, err := os.ReadFile(filepath.Join(root, "apps/product.yaml"))
-				want := "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models: []\n  agents: []\n"
-				if mode == "connected" {
-					want = "version: 1\nkind: app\nslug: product\narchived: true\nspec:\n  name: Product\n  models:\n    - model: smart\n      as: fast\n  agents:\n    - agent: alpha\n      as: form\n      models:\n        - fast\n      storages:\n        - docs\n      memory: read_write\n    - agent: zulu\n      as: helper\n    - agent: zulu\n      as: main\n  quotas:\n    messages:\n      agents:\n        - form\n        - helper\n      metric: requests\n      period: 1h\n  plans:\n    plus:\n      name: Plus\n      agents:\n        form:\n          memory: read\n        main:\n          input: false\n      limits:\n        messages: 5\n"
+				data, err := os.ReadFile(filepath.Join(root, "storages/product.yaml"))
+				if err != nil || !strings.Contains(string(data), "slug: product") || !strings.Contains(string(data), "name: Product") || strings.Contains(string(data), "never-output") {
+					t.Fatal("wrong Storage", err, string(data))
 				}
-				if err != nil || string(data) != want {
-					t.Fatal("noncanonical App published", err, string(data))
+				if _, err := os.Stat(filepath.Join(root, "storages/old.yaml")); !os.IsNotExist(err) {
+					t.Fatal("old managed Storage retained", err)
 				}
-				if mode == "connected" {
-					for file, want := range map[string]string{
-						"agents/zulu/agent.yaml":  "version: 1\nkind: agent\nslug: zulu\nspec:\n  name: Zulu Assistant\n  tools:\n    - slug: lookup\n      contract: v1\n",
-						"agents/alpha/agent.yaml": "version: 1\nkind: agent\nslug: alpha\nspec:\n  name: Alpha\n  tools:\n    - lookup\n",
-					} {
-						got, err := os.ReadFile(filepath.Join(root, file))
-						if err != nil || string(got) != want {
-							t.Fatal("noncanonical Agent/Tool reference published", file, err, string(got))
-						}
-					}
-				}
-				if _, err := os.Stat(filepath.Join(root, "apps/old.yaml")); !os.IsNotExist(err) {
-					t.Fatal("old managed App retained", err)
-				}
-			} else if data, err := os.ReadFile(filepath.Join(root, "apps/old.yaml")); err != nil || string(data) != original {
-				t.Fatal("failed pull lost original App", err)
+			} else if data, err := os.ReadFile(filepath.Join(root, "storages/old.yaml")); err != nil || string(data) != original {
+				t.Fatal("failed pull lost original Storage", err)
 			}
 			notes := "unmanaged\n"
 			if mode == "local-edit" {
 				notes = "edited during pull\n"
 			}
-			for path, contents := range map[string]string{"notes.txt": notes, "project.yaml": "unmanaged project\n", "apps/examples/deeper.yaml": "unmanaged example\n", "apps/ignored.yml": "unmanaged extension\n"} {
+			for path, contents := range map[string]string{"notes.txt": notes, "storages/examples/deeper.yaml": "unmanaged example\n", "storages/ignored.yml": "unmanaged extension\n"} {
 				data, err := os.ReadFile(filepath.Join(root, path))
 				if err != nil || string(data) != contents {
 					t.Fatal("unmanaged path changed", path, err)
@@ -1038,7 +936,7 @@ func TestExecutableDeviceValidatedHTTPSAndCancelledInFlight(t *testing.T) {
 						t.Error("wrong PAT checked")
 					}
 					io.WriteString(w, `{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+developmentConsent+`}}`)
-				case "/v0/organizations":
+				case "/v1/management/organizations":
 					io.WriteString(w, `{"items":[],"next_cursor":null}`)
 				default:
 					w.WriteHeader(404)
@@ -1235,7 +1133,7 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 						t.Error("wrong PAT checked")
 					}
 					io.WriteString(w, `{"principal":{"type":"user","user_id":"`+user+`"},"authentication":{"method":"pat"`+scope+`}}`)
-				case "/v0/organizations":
+				case "/v1/management/organizations":
 					if scenario == "first-login" {
 						io.WriteString(w, `{"items":[{"id":"org_0123456789ABCDEF","slug":"store","name":"Demo Store"}],"next_cursor":null}`)
 					} else {

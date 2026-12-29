@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,13 +16,11 @@ import (
 )
 
 type Result struct {
-	Command         string
-	Value           any
-	Warnings        []string
-	Next            string
-	API             string
-	OverrideWarning string
-	Project         object // Resolved context for human output, never part of the JSON envelope.
+	Command  string
+	Value    any
+	Warnings []string
+	Next     string
+	API      string
 }
 type runner struct {
 	ctx    context.Context
@@ -104,7 +101,7 @@ func (r *runner) selectItem(items []any, message string, o Options, single bool)
 		m := obj(v)
 		label := m["name"]
 		if m["slug"] != nil {
-			fmt.Fprintf(r.errOut, "%d. %s\n", i+1, projectLabel(m, o.Verbose))
+			fmt.Fprintf(r.errOut, "%d. %s\n", i+1, resourceLabel(m, o.Verbose))
 		} else {
 			fmt.Fprintf(r.errOut, "%d. %s (%s)\n", i+1, wire(label), wire(m["id"]))
 		}
@@ -126,129 +123,6 @@ func (r *runner) selectItem(items []any, message string, o Options, single bool)
 		}
 	}
 	return obj(items[i-1]), nil
-}
-
-// Export uses only primary slugs. Validate its staged graph before local publication.
-func validateExportGraph(desired graph) error {
-	included := func(kind, slug string) object {
-		for _, r := range desired.group(kind) {
-			if r["slug"] == slug {
-				return r
-			}
-		}
-		return nil
-	}
-	for _, kind := range []string{"model", "tool", "agent", "app"} {
-		seen := map[string]bool{}
-		for _, r := range desired.group(kind) {
-			slug := str(r["slug"])
-			if seen[slug] {
-				return commandError("duplicate_identity", "Several definitions resolve to one resource", 1)
-			}
-			seen[slug] = true
-		}
-	}
-	for _, a := range desired.Apps {
-		s := obj(a["spec"])
-		usable := func(kind, slug string) (object, error) {
-			r := included(kind, slug)
-			label := strings.ToUpper(kind[:1]) + kind[1:] + " " + slug
-			if r == nil {
-				return nil, commandError("incomplete_graph", "App "+str(a["slug"])+": "+label+" missing locally", 1)
-			}
-			if a["archived"] != true && r["archived"] == true {
-				return nil, commandError("invalid_lifecycle", "App "+str(a["slug"])+": active App requires active "+label, 1)
-			}
-			return r, nil
-		}
-		for _, k := range slices.Sorted(maps.Keys(obj(s["models"]))) {
-			if _, e := usable("model", str(obj(obj(obj(s["models"])[k])["model"])["slug"])); e != nil {
-				return e
-			}
-		}
-		agents := map[string]object{}
-		for _, k := range slices.Sorted(maps.Keys(obj(s["agents"]))) {
-			agent, e := usable("agent", str(obj(obj(obj(s["agents"])[k])["agent"])["slug"]))
-			if e != nil {
-				return e
-			}
-			agents[k] = agent
-		}
-		for _, p := range slices.Sorted(maps.Keys(obj(s["plans"]))) {
-			rules := obj(obj(obj(s["plans"])[p])["agents"])
-			for _, k := range slices.Sorted(maps.Keys(rules)) {
-				for _, t := range objects(obj(obj(rules[k])["tools"])["allowed"]) {
-					if !slices.ContainsFunc(objects(obj(agents[k]["spec"])["tools"]), func(r object) bool { return r["slug"] == t["slug"] }) {
-						return commandError("incomplete_graph", "App "+str(a["slug"])+": Plan "+p+" Tool "+str(t["slug"])+" is not a Tool of local Agent "+k, 1)
-					}
-				}
-			}
-		}
-	}
-	for _, a := range desired.Agents {
-		s := obj(a["spec"])
-		for _, r := range objects(s["tools"]) {
-			t := included("tool", str(r["slug"]))
-			if t == nil {
-				return commandError("incomplete_graph", "Agent "+str(a["slug"])+": Tool/Contract missing locally", 1)
-			}
-			if r["contract"] != nil {
-				found := false
-				for _, c := range objects(obj(t["spec"])["contracts"]) {
-					found = found || c["name"] == r["contract"]
-				}
-				if !found {
-					return commandError("incomplete_graph", "Agent "+str(a["slug"])+": Tool/Contract missing locally", 1)
-				}
-			}
-		}
-	}
-	return nil
-}
-func pullLocators(g graph, locs map[string]string, bindings []object) (map[string]string, error) {
-	bad := func() (map[string]string, error) {
-		return nil, commandError("stack_binding_conflict", "Uncertain or changed locator parent correspondence; retry explicitly", 2)
-	}
-	ids := make(map[[2]string]string, len(bindings))
-	for _, b := range bindings {
-		k := [2]string{str(b["kind"]), str(b["slug"])}
-		if _, exists := ids[k]; exists {
-			return bad()
-		}
-		ids[k] = str(b["id"])
-	}
-	out := map[string]string{}
-	for key, v := range locs {
-		parts := strings.Split(key, "/")
-		if len(parts) != 4 {
-			return bad()
-		}
-		kind, alias, target, purpose := parts[0], parts[1], parts[2], parts[3]
-		id := ids[[2]string{kind, alias}]
-		if id == "" {
-			continue
-		}
-		parent := ""
-		for _, r := range g.group(kind) {
-			slug := str(r["slug"])
-			if ids[[2]string{kind, slug}] != id {
-				continue
-			}
-			if parent != "" {
-				return bad()
-			}
-			parent = slug
-		}
-		if parent == "" {
-			return bad()
-		}
-		k := kind + "/" + parent + "/" + target + "/" + purpose
-		if prior, ok := out[k]; ok && prior != v {
-			return bad()
-		}
-		out[k] = v
-	}
-	return out, nil
 }
 
 func (r *runner) run(o Options) (Result, error) {
@@ -322,7 +196,7 @@ func (r *runner) run(o Options) (Result, error) {
 	var bindingRoot *os.File
 	var binding object
 	appList := o.Command == "app" && len(o.Args) > 0 && o.Args[0] == "list"
-	if usesBinding(o) || appList || o.Command == "project" && o.Args[0] == "list" {
+	if usesBinding(o) || appList {
 		bindingRoot, e = openStackDirectory(o.Root)
 		if e != nil {
 			return result, e
@@ -336,7 +210,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 	}
 	var team object
-	if (o.environmentCredentials() || o.Command == "model" || o.Command == "env" || o.Command == "link" || o.Command == "status" || o.Command == "dev" || o.stackCommand() || o.appInfo() || o.Remote) && bindingRoot != nil {
+	if usesBinding(o) && bindingRoot != nil {
 		root, err := os.OpenRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -350,24 +224,7 @@ func (r *runner) run(o Options) (Result, error) {
 			o.Layer = str(team["environment"])
 		}
 	}
-	appTarget := o.environmentCredentials() || o.Command == "model" || o.Command == "env" || o.Command == "dev" || o.Remote || (o.Command == "status" || o.Command == "link") && (o.AppPicker || o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil)
-	if o.appInfo() {
-		appTarget = len(o.Args) == 1 || o.App != "" || binding["app_id"] != nil || team["app"] != nil
-		if appTarget && len(o.Args) > 1 && !appAddress(o.Args[1]) {
-			return bad("app_required", "Provide an App as org/app or id:app_…")
-		}
-	}
-	if o.stackCommand() {
-		appTarget = o.App != "" || o.Layer != "" || binding["app_id"] != nil || team["app"] != nil || team["environment"] != nil
-		if !appTarget && (o.AllowKeyDestinationChange || o.AllowAccessRemoval) {
-			return bad("app_required", "Select an App for separate Stack approvals")
-		}
-		if !appTarget {
-			if err := rejectEnvironmentStack(o.Root); err != nil {
-				return result, err
-			}
-		}
-	}
+	appTarget := usesBinding(o)
 	if appTarget {
 		if o.Command == "link" && o.App == "" && !o.AppPicker {
 			return bad("app_required", "Provide an App to link as org/app or id:app_…")
@@ -378,8 +235,6 @@ func (r *runner) run(o Options) (Result, error) {
 		if err := checkAppSelectors(o, binding, team); err != nil {
 			return result, err
 		}
-	} else if binding["app_id"] != nil && usesBinding(o) {
-		return bad("binding_conflict", "Conflicting targets. Check the directory binding and explicit selectors.")
 	}
 	api, e := o.targetAPI(binding, r.env)
 	if e != nil {
@@ -467,7 +322,7 @@ func (r *runner) run(o Options) (Result, error) {
 	needsConsent := !explicitToken && !o.NonInteractive && (o.AppCreate || o.Development) && !granted(identity)
 	if login && (token == "" || needsConsent) {
 		if o.NonInteractive {
-			return bad("interactive_login_required", "Supply AIMOUNT_ACCESS_TOKEN or run in an interactive terminal: "+o.suggest("auth login", ""))
+			return bad("interactive_login_required", "Supply AIMOUNT_ACCESS_TOKEN or run in an interactive terminal: "+o.suggest("auth login"))
 		}
 		previousUser := str(obj(identity["principal"])["user_id"])
 		grant, e := deviceLogin(r.ctx, api, r.errOut, scope)
@@ -504,7 +359,7 @@ func (r *runner) run(o Options) (Result, error) {
 		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "credential_source": "saved PAT"})
 	}
 	if token == "" || str(obj(identity["principal"])["user_id"]) == "" {
-		return bad("authentication_required", "Not signed in. Run: "+o.suggest("auth login", ""))
+		return bad("authentication_required", "Not signed in. Run: "+o.suggest("auth login"))
 	}
 	if login {
 		if o.Development && !granted(identity) {
@@ -531,6 +386,9 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 		return finish("app list", object{"items": items, "api": api, "saved_app": binding["app_id"], "saved_api": binding["api_url"]})
 	}
+	if o.Command == "status" && o.App == "" && binding["app_id"] == nil && o.Layer == "" {
+		return finish("status", object{"api": api, "identity": identity, "credential_source": source, "dir": o.Root, "app": nil})
+	}
 	if appTarget {
 		var target object
 		var err error
@@ -550,7 +408,7 @@ func (r *runner) run(o Options) (Result, error) {
 			if api == binding["api_url"] {
 				saved = str(binding["app_id"])
 			}
-			chosen, e := r.pickProject(items, canCreate, saved, o)
+			chosen, e := r.pickApp(items, canCreate, saved, o)
 			if e != nil {
 				return result, e
 			}
@@ -573,11 +431,17 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 		if target == nil && err == nil {
 			target, err = client.appTarget(r.ctx, o, binding, team)
+			if r.ctx.Err() != nil {
+				return result, commandError("cancelled", "Cancelled", 3)
+			}
 		}
 		if err != nil {
 			return result, err
 		}
 		target["api"], target["dir"] = api, o.Root
+		if o.Output != "json" && (o.Command == "apply" || o.Command == "pull" || o.environmentCredentials() && o.Args[0] != "list") {
+			writeEnvironmentTarget(r.errOut, target, o.Verbose)
+		}
 		if o.environmentCredentials() || o.Command == "model" || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
 			if o.Command != "plan" && binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
 				warning := "Using " + api + " " + str(obj(target["app"])["id"]) + " instead of the saved App for this command only."
@@ -604,12 +468,6 @@ func (r *runner) run(o Options) (Result, error) {
 				}
 				if (o.Command == webhookSecrets || o.WebhookName != "") && grants["webhook_secrets"] != true {
 					return bad("permission_denied", "Signing secrets require webhook_secrets")
-				}
-				if o.Output != "json" && o.Args[0] != "list" {
-					row(r.errOut, "API", api)
-					row(r.errOut, "Organization", projectLabel(obj(target["organization"]), o.Verbose))
-					row(r.errOut, "App", projectLabel(obj(target["app"]), o.Verbose))
-					row(r.errOut, "Environment", projectLabel(obj(target["environment"]), true))
 				}
 				v, err := r.manageAppCredentials(client, o, str(obj(target["environment"])["id"]), str(obj(target["app"])["id"]))
 				if err != nil {
@@ -736,296 +594,7 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 		return finish("org list", object{"api": api, "items": items})
 	}
-	if o.Output != "json" && api != defaultAPI && (o.Command == "link" || o.Command == "project" && o.Args[0] == "create") && !o.NonInteractive {
-		fmt.Fprintln(r.errOut, "API:", textValue(api))
-	}
-	if o.Command == "project" {
-		if o.Args[0] == "create" {
-			project, err := r.createProject(client, identity, nil, o)
-			if err != nil {
-				return result, err
-			}
-			return finish("project create", object{"api": api, "organization_id": project["organization_id"], "project": project})
-		}
-		var organization string
-		if o.Organization != "" {
-			organization, e = client.organizationID(r.ctx, o, o.Organization)
-			if e != nil {
-				return result, e
-			}
-		}
-		items, err := client.projects(r.ctx, o, organization)
-		if err != nil {
-			return result, err
-		}
-		return finish("project list", object{"api": api, "items": items, "saved_project": binding["project_id"], "saved_api": binding["api_url"]})
-	}
-	saved := str(binding["project_id"])
-	if binding["api_url"] != api {
-		saved = ""
-	}
-	selected := projectTarget{id: saved}
-	if o.Project != "" || o.Command == "link" {
-		selected, e = r.resolveProject(client, o, identity, saved)
-		if e != nil {
-			return result, e
-		}
-	}
-	projectID := selected.id
-	if selected.created {
-		defer func() {
-			if result.Value == nil {
-				fmt.Fprintln(r.errOut, "Project created but not linked. Run:", o.linkHint(api, "id:"+projectID))
-			}
-		}()
-	}
-	if projectID == "" {
-		if o.Command == "status" {
-			return finish("status", object{"api": api, "identity": identity, "credential_source": source, "dir": o.Root, "saved_project": binding["project_id"], "saved_api": binding["api_url"], "project": nil})
-		}
-		return bad("project_required", "No Project selected. Specify --project or run: "+o.linkHint(api, ""))
-	}
-	if !idValid(projectID, "prj") {
-		return result, &APIError{Status: 200, Code: "invalid_response"}
-	}
-	project, e := client.request(r.ctx, "GET", "/v0/projects/"+projectID, "", "")
-	if r.ctx.Err() != nil {
-		return result, commandError("cancelled", "Cancelled", 3)
-	}
-	if e != nil {
-		if failure, ok := e.(*APIError); ok && (failure.Status == 403 || failure.Status == 404) {
-			next := "org list"
-			if selected.organization != "" {
-				next = "project list --org id:" + selected.organization
-			}
-			return result, fmt.Errorf("Project: %w Check access with: %s", failure, o.suggest(next, ""))
-		}
-		return result, e
-	}
-	if selected.organization != "" && selected.organization != project["organization_id"] {
-		return result, &APIError{Status: 200, Code: "invalid_response"}
-	}
-	if project["status"] != "active" {
-		return bad("project_unavailable", "Target Project is inactive")
-	}
-	result.Project = project
-	differs := binding["project_id"] != nil && saved != projectID
-	if differs && slices.Contains([]string{"status", "plan", "apply", "pull", "link"}, o.Command) {
-		var linked string
-		if saved != "" && (o.Command == "apply" || o.Command == "link" || o.Command == "pull") {
-			// Only actions need the previous label. Never query a different installation for it.
-			previous, err := client.request(r.ctx, "GET", "/v0/projects/"+saved, "", "")
-			if r.ctx.Err() != nil {
-				return result, commandError("cancelled", "Cancelled", 3)
-			}
-			linked = "Unavailable"
-			if err == nil && previous["status"] == "active" {
-				linked = qualifiedName(previous)
-			}
-		}
-		result.OverrideWarning = targetWarning(api, str(binding["api_url"]), linked, project)
-	}
-	projectSource := "local binding"
-	if o.Project != "" {
-		projectSource = "--project/AIMOUNT_PROJECT"
-	} else if o.Command == "link" {
-		projectSource = "interactive"
-	}
-	target := object{"api": api, "project": project, "prune": o.Prune, "project_source": projectSource, "credential_source": source}
-	path := "/v0/projects/" + projectID + "/stack"
-	if o.Command == "status" {
-		v := maps.Clone(target)
-		v["identity"] = identity
-		v["dir"] = o.Root
-		v["saved_api"] = binding["api_url"]
-		v["saved_project"] = binding["project_id"]
-		return finish("status", v)
-	}
-	if o.Command == "app" {
-		slug := o.Args[1]
-		bindings, e := client.discoveryBindings(r.ctx, path+"/bindings")
-		if e != nil {
-			return result, e
-		}
-		var app string
-		for _, binding := range bindings {
-			if binding["kind"] == "app" && (binding["slug"] == slug || "id:"+str(binding["id"]) == slug) {
-				app = str(binding["id"])
-				break
-			}
-		}
-		if app == "" {
-			return bad("app_not_found", "App "+slug+" not found in this Project. Check the App selector and target: "+o.suggest("status", projectID))
-		}
-		return finish("app info", object{"app_id": app, "selector": slug, "project": project, "api": api})
-	}
-	if o.Command == "link" {
-		if differs {
-			if o.Output != "json" {
-				fmt.Fprint(r.errOut, result.OverrideWarning)
-			}
-			if e = r.confirm("Replace this directory binding?", o, o.Yes); e != nil {
-				return result, e
-			}
-		}
-		if bindingRoot == nil {
-			if e = os.MkdirAll(o.Root, 0700); e != nil {
-				return bad("binding_unavailable", "Cannot create Stack directory")
-			}
-			bindingRoot, e = openStackDirectory(o.Root)
-			if e != nil || bindingRoot == nil {
-				return bad("binding_unavailable", "Cannot open Stack directory")
-			}
-			defer bindingRoot.Close()
-		}
-		changed, err := updateBinding(r.ctx, bindingRoot, binding, object{"api_url": api, "project_id": projectID})
-		if err != nil {
-			return result, err
-		}
-		if changed && ignoreBinding(bindingRoot) != nil {
-			result.Warnings = append(result.Warnings, ".gitignore could not be updated; binding was saved")
-		}
-		return finish("link", target)
-	}
-	if o.Output != "json" && (o.Command == "apply" || o.Command == "pull") {
-		result.writeStackTarget(r.errOut, o)
-	}
-	if o.Command == "pull" {
-		var baseline object
-		files, e := replaceRoot(r.ctx, o.Root, func(local pullSnapshot) (map[string]string, error) {
-
-			if local.legacyPath != "" {
-				return nil, &FileError{Diagnostic{"legacy_fields", "schema", local.legacyPath, "Legacy Stack YAML; manually rename root name to slug and spec.display_name to spec.name where present, keep var unchanged, then retry pull"}}
-			}
-			if len(local.locators) > 0 {
-				var err error
-				baseline, err = client.request(r.ctx, "GET", path+"/bindings", "", "")
-				if err != nil {
-					return nil, err
-				}
-			}
-			g, e := client.stack(r.ctx, projectID)
-			if e != nil {
-				return nil, e
-			}
-			locs := local.locators
-			if baseline != nil {
-				locs, e = pullLocators(g, local.locators, objects(baseline["bindings"]))
-				if e != nil {
-					return nil, e
-				}
-			}
-			files, err := render(g, locs)
-			if err != nil {
-				return nil, err
-			}
-			if err := r.reviewPull(o, local.files, files); err != nil {
-				return nil, err
-			}
-			return files, nil
-		}, func(stage string) error {
-			staged, e := load(stage, nil, true)
-			if e != nil {
-				return e
-			}
-			if e := validateExportGraph(staged); e != nil {
-				return e
-			}
-			if baseline != nil {
-				fresh, e := client.request(r.ctx, "GET", path+"/bindings", "", "")
-				if e != nil {
-					return e
-				}
-				if wire(fresh["bindings"]) != wire(baseline["bindings"]) {
-					return commandError("stack_binding_conflict", "Changed locator parent correspondence; retry explicitly", 2)
-				}
-			}
-			return nil
-		})
-		if e != nil {
-			return result, e
-		}
-		names := append([]string{}, slices.Sorted(maps.Keys(files))...)
-		v := maps.Clone(target)
-		v["files"] = names
-		return finish("pull", v)
-	}
-	loaded, e := load(o.Root, r.env, false)
-	if e != nil {
-		return result, e
-	}
-	plan, needed, e := r.planStack(o, client, path, loaded, project, implicitCustom)
-	if e != nil {
-		return result, e
-	}
-	if o.Command == "plan" {
-		return finish("plan", object{"target": target, "plan": plan})
-	}
-	if o.Command != "apply" {
-		return bad("command_invalid", "Unsupported command")
-	}
-	if e = checkRequired(needed, r.env, o.NonInteractive); e != nil {
-		return result, e
-	}
-	if len(list(plan["changes"])) > 0 {
-		if e = r.confirm("Apply these changes?", o, o.Yes); e != nil {
-			return result, e
-		}
-	}
-	if e = r.fillSecrets(needed, o, client.token); e != nil {
-		return result, e
-	}
-	serverTime, e := client.serverTime()
-	if e != nil {
-		return result, e
-	}
-	key := "s1." + strconv.FormatInt(serverTime, 10) + "." + uuid()
-	body := wire(object{"graph": loaded, "prune": o.Prune, "read_set": plan["read_set"]})
-	if len(body) > 16<<20 {
-		return bad("payload_too_large", "Stack with supplied credentials exceeds 16 MiB")
-	}
-	for {
-		ack, e := client.request(r.ctx, "POST", path+"/apply", body, key)
-		if e == nil {
-			v := maps.Clone(target)
-			out := object{"target": v}
-			for k, v := range ack {
-				out[k] = v
-			}
-			if ack["changed"] == true {
-				if slug := createdActiveApp(loaded.Apps, objects(plan["changes"])); slug != "" {
-					result.Next = o.next("app connect "+slug, project)
-				}
-			}
-			return finish("apply", out)
-		}
-		a, ok := e.(*APIError)
-		if !ok || !a.Unknown || o.NonInteractive {
-			return result, e
-		}
-		if err := r.confirmRetry(o, a); err != nil {
-			return result, err
-		}
-	}
-}
-
-func createdActiveApp(apps, changes []object) string {
-	var slug string
-	for _, app := range apps {
-		if app["archived"] == true {
-			continue
-		}
-		if slug != "" {
-			return ""
-		}
-		slug = str(app["slug"])
-	}
-	for _, change := range changes {
-		if change["kind"] == "app" && change["operation"] == "CREATE" && change["slug"] == slug && change["archived"] != true {
-			return slug
-		}
-	}
-	return ""
+	return bad("command_invalid", "Unknown command")
 }
 
 func (r *runner) confirmRetry(o Options, a *APIError) error {

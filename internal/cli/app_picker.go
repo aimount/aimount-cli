@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,7 +13,7 @@ import (
 )
 
 // Keep first-seen owner order and API order within each owner, even across pages.
-func groupedProjects(items []any) []object {
+func groupedApps(items []any) []object {
 	var owners []string
 	groups := make(map[string][]object)
 	for _, item := range items {
@@ -25,23 +24,23 @@ func groupedProjects(items []any) []object {
 		}
 		groups[id] = append(groups[id], p)
 	}
-	projects := make([]object, 0, len(items))
+	apps := make([]object, 0, len(items))
 	for _, id := range owners {
-		projects = append(projects, groups[id]...)
+		apps = append(apps, groups[id]...)
 	}
-	return projects
+	return apps
 }
 
-func filterProjects(projects []object, query string) []object {
+func filterApps(apps []object, query string) []object {
 	if query == "" {
-		return projects
+		return apps
 	}
 	query = strings.ToLower(query)
 	matches := func(item object) bool {
 		return strings.Contains(strings.ToLower(str(item["name"])), query) || strings.Contains(str(item["slug"]), query)
 	}
 	var visible []object
-	for _, p := range projects {
+	for _, p := range apps {
 		if matches(p) || matches(obj(p["organization"])) {
 			visible = append(visible, p)
 		}
@@ -49,18 +48,18 @@ func filterProjects(projects []object, query string) []object {
 	return visible
 }
 
-func writeProjects(out *strings.Builder, projects []object, saved string, verbose bool, cursor int) int {
+func writeApps(out *strings.Builder, apps []object, saved string, verbose bool, cursor int) int {
 	width := 0
-	for _, p := range projects {
+	for _, p := range apps {
 		width = max(width, len(str(p["slug"])))
 	}
 	owners := 0
-	for i, p := range projects {
-		if i == 0 || p["organization_id"] != projects[i-1]["organization_id"] {
+	for i, p := range apps {
+		if i == 0 || p["organization_id"] != apps[i-1]["organization_id"] {
 			if i != 0 {
 				out.WriteByte('\n')
 			}
-			fmt.Fprintln(out, "  "+projectLabel(obj(p["organization"]), verbose))
+			fmt.Fprintln(out, "  "+resourceLabel(obj(p["organization"]), verbose))
 			owners++
 		}
 		out.WriteString("  ")
@@ -87,52 +86,20 @@ func writeProjects(out *strings.Builder, projects []object, saved string, verbos
 	return owners
 }
 
-func projectListText(items []any, saved string, verbose bool) string {
-	var out strings.Builder
-	owners := writeProjects(&out, groupedProjects(items), saved, verbose, -1)
-	if owners == 0 {
-		out.WriteString("  No active Projects found. Ask an organization owner for access.\n")
-	}
-	out.WriteByte('\n')
-	fmt.Fprintf(&out, "  %d project", len(items))
-	if len(items) != 1 {
-		out.WriteByte('s')
-	}
-	if owners > 1 {
-		fmt.Fprintf(&out, " · %d organizations", owners)
-	}
-	out.WriteByte('\n')
-	return out.String()
-}
-
-// A nil Project without an error means the operator selected Create project.
-func (r *runner) pickProject(items []any, canCreate bool, saved string, o Options) (object, error) {
-	label, article := "project", "a"
-	if o.AppPicker {
-		label, article = "App", "an"
-	}
+func (r *runner) pickApp(items []any, canCreate bool, saved string, o Options) (object, error) {
+	const label = "App"
 	if o.NonInteractive {
-		return nil, commandError("selection_required", "Specify org/project or id:prj_…", 3)
+		return nil, commandError("selection_required", "Specify org/app or id:app_…", 3)
 	}
 	switch len(items) {
 	case 0:
-		if o.AppPicker {
-			if !canCreate {
-				return nil, commandError("app_not_found", "No accessible Apps. Check your Organization access.", 1)
-			}
-			return nil, r.confirm("Create your first App?", o, false)
-		}
 		if !canCreate {
-			return nil, commandError("project_create_required", "No projects available. Ask an organization owner for access or check your roles with: "+o.suggest("org list", ""), 1)
+			return nil, commandError("app_not_found", "No accessible Apps. Check your Organization access.", 1)
 		}
-		s, err := r.readLine("Create your first Project? [Y/n]", o)
-		if err == nil && (s == "" || strings.EqualFold(s, "y") || strings.EqualFold(s, "yes")) {
-			return nil, nil
-		}
-		return nil, commandError("cancelled", "Selection cancelled", 3)
+		return nil, r.confirm("Create your first App?", o, false)
 	case 1:
 		var out strings.Builder
-		writeProjects(&out, objects(items), saved, o.Verbose, -1)
+		writeApps(&out, objects(items), saved, o.Verbose, -1)
 		fmt.Fprint(r.errOut, out.String())
 		if err := r.confirm("Link this "+label+"?", o, false); err != nil {
 			return nil, err
@@ -140,19 +107,19 @@ func (r *runner) pickProject(items []any, canCreate bool, saved string, o Option
 		return obj(items[0]), nil
 	}
 
-	projects := groupedProjects(items)
-	visible := projects
+	apps := groupedApps(items)
+	visible := apps
 	query, cursor := "", 0
 	var selected object
-	err := r.projectPrompt(func(limit int, _ bool) string {
+	err := r.appPrompt(func(limit int, _ bool) string {
 		var out strings.Builder
-		fmt.Fprintf(&out, "  Choose %s %s\n  Search: %s\n\n", article, label, textValue(query))
+		fmt.Fprintf(&out, "  Choose an App\n  Search: %s\n\n", textValue(query))
 		if len(visible) == 0 {
 			out.WriteString("  No matches. Change your search.\n")
 		} else {
 			start := min(max(0, cursor-limit/2), max(0, len(visible)-limit))
 			end := min(start+limit, len(visible))
-			writeProjects(&out, visible[start:end], saved, o.Verbose, cursor-start)
+			writeApps(&out, visible[start:end], saved, o.Verbose, cursor-start)
 			if end-start < len(visible) {
 				fmt.Fprintf(&out, "  %d–%d of %d %ss\n", start+1, end, len(visible), label)
 			}
@@ -200,58 +167,13 @@ func (r *runner) pickProject(items []any, canCreate bool, saved string, o Option
 			}
 			query += key
 		}
-		visible, cursor = filterProjects(projects, query), 0
+		visible, cursor = filterApps(apps, query), 0
 		return false
 	})
 	return selected, err
 }
 
-func (r *runner) askProjectSlug(name string, o Options) (string, error) {
-	slug := strings.Join(strings.FieldsFunc(strings.ToLower(name), func(ch rune) bool {
-		return !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9')
-	}), "_")
-	// Skip known reserved Project routes in suggestions; the API decides on submission.
-	if !nameRE.MatchString(slug) || slices.Contains([]string{"members", "invitations", "settings", "trash", "projects", "new", "billing"}, slug) || o.NonInteractive {
-		return r.ask("Project slug:", o)
-	}
-	// The first keystroke replaces the suggestion; arrows or Backspace edit it.
-	value := []rune(slug)
-	pos, initial := len(value), true
-	err := r.projectPrompt(func(_ int, redraw bool) string {
-		line := "Project slug: " + string(value)
-		if redraw && pos < len(value) {
-			line += fmt.Sprintf("\x1b[%dD", len(value)-pos)
-		}
-		return line
-	}, func(key string) bool {
-		switch key {
-		case "\r", "\n":
-			return true
-		case "\x1b[D":
-			pos = max(0, pos-1)
-		case "\x1b[C":
-			pos = min(len(value), pos+1)
-		case "\x7f", "\b":
-			if pos > 0 {
-				value, pos = slices.Delete(value, pos-1, pos), pos-1
-			}
-		case "\x15":
-			value, pos = nil, 0
-		default:
-			if ch, _ := utf8.DecodeRuneInString(key); unicode.IsPrint(ch) {
-				if initial {
-					value, pos = nil, 0
-				}
-				value, pos = slices.Insert(value, pos, ch), pos+1
-			}
-		}
-		initial = false
-		return false
-	})
-	return string(value), err
-}
-
-func (r *runner) projectPrompt(render func(int, bool) string, accept func(string) bool) (err error) {
+func (r *runner) appPrompt(render func(int, bool) string, accept func(string) bool) (err error) {
 	out := r.errOut
 	if colored, ok := out.(colorOutput); ok {
 		out = colored.Writer
@@ -274,7 +196,7 @@ func (r *runner) projectPrompt(render func(int, bool) string, accept func(string
 		keys.Lflag &^= unix.ICANON | unix.ECHO | unix.ECHONL
 		keys.Cc[unix.VMIN], keys.Cc[unix.VTIME] = 1, 0
 		if unix.IoctlSetTermios(fd, terminalSet, &keys) != nil {
-			return errors.New("Cannot enable Project selection")
+			return errors.New("Cannot enable App selection")
 		}
 		defer func() {
 			if unix.IoctlSetTermios(fd, terminalSet, before) != nil {

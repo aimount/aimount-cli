@@ -14,7 +14,7 @@ func stackMap(v any, p string) object {
 		fail(p, "expected up to 100 keyed entries")
 	}
 	for key := range m {
-		technical(key, p, false)
+		technical(key, p)
 	}
 	return m
 }
@@ -50,7 +50,7 @@ func stackRates(m object, field, kind, p string) {
 	}
 	card := obj(raw)
 	if field == "pricing" && card["multiplier"] != nil && len(card) == 1 {
-		card["multiplier"] = amount(card["multiplier"], p, field, false)
+		card["multiplier"] = amount(card["multiplier"], p, field)
 		return
 	}
 	keys := "input_tokens output_tokens cached_input_tokens"
@@ -66,7 +66,7 @@ func stackRates(m object, field, kind, p string) {
 		rates := strictObject(v, strings.Fields(keys+" "+extra), strings.Fields(required), p)
 		for _, k := range strings.Fields(keys) {
 			if x, ok := rates[k]; ok {
-				rates[k] = amount(x, p, k, false)
+				rates[k] = amount(x, p, k)
 			}
 		}
 		return rates
@@ -116,7 +116,7 @@ func stackModel(s object, p string, inputs *[]stackInput) {
 		if !validModalities(collection(caps["input_modalities"], p, 1), caps["output_modalities"]) {
 			fail(p, "invalid Model modalities")
 		}
-		readEffort(s, s, true, p, false)
+		readEffort(s, p)
 	case "speech_to_text":
 		if s["effort"] != nil || s["capabilities"] != nil {
 			fail(p, "unexpected speech settings")
@@ -140,14 +140,14 @@ func stackModel(s object, p string, inputs *[]stackInput) {
 			}
 			e := strictObject(raw, speechEstimateFields, speechEstimateFields, p)
 			for _, key := range speechEstimateFields {
-				v := amount(e[key], p, key, false)
+				v := amount(e[key], p, key)
 				if strings.Trim(v, "0.") == "" {
 					fail(p, "expected positive speech estimate")
 				}
 				e[key] = v
 			}
 		}
-		technical(n["slug"], p, false)
+		technical(n["slug"], p)
 		display(n, "name", p)
 		text(n["model"], 256, p, true)
 		slug := str(n["slug"])
@@ -335,7 +335,7 @@ func stackAccess(access, stack object) {
 	}
 	limit := func(q, m object, k string) {
 		if q["metric"] == "cost" || q["metric"] == "price" {
-			m[k] = amount(m[k], p, "limit", false)
+			m[k] = amount(m[k], p, "limit")
 		} else if _, ok := exactInt(m[k], maxSafe, 0); !ok {
 			fail(p, "invalid Quota limit")
 		}
@@ -424,7 +424,7 @@ func stackAccess(access, stack object) {
 				modes = stackRefs(r["modes"], modes, 1, p)
 			}
 			if r["default_mode"] != nil {
-				technical(r["default_mode"], p, false)
+				technical(r["default_mode"], p)
 			}
 			if _, ok := resolve(str(r["default_mode"]), str(a["default_mode"]), slices.Collect(maps.Keys(modes))); !ok {
 				fail(p, "invalid Plan default Mode")

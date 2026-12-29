@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -10,43 +9,6 @@ import (
 	"strings"
 	"unicode/utf8"
 )
-
-// The Project publisher cannot see flat Tools, Storage or Access. In
-// particular, it must never mistake an Environment Stack for a prune request.
-func rejectEnvironmentStack(dir string) error {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	incompatible := commandError("environment_stack", "This Stack targets an Environment. Project commands cannot publish or replace it.", 1)
-	for _, name := range []string{"aimount.yaml", "app.yaml", "access.yaml", "environments", "storages"} {
-		if _, e := root.Lstat(name); !os.IsNotExist(e) {
-			return incompatible
-		}
-	}
-	for _, pattern := range []string{"tools/*.yaml", "models/*.yaml", "agents/*/agent.yaml"} {
-		files, err := fs.Glob(root.FS(), pattern)
-		if err != nil {
-			return err
-		}
-		for _, file := range files {
-			if strings.HasPrefix(file, "tools/") {
-				return incompatible
-			}
-			data, _, e := boundedPullFile(root, file, 256<<10)
-			if e != nil {
-				continue
-			}
-			doc, _ := parseYAML(string(data), file)
-			s := obj(doc["spec"])
-			if doc["enabled"] != nil || s["type"] != nil || s["modes"] != nil {
-				return incompatible
-			}
-		}
-	}
-	return nil
-}
 
 // Merge only existing documents. A complete new or replacement document may
 // contain literal nulls (e.g. JSON Schema const) which are not deletions.
@@ -80,16 +42,16 @@ func layerOrder(config object, dirs []string, selected string) []string {
 			fail(file, "expected Environment definitions")
 		}
 		for name, raw := range obj(v) {
-			technical(name, file, false)
+			technical(name, file)
 			def := strictObject(raw, []string{"extends"}, nil, file)
 			if p, ok := def["extends"]; ok {
-				technical(p, file, false)
+				technical(p, file)
 			}
 			parents[name] = str(def["extends"])
 		}
 	}
 	if selected != "" {
-		technical(selected, file, false)
+		technical(selected, file)
 	}
 	// Validate all declarations, but read resource files only on the chosen path.
 	checked := map[string]bool{}
@@ -325,7 +287,7 @@ func readEnvironment(ctx context.Context, dir, selected string, source map[strin
 			if group == "agents" {
 				slug = strings.TrimSuffix(tail, "/agent.yaml")
 			}
-			technical(slug, file, false)
+			technical(slug, file)
 			strictObject(doc, strings.Fields("version kind slug enabled spec"), strings.Fields("version kind slug spec"), file)
 			if !numberIs(doc["version"], 1) || doc["kind"] != strings.TrimSuffix(group, "s") || slug != doc["slug"] || slug == "new" || obj(doc["spec"]) == nil {
 				fail(file, "invalid resource identity or spec")

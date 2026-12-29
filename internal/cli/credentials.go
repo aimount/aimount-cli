@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-const appCredentialsScope = "app_credentials"
 const quotaWriteScope = "quotas:write"
 
 func credentialIDValid(id string) bool {

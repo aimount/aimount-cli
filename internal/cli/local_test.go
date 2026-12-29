@@ -123,7 +123,7 @@ func TestPullDetectsManagedContentModeAndDiscoveryChanges(t *testing.T) {
 				case "mode":
 					os.Chmod(filepath.Join(root, "models/old.yaml"), 0640)
 				case "added":
-					writeFiles(t, root, map[string]string{"apps/added.yaml": "user file"})
+					writeFiles(t, root, map[string]string{"tools/added.yaml": "user file"})
 				case "removed":
 					os.Remove(filepath.Join(root, "models/old.yaml"))
 				}
@@ -168,9 +168,19 @@ func testPull(t *testing.T, root string, prepare func() (map[string]string, erro
 	if err := noPendingPull(root); err != nil {
 		return nil, err
 	}
-	return replaceRoot(context.Background(), root, func(pullSnapshot) (map[string]string, error) {
-		return prepare()
-	}, validate)
+	before, err := snapshotPull(t.Context(), root)
+	if err != nil {
+		return nil, err
+	}
+	files, err := prepare()
+	if err != nil {
+		return nil, err
+	}
+	journal, err := preparePull(t.Context(), root, files, before, validate)
+	if err != nil {
+		return nil, err
+	}
+	return files, publishPull(t.Context(), root, journal)
 }
 
 func TestLocalStateSymlinkMalformedAndFreshAuthRefusal(t *testing.T) {

@@ -16,31 +16,6 @@ import (
 )
 
 type object = map[string]any
-type graph struct {
-	inputs  []stackInput
-	Version int      `json:"version"`
-	Models  []object `json:"models"`
-	Tools   []object `json:"tools"`
-	Agents  []object `json:"agents"`
-	Apps    []object `json:"apps"`
-}
-
-func emptyGraph() graph {
-	return graph{Version: 1, Models: []object{}, Tools: []object{}, Agents: []object{}, Apps: []object{}}
-}
-func (g graph) group(kind string) []object {
-	switch kind {
-	case "model":
-		return g.Models
-	case "tool":
-		return g.Tools
-	case "app":
-		return g.Apps
-	default:
-		return g.Agents
-	}
-}
-
 type Diagnostic struct {
 	Code     string `json:"code"`
 	Category string `json:"category"`
@@ -62,26 +37,12 @@ func commandError(code, message string, exit int) error {
 	return &CommandError{Code: code, Message: message, Exit: exit}
 }
 
-type fileErrors struct{ Errors []error }
-
-func (e *fileErrors) Error() string {
-	var ss []string
-	for _, v := range e.Errors {
-		ss = append(ss, v.Error())
-	}
-	return strings.Join(ss, "\n")
-}
 func fail(path, reason string, category ...string) {
 	c := "schema"
 	if len(category) > 0 {
 		c = category[0]
 	}
 	panic(&FileError{Diagnostic{"invalid_" + c, c, path, reason}})
-}
-func collect(errs *[]error, f func()) {
-	if err := caught(f); err != nil {
-		*errs = append(*errs, err)
-	}
 }
 func caught(f func()) (err error) {
 	defer func() {
@@ -98,7 +59,6 @@ func caught(f func()) (err error) {
 }
 
 var nameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
-var contractRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,62}$`)
 var envRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var jsonNumberRE = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 
@@ -271,13 +231,9 @@ func positive(v any, path string, max int64) int64 {
 	}
 	return i
 }
-func technical(v any, path string, contract bool) {
+func technical(v any, path string) {
 	s, ok := v.(string)
-	r := nameRE
-	if contract {
-		r = contractRE
-	}
-	if !ok || !r.MatchString(s) {
+	if !ok || !nameRE.MatchString(s) {
 		fail(path, "invalid technical name")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -13,10 +14,42 @@ import (
 	"testing"
 )
 
+// Exercise journal publication with arbitrary bytes, independently of Stack parsing.
+func snapshotPull(ctx context.Context, path string) (map[string]pullEntry, error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	out := map[string]pullEntry{}
+	for _, pattern := range []string{"app.yaml", "models/*.yaml", "tools/*.yaml"} {
+		names, err := fs.Glob(root.FS(), pattern)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := managedPath(path, name); err != nil {
+				return nil, err
+			}
+			data, mode, err := pullFile(root, name)
+			if err != nil {
+				return nil, err
+			}
+			out[name] = pullEntry{Path: name, Before: pullHash(data), Mode: uint32(mode)}
+		}
+	}
+	return out, nil
+}
+func preparePull(ctx context.Context, path string, files map[string]string, beforeState map[string]pullEntry, validate func(string) error) (pullState, error) {
+	return preparePublication(ctx, path, files, beforeState, validate, snapshotPull)
+}
 func TestPullHardInterruptionAndOfflineRecovery(t *testing.T) {
 	if os.Getenv("AIMOUNT_TEST_PULL_CRASH") == "1" {
 		root := os.Getenv("AIMOUNT_TEST_PULL_ROOT")
-		files := map[string]string{"models/same.yaml": "after", "apps/new.yaml": "new"}
+		files := map[string]string{"models/same.yaml": "after", "tools/new.yaml": "new"}
 		root, lock, err := openResourceRoot(root)
 		if err != nil {
 			t.Fatal(err)
@@ -82,7 +115,7 @@ func TestPullJournalRollbackRecoveryAndConflicts(t *testing.T) {
 			root := t.TempDir()
 			writeFiles(t, root, map[string]string{"models/old.yaml": "old", "models/same.yaml": "before", "notes.txt": "untouched"})
 			os.Chmod(filepath.Join(root, "models/same.yaml"), 0640)
-			files := map[string]string{"models/same.yaml": "after", "apps/new.yaml": "new"}
+			files := map[string]string{"models/same.yaml": "after", "tools/new.yaml": "new"}
 			root, lock, err := openResourceRoot(root)
 			if err != nil {
 				t.Fatal(err)
@@ -184,13 +217,13 @@ func TestPublicationLockAndPendingJournal(t *testing.T) {
 
 func TestPullWriteFailureRollsBackAlreadyPublishedFiles(t *testing.T) {
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"apps/existing.yaml": "before", "models/old.yaml": "old"})
+	writeFiles(t, root, map[string]string{"app.yaml": "before", "models/old.yaml": "old"})
 	root, lock, err := openResourceRoot(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	files := map[string]string{"apps/existing.yaml": "after", "models/new.yaml": "new"}
+	files := map[string]string{"app.yaml": "after", "models/new.yaml": "new"}
 	before, err := snapshotPull(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +243,7 @@ func TestPullWriteFailureRollsBackAlreadyPublishedFiles(t *testing.T) {
 	if err := publishPull(context.Background(), root, s); err == nil {
 		t.Fatal("write failure reported success")
 	}
-	for name, want := range map[string]string{"apps/existing.yaml": "before", "models/old.yaml": "old"} {
+	for name, want := range map[string]string{"app.yaml": "before", "models/old.yaml": "old"} {
 		data, _ := os.ReadFile(filepath.Join(root, name))
 		if string(data) != want {
 			t.Fatal("rollback lost original", name)
@@ -238,7 +271,7 @@ func TestPullRefusesPhysicalPathAliasesBeforePublication(t *testing.T) {
 	_, err = testPull(t, root, func() (map[string]string, error) {
 		return map[string]string{"models/foo.yaml": "new"}, nil
 	}, nil)
-	if err == nil || !strings.Contains(err.Error(), "same physical file") {
+	if err == nil || !strings.Contains(err.Error(), "same physical file") && !strings.Contains(err.Error(), "invalid managed pull path") {
 		t.Fatalf("aliased paths not refused in preflight: %v", err)
 	}
 	data, e := os.ReadFile(filepath.Join(root, "models/FOO.yaml"))
@@ -271,7 +304,7 @@ func TestPullLargeManifestRoundTripsBeforePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 12000; i++ {
-		s.Entries = append(s.Entries, pullEntry{Path: fmt.Sprintf("apps/%060d.yaml", i), After: pullHash([]byte("new"))})
+		s.Entries = append(s.Entries, pullEntry{Path: fmt.Sprintf("tools/t%060d.yaml", i), After: pullHash([]byte("new"))})
 	}
 	data, err := json.Marshal(s)
 	if err != nil {
@@ -301,7 +334,7 @@ func TestRecoveryOfflineAndPendingCommandsRefuseBeforeNetwork(t *testing.T) {
 			t.Fatal("pending state used or auth/network entered", err)
 		}
 	}
-	o, err := parseOptions([]string{"pull", "--recover", "--dir", root}, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_PROJECT": "invalid"}, false)
+	o, err := parseOptions([]string{"pull", "--recover", "--dir", root}, map[string]string{"AIMOUNT_API_URL": "", "AIMOUNT_APP": "invalid"}, false)
 	if err != nil || !o.Recover {
 		t.Fatal("offline recovery validates unrelated target", err)
 	}

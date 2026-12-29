@@ -58,11 +58,7 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 					fmt.Fprintln(out)
 				}
 			} else {
-				// After link, the directory selects the new ID unless the shell overrides it.
-				if _, override := env["AIMOUNT_PROJECT"]; result.Command == "link" && !override {
-					o.Project = ""
-				}
-				if result.Command == "plan" || result.Command == "project list" || result.Command == "app list" || result.Command == "org list" {
+				if result.Command == "plan" || result.Command == "app list" || result.Command == "org list" {
 					var text strings.Builder
 					printText(&text, result, o)
 					if _, err := pageText(ctx, in, out, env, o, text.String(), false); err != nil {
@@ -80,11 +76,6 @@ func Main(ctx context.Context, args []string, env map[string]string, in *os.File
 	}
 	if result.API != defaultAPI && result.API != "" && o.API == "" {
 		o.API = result.API
-	}
-	if o.Output != "json" && o.Command == "plan" && result.Project != nil {
-		result.writeStackTarget(errOut, o)
-	} else if result.Project != nil && o.Output != "json" && o.Command != "apply" && o.Command != "pull" {
-		fmt.Fprintln(errOut, "Project:", projectLabel(result.Project, o.Verbose))
 	}
 	return printFailure(o, selected, args, e, out, errOut)
 }
@@ -114,14 +105,7 @@ func printFailure(o Options, selected bool, args []string, e error, out, errOut 
 	}
 	diagnostics := []Diagnostic{}
 	var fe *FileError
-	var aggregate *fileErrors
-	if errors.As(e, &aggregate) {
-		for _, v := range aggregate.Errors {
-			if errors.As(v, &fe) {
-				diagnostics = append(diagnostics, fe.Diagnostic)
-			}
-		}
-	} else if errors.As(e, &fe) {
+	if errors.As(e, &fe) {
 		diagnostics = append(diagnostics, fe.Diagnostic)
 	}
 	jsonMode := o.Output == "json"
@@ -144,7 +128,7 @@ func printFailure(o Options, selected bool, args []string, e error, out, errOut 
 		command := ""
 		if selected {
 			command = o.Command
-			if slices.Contains([]string{"auth", "project", "org", "app", "model", apiKeys, webhookSecrets}, o.Command) {
+			if slices.Contains([]string{"auth", "org", "app", "model", apiKeys, webhookSecrets}, o.Command) {
 				command += " " + o.Args[0]
 			}
 		}
@@ -158,7 +142,7 @@ func printFailure(o Options, selected bool, args []string, e error, out, errOut 
 			}
 		}
 		if code == "invalid_credential" || code == "unauthorized" {
-			fmt.Fprintln(errOut, "Check AIMOUNT_ACCESS_TOKEN or run:", o.suggest("auth login", ""))
+			fmt.Fprintln(errOut, "Check AIMOUNT_ACCESS_TOKEN or run:", o.suggest("auth login"))
 		}
 		if ae != nil {
 			for _, field := range ae.Fields {

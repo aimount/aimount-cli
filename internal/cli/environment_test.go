@@ -662,17 +662,6 @@ func TestEnvironmentRender(t *testing.T) {
 	}
 }
 
-func TestEnvironmentStackCannotUseProjectTransport(t *testing.T) {
-	root := t.TempDir()
-	writeFiles(t, root, assistantFiles())
-	for _, cmd := range []string{"plan", "apply", "pull"} {
-		_, err := (&runner{ctx: t.Context()}).run(Options{Command: cmd, Root: root, NonInteractive: true})
-		if e, ok := err.(*CommandError); !ok || e.Code != "environment_stack" {
-			t.Fatal(cmd, err)
-		}
-	}
-}
-
 func TestEnvironmentRejectsDuplicateAgentAndUnsafeOutput(t *testing.T) {
 	root := t.TempDir()
 	files := assistantFiles()
