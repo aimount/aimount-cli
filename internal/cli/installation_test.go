@@ -12,6 +12,37 @@ import (
 	"testing"
 )
 
+func TestAutomationStatus(t *testing.T) {
+	token := "aim_aut_0000000000000001_" + strings.Repeat("a", 43)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v0/auth/identity" || r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("unexpected discovery", r.URL.Path)
+			w.WriteHeader(401)
+			return
+		}
+		io.WriteString(w, `{"principal":{"type":"automation","token_id":"aut_0000000000000001","organization_id":"org_0000000000000001","organization_name":"Acme","organization_slug":"acme","app_name":"Shop","app_slug":"shop","app_id":"app_0000000000000001","environment_id":"env_0000000000000001","environment_slug":"stage","environment_type":"development","environment_required":true,"unknown":"private-marker"},"authentication":{"method":"automation","expires_at":null,"management":{"resources":{"documents":"read"}}}}`)
+	}))
+	defer server.Close()
+	root := t.TempDir()
+	for _, tc := range []struct {
+		app, env string
+		success  bool
+	}{{"acme/shop", "stage", true}, {"id:app_0000000000000001", "id:env_0000000000000001", true}, {"acme/shop", "production", false}, {"acme/shop", "", false}, {"id:app_0000000000000002", "stage", false}} {
+		var out bytes.Buffer
+		args := []string{"status", "--dir", root, "--json", "--app", tc.app}
+		if tc.env != "" {
+			args = append(args, "--env", tc.env)
+		}
+		code := Main(t.Context(), args, map[string]string{"AIMOUNT_API_URL": server.URL, "AIMOUNT_ACCESS_TOKEN": token, "HOME": root}, os.Stdin, &out, &out)
+		if (code == 0) != tc.success || strings.Contains(out.String(), token) || strings.Contains(out.String(), "private-marker") || tc.success && !strings.Contains(out.String(), "aut_0000000000000001") {
+			t.Fatal(tc, code, out.String())
+		}
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatal("automation modified personal state")
+	}
+}
+
 func TestAppCreation(t *testing.T) {
 	const org = "org_0123456789ABCDEF"
 	const app = "app_0123456789ABCDEF"

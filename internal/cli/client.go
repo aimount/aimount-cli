@@ -23,6 +23,7 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	TokenPolicy, TokenExpiry, Overlap            string
 	DocumentPath, Folder, DownloadTo             string
 	Overwrite, DryRun                            bool
 	Take, Keep                                   []string
@@ -377,7 +378,8 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	creatingEnvironment := method == "POST" && strings.HasPrefix(path, managementBase+"apps/") && strings.HasSuffix(path, "/environments")
 	storage := strings.Contains(path, "/storages/")
 	storageWrite := storage && key != ""
-	mutation := storageWrite || creatingEnvironment || creatingApp || method == "POST" && (strings.HasSuffix(path, "/stack/apply") || strings.HasSuffix(path, "/merge/apply"))
+	automationWrite := method != "GET" && strings.Contains(path, "/automation-tokens")
+	mutation := automationWrite || storageWrite || creatingEnvironment || creatingApp || method == "POST" && (strings.HasSuffix(path, "/stack/apply") || strings.HasSuffix(path, "/merge/apply"))
 	planning := method == "POST" && (strings.HasSuffix(path, "/stack/plan") || strings.HasSuffix(path, "/merge/plan"))
 	bad := func(status int, code string) (object, error) {
 		return nil, &APIError{Status: status, Code: code, Unknown: mutation || replace}
@@ -402,7 +404,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	if tag != "" {
 		r.Header.Set("If-Match", tag)
 	}
-	if storageWrite || (credential != "" || connection) && method == "POST" {
+	if automationWrite || storageWrite || (credential != "" || connection) && method == "POST" {
 		// Use a fresh HTTP/1 connection: neither connection reuse nor protocol retries can replay issuance.
 		h = boundedHTTP()
 		t := h.Transport.(*http.Transport)
@@ -488,6 +490,18 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			apiErr.Fields = stackErrorFields(problem)
 		}
 		return nil, apiErr
+	}
+	if automationWrite {
+		want := 200
+		if method == "DELETE" {
+			want = 204
+		} else if method == "POST" && strings.HasSuffix(path, "/automation-tokens") {
+			want = 201
+		}
+		if s != want {
+			return bad(s, "invalid_response")
+		}
+		return m, nil
 	}
 	if path == currentTokenPath && s != 204 {
 		return bad(s, "invalid_response")
@@ -584,6 +598,38 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	}
 	if method == "GET" && path == "/v0/auth/identity" {
 		p, a := obj(m["principal"]), obj(m["authentication"])
+		if a["method"] == "automation" || strings.HasPrefix(c.token, "aim_aut_") {
+			id := str(p["token_id"])
+			if a["method"] != "automation" || p["type"] != "automation" || !idValid(id, "aut") || !strings.HasPrefix(c.token, "aim_"+id+"_") || p["user_id"] != nil {
+				return bad(s, "invalid_response")
+			}
+			for _, key := range []string{"app", "organization", "environment"} {
+				prefix := key
+				if key == "organization" {
+					prefix = "org"
+				} else if key == "environment" {
+					prefix = "env"
+				}
+				if !idValid(str(p[key+"_id"]), prefix) || !nameRE.MatchString(str(p[key+"_slug"])) {
+					return bad(s, "invalid_response")
+				}
+			}
+			if _, ok := p["environment_required"].(bool); !ok || str(p["app_name"]) == "" || str(p["organization_name"]) == "" || str(p["environment_type"]) == "" {
+				return bad(s, "invalid_response")
+			}
+			grants := managementPermissions(a["management"])
+			if grants == nil {
+				return bad(s, "invalid_response")
+			}
+			auth := object{"method": "automation", "management": grants}
+			if expiry := str(a["expires_at"]); expiry != "" {
+				if _, err := time.Parse(time.RFC3339, expiry); err != nil {
+					return bad(s, "invalid_response")
+				}
+				auth["expires_at"] = expiry
+			}
+			return object{"principal": fields(p, "type", "token_id", "organization_id", "organization_slug", "organization_name", "app_id", "app_slug", "app_name", "environment_id", "environment_slug", "environment_type", "environment_required"), "authentication": auth}, nil
+		}
 		if !idValid(str(p["user_id"]), "usr") || a["method"] != "pat" {
 			return bad(s, "invalid_response")
 		}

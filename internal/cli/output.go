@@ -120,6 +120,11 @@ func printText(out io.Writer, result Result, o Options) {
 	}
 	account := func() {
 		principal := obj(obj(value["identity"])["principal"])
+		if principal["type"] == "automation" {
+			row(out, "Automation Token", str(principal["token_id"]))
+			row(out, "Scope", str(principal["organization_slug"])+"/"+str(principal["app_slug"])+" / "+str(principal["environment_slug"]))
+			return
+		}
 		name := str(principal["display_name"])
 		if strings.TrimSpace(name) == "" {
 			name = str(principal["user_id"])
@@ -150,6 +155,27 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 	}
 	switch result.Command {
+	case "operation status", "operation wait":
+		line("Operation", value["id"])
+		line("Status", value["status"])
+		if value["status"] == "awaiting_approval" {
+			line("Review in Console", value["approval_url"])
+			line("Expires", value["expires_at"])
+		}
+		line("Result", value["result_id"])
+	case "auth revoke-current":
+		fmt.Fprintln(out, "Token revoked. Unset AIMOUNT_ACCESS_TOKEN in your shell.")
+	case "automation-token list":
+		for _, v := range value["items"].([]any) {
+			m := obj(v)
+			line(str(m["id"]), str(m["display_name"])+" ("+str(m["status"])+")")
+		}
+	case "automation-token create", "automation-token rotate", "automation-token edit", "automation-token revoke":
+		line("Automation Token", value["id"])
+		line("Status", value["status"])
+		if value["delivered"] == true {
+			fmt.Fprintln(out, "One-time token delivered.")
+		}
 	case "dev":
 		line("App", value["app_id"])
 		line("Personal", value["environment_id"])

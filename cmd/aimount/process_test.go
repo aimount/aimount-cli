@@ -1086,7 +1086,7 @@ func TestExecutableAuthLoginPreservesPATOnUnconfirmedRejection(t *testing.T) {
 
 func TestExecutableDefaultDeviceConsent(t *testing.T) {
 	bin := buildBinary(t)
-	for _, scenario := range []string{"denied", "missing-grant", "missing-identity-grant", "same-user", "different-user", "first-login", "expired", "logout", "other-login"} {
+	for _, scenario := range []string{"denied", "missing-grant", "missing-identity-grant", "same-user", "different-user", "first-login", "expired", "logout", "other-login", "wrong-token", "wrong-user"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
@@ -1128,6 +1128,9 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 						}
 						if scenario == "different-user" {
 							user = "usr_0000000000000001"
+						}
+						if scenario == "wrong-token" {
+							scope += `,"pat_id":"pat_0000000000000001"`
 						}
 					default:
 						t.Error("wrong PAT checked")
@@ -1172,6 +1175,9 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 					scope := ""
 					if scenario != "missing-grant" {
 						scope = `,"scope":"development"`
+					}
+					if scenario == "wrong-user" {
+						scope += `,"aimount_user_id":"usr_0000000000000001"`
 					}
 					patID := "pat_0123456789ABCDEF"
 					if pat == otherPAT {
@@ -1285,6 +1291,8 @@ func TestExecutableDefaultDeviceConsent(t *testing.T) {
 				wantToken, wantError = oldPAT, "did not grant all requested permissions"
 			case "different-user":
 				wantToken, wantError = oldPAT, "different account"
+			case "wrong-token", "wrong-user":
+				wantToken, wantError = oldPAT, "does not match"
 			case "logout":
 				wantToken, wantError = "", "Saved authorization changed"
 			case "other-login":

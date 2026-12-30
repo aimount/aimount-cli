@@ -301,6 +301,28 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	client := newClient(api, token)
 	defer client.http.CloseIdleConnections()
+	if o.Command == "operation" {
+		if token == "" || strings.HasPrefix(token, "aim_aut_") {
+			return bad("authentication_required", "Use the personal token that initiated the operation.")
+		}
+		v, err := client.observeOperation(r.ctx, o.Args[1], o.Args[0] == "wait")
+		if err != nil {
+			return result, err
+		}
+		return finish("operation "+o.Args[0], v)
+	}
+	if o.Command == "auth" && o.Args[0] == "revoke-current" {
+		if !explicitToken {
+			return bad("credential_required", "Set AIMOUNT_ACCESS_TOKEN explicitly. Use auth logout for a saved session.")
+		}
+		if err := r.confirm("Revoke both secrets of the token in AIMOUNT_ACCESS_TOKEN?", o, o.Yes); err != nil {
+			return result, err
+		}
+		if _, err := client.request(r.ctx, "DELETE", currentTokenPath, "", ""); err != nil {
+			return result, err
+		}
+		return finish("auth revoke-current", object{"revoked": true})
+	}
 	var identity object
 	login := o.Command == "auth" && o.Args[0] == "login"
 	if token != "" {
@@ -343,8 +365,9 @@ func (r *runner) run(o Options) (Result, error) {
 		if e != nil {
 			return unsaved(e)
 		}
-		if id := str(obj(identity["authentication"])["pat_id"]); idValid(id, "pat") {
-			grant.patID = id
+		auth, account := obj(identity["authentication"]), obj(identity["principal"])
+		if auth["method"] != "pat" || grant.userID != "" && grant.userID != account["user_id"] || auth["pat_id"] != nil && auth["pat_id"] != grant.patID {
+			return unsaved(commandError("invalid_response", "Device identity does not match issuance; saved authorization was not replaced", 1))
 		}
 		if !granted(identity) {
 			return unsaved(commandError("device_consent_required", "Device login did not grant all requested permissions; saved authorization was not replaced", 1))
@@ -358,7 +381,9 @@ func (r *runner) run(o Options) (Result, error) {
 		result.Next = o.linkHint(api, "")
 		return finish("auth login", object{"api": api, "identity": identity, "authenticated": true, "credential_source": "saved PAT"})
 	}
-	if token == "" || str(obj(identity["principal"])["user_id"]) == "" {
+	principal := obj(identity["principal"])
+	automation := explicitToken && principal["type"] == "automation"
+	if token == "" || !automation && str(principal["user_id"]) == "" {
 		return bad("authentication_required", "Not signed in. Run: "+o.suggest("auth login"))
 	}
 	if login {
@@ -370,6 +395,9 @@ func (r *runner) run(o Options) (Result, error) {
 		}
 		result.Next = o.linkHint(api, "")
 		return finish("auth login", object{"api": api, "identity": identity, "credential_source": source})
+	}
+	if automation && (appList || o.Command == "org" || o.Command == "dev" || o.Command == "app" && o.Args[0] == "create" || o.AppPicker) {
+		return bad("permission_denied", "Automation Token is limited to one Environment. Select it with --app and --env.")
 	}
 	if o.Command == "app" && o.Args[0] == "create" {
 		target, err := r.createApp(client, identity, o)
@@ -429,6 +457,9 @@ func (r *runner) run(o Options) (Result, error) {
 				}
 			}
 		}
+		if automation {
+			target, err = client.automationTarget(r.ctx, principal, o, binding, team)
+		}
 		if target == nil && err == nil {
 			target, err = client.appTarget(r.ctx, o, binding, team)
 			if r.ctx.Err() != nil {
@@ -442,11 +473,21 @@ func (r *runner) run(o Options) (Result, error) {
 		if o.Output != "json" && (o.Command == "apply" || o.Command == "pull" || o.environmentCredentials() && o.Args[0] != "list") {
 			writeEnvironmentTarget(r.errOut, target, o.Verbose)
 		}
-		if o.environmentCredentials() || o.Command == "model" || o.Command == "storage" || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
+		if o.environmentCredentials() || o.Command == "automation-token" || o.Command == "model" || o.Command == "storage" || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
 			if o.Command != "plan" && binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
 				warning := "Using " + api + " " + str(obj(target["app"])["id"]) + " instead of the saved App for this command only."
 				fmt.Fprintln(r.errOut, "Warning: "+textValue(warning))
 				result.Warnings = append(result.Warnings, warning)
+			}
+			if o.Command == "automation-token" {
+				if automation || obj(obj(obj(identity["authentication"])["management"])["resources"])["automation_tokens"] != true {
+					return bad("permission_denied", "Use a personal token with automation_tokens")
+				}
+				v, err := r.automationToken(client, o, target)
+				if err != nil {
+					return result, err
+				}
+				return finish("automation-token "+o.Args[0], v)
 			}
 			if o.Command == "storage" {
 				v, err := r.storage(client, o, target)
