@@ -190,6 +190,7 @@ func (r *review) model(before, after object) {
 		}
 		r.field("  Authentication", mode(a), mode(b))
 		r.schema("  Cost", a["cost"], b["cost"])
+		r.schema("  Route contract", a["contract"], b["contract"])
 		r.schema("  Token estimate", a["token_estimate"], b["token_estimate"])
 	}
 }

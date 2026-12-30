@@ -83,6 +83,12 @@ func writeResourceDiff(w io.Writer, change object) {
 		r.schema("Modes", obj(before["modes"]), after["modes"])
 	case "model":
 		r.model(before, after)
+		for _, n := range objects(after["connections"]) {
+			if n["provider"] == "custom" && n["enabled"] != false && after["type"] == "language" {
+				r.line("Applying confirms that all enabled Custom Connections support the Model limits, modalities, effort and Tools.")
+				break
+			}
+		}
 		r.schema("Pricing", before["pricing"], after["pricing"])
 		for _, k := range []string{"default_output_tokens", "max_input_tokens", "max_audio_duration_seconds", "max_file_size_mb"} {
 			r.schema(k, obj(before["limits"])[k], obj(after["limits"])[k])

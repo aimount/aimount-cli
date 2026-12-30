@@ -252,7 +252,7 @@ func validStackFieldPath(path string) bool {
 	switch root {
 	case "body", "prune":
 		return path == root
-	case "graph", "read_set":
+	case "graph", "read_set", "configuration":
 	default:
 		return false
 	}
@@ -269,6 +269,7 @@ func validStackFieldPath(path string) bool {
 			}
 		}
 		switch name {
+		case "configuration", "max_input_tokens", "default_output_tokens", "text", "file", "image", "none", "minimal", "low", "medium", "high", "xhigh", "max":
 		case "graph", "read_set", "version", "models", "tools", "agents", "apps", "slug", "archived", "spec",
 			"name", "description", "instruction", "enabled", "current_contract", "contracts", "type", "input_schema", "output_schema", "webhook", "invocation_name", "timeout_seconds", "contract",
 			"connections", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities",
@@ -290,7 +291,7 @@ func stackErrorFields(body object) []validationField {
 		field := obj(v)
 		path, code := str(field["path"]), str(field["code"])
 		if validStackFieldPath(path) && slices.Contains([]string{
-			"missing_quota_cost", "invalid_effort",
+			"missing_quota_cost", "invalid_effort", "incompatible",
 			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference", "root_keyword_not_allowed", "credential_revoked",
 		}, code) {
 			safe = append(safe, validationField{path, code})

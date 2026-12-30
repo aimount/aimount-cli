@@ -28,7 +28,7 @@ func connectionSnapshot(m object, tag string) (object, error) {
 			return nil, bad
 		}
 		ids[id], slugs[slug] = true, true
-		if n["provider"] == "custom" {
+		if n["provider"] != "openai" && nameRE.MatchString(str(n["provider"])) && n["provider"] != "openai_compatible" {
 			base := str(n["base_url"])
 			u, err := url.Parse(base)
 			if err != nil || len(base) > 2048 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(base, "?#\\") {

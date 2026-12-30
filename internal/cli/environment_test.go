@@ -403,6 +403,24 @@ func TestDraftConnectionReview(t *testing.T) {
 	}
 }
 
+func TestCustomContractAdmission(t *testing.T) {
+	dir := t.TempDir()
+	files := assistantFiles()
+	const model = "models/smart.yaml"
+	raw := strings.Replace(files[model], "provider: openai", "provider: custom\n      api: responses\n      base_url: https://gateway.example/v1\n      enabled: false\n      contract: {max_input_tokens: 3000, effort: [], tools: false}", 1)
+	files[model] = raw
+	writeFiles(t, dir, files)
+	if got := offline(t, dir, true, "render", "--json"); !strings.Contains(got, `"effort":[]`) {
+		t.Fatal("lost provider omission")
+	}
+	writeFiles(t, dir, map[string]string{model: strings.Replace(raw, "enabled: false", "enabled: true", 1)})
+	offline(t, dir, false, "render")
+	writeFiles(t, dir, map[string]string{model: strings.Replace(strings.Replace(raw, "enabled: false", "enabled: true", 1), "tools: false", "tools: true", 1)})
+	offline(t, dir, false, "render")
+	writeFiles(t, dir, map[string]string{model: strings.Replace(strings.Replace(strings.Replace(raw, "enabled: false", "enabled: true", 1), "tools: false", "tools: true", 1), "limits: {", "limits: {max_input_tokens: 3000, ", 1)})
+	offline(t, dir, true, "render")
+}
+
 func TestEnvironmentCustomLanguage(t *testing.T) {
 	for _, api := range []string{"responses", "chat_completions", "anthropic_messages", "google_generative_ai"} {
 		dir := t.TempDir()

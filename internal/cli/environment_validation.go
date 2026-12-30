@@ -92,14 +92,70 @@ func stackRates(m object, field, kind, p string) {
 }
 
 var speechEstimateFields = strings.Fields("audio_input_tokens_per_second output_tokens_per_second")
-var stackConnectionFields = append(slices.Clone(portableConnectionFields), "token_estimate")
+var stackConnectionFields = append(slices.Clone(portableConnectionFields), "token_estimate", "contract")
+var routeFields = strings.Fields("context_window_tokens max_input_tokens max_output_tokens input_modalities effort tools")
 
 func exportedConnection(item object) object {
 	n := fields(item, stackConnectionFields...)
+	if raw, ok := n["contract"]; ok {
+		n["contract"] = fields(obj(raw), routeFields...)
+	}
 	if raw, ok := n["token_estimate"]; ok {
 		n["token_estimate"] = fields(obj(raw), speechEstimateFields...)
 	}
 	return n
+}
+
+func customContract(s, n object, p string) {
+	if n["provider"] != "custom" || s["type"] != "language" {
+		fail(p, "contract requires a Custom language Connection")
+	}
+	c := strictObject(n["contract"], routeFields, nil, p)
+	limits := obj(s["limits"])
+	check := func(ok bool, field string) {
+		if !ok && n["enabled"] != false {
+			fail(p, "Connection "+str(n["slug"])+" does not support Model "+field)
+		}
+	}
+	for _, k := range []string{"context_window_tokens", "max_input_tokens", "max_output_tokens"} {
+		if v, ok := c[k]; ok {
+			required, _ := exactInt(limits[k], maxSafe, 1)
+			if k == "max_input_tokens" {
+				window := positive(limits["context_window_tokens"], p, maxSafe)
+				if required == 0 || required >= window {
+					required = window - 1
+				}
+			}
+			check(positive(v, p, maxSafe) >= required, k)
+		}
+	}
+	if v, ok := c["tools"]; ok {
+		boolean(v, p)
+		check(v == true, "tools")
+	}
+	for _, k := range []string{"input_modalities", "effort"} {
+		v, ok := c[k]
+		if !ok {
+			continue
+		}
+		allowed := collection(v, p, 0)
+		required := list(obj(s["effort"])["allowed"])
+		if k == "input_modalities" {
+			if !validModalities(allowed, []any{"text"}) {
+				fail(p, "invalid Connection modalities")
+			}
+			required = list(obj(s["capabilities"])[k])
+		} else {
+			for i, level := range allowed {
+				if !slices.Contains(effortLevels, str(level)) || slices.Contains(allowed[:i], level) {
+					fail(p, "invalid Connection effort")
+				}
+			}
+		}
+		for _, v := range required {
+			check(slices.Contains(allowed, v), k+"."+str(v))
+		}
+	}
 }
 
 func stackModel(s object, p string, inputs *[]stackInput) {
@@ -179,16 +235,20 @@ func stackModel(s object, p string, inputs *[]stackInput) {
 			if cr["api_key"] == nil || n["base_url"] != nil || n["api"] != nil {
 				fail(p, "invalid OpenAI route")
 			}
-		case "custom":
+		default:
+			if n["provider"] != "custom" && (kind != "language" || !nameRE.MatchString(str(n["provider"])) || n["provider"] == "openai_compatible" || cr["api_key"] == nil) {
+				fail(p, "unsupported provider")
+			}
 			stackEndpoint(n["base_url"], p)
 			native := n["api"] == "anthropic_messages" || n["api"] == "google_generative_ai"
 			if kind == "speech_to_text" && n["api"] != "audio_transcriptions" || kind == "language" && !(native && cr["api_key"] != nil) && !slices.Contains([]string{"responses", "chat_completions"}, str(n["api"])) {
 				fail(p, "invalid compatible route")
 			}
-		default:
-			fail(p, "unsupported provider")
 		}
-		if invalidConnectionOption(n) != "" || s["effort"] != nil && n["thinking"] == "disabled" {
+		if _, ok := n["contract"]; ok {
+			customContract(s, n, p)
+		}
+		if invalidConnectionOption(n) != "" || n["enabled"] != false && s["effort"] != nil && n["thinking"] == "disabled" {
 			fail(p, "incompatible Connection option")
 		}
 	}
