@@ -7,3 +7,5 @@ Start from the reviewed local Stack or export to a separate clean directory. Pre
 - Each Mode needs a name and a saved Model slug. Set `default_mode` when several exist. Bind only requested Tools, their validated schemas and authorized endpoint. Signed Tools and Events have independent destinations and secrets.
 
 Run offline `render`, then [apply](apply.md). With `agent_testing` and explicit consent, `aimount agent test "$AGENT" --mode "$MODE" --text "$SYNTHETIC_QUESTION" --yes --json` can trigger real orders and charges. Verify `result.status` and the final text. `check_unconfirmed`: keep original arguments and add `--recover-key` with the returned key. With a Request ID use `agent status "$REQUEST" --json`. Closing observation does not stop work.
+
+For `check_observation_failed` use the accepted Request ID in `error.details.id`. To stop current work in an authorized check Session use `aimount agent stop "$SESSION"`. An unconfirmed Stop needs its original `--recover-key`; a new Stop could cancel later work. `stop_accepted` acknowledges the command. Read the original Request to confirm its terminal state.

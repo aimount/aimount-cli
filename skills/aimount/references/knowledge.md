@@ -1,6 +1,6 @@
 # Synchronize one Knowledge folder
 
-Verify the Environment, Storage identity, local root, case-sensitive relative paths and exact destination prefix. Prefer a token limited to that Environment and Storage with `documents:write`; request read or search visibility only as needed. Review `storage info` and `storage ls` first. The following commands assume the verified binding and Environment:
+Verify the Environment, Storage identity, local root, case-sensitive relative paths and exact destination prefix. Prefer a token limited to that Environment and Storage with `documents:write`. Compare `result.storage_id` from `storage ls` with the intended ID, including on an empty listing. `storage info <slug> <path>` reads one document. Without a path it reads Storage configuration and requires separate permission; skip that read for a documents-only token. The following commands assume the verified binding and Environment:
 
 ```sh
 aimount storage ls docs faq/ --env staging --json
