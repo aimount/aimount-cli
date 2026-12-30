@@ -18,11 +18,11 @@ import (
 
 func TestExecutableAppConnect(t *testing.T) {
 	bin := buildBinary(t)
-	const project = "prj_0123456789ABCDEF"
+	const env = "env_0123456789ABCDEF"
 	const app = "app_0123456789ABCDEF"
-	const base = "/v0/projects/" + project
-	const keys = base + "/apps/" + app + "/runtime-credentials"
-	const hooks = base + "/apps/" + app + "/tool-secrets"
+	const base = "/v1/management/apps/" + app
+	const keys = base + "/environments/" + env + "/keys"
+	const hooks = base + "/environments/" + env + "/integration/tools/secrets"
 	const id = "0000000000000002"
 	const meta = `"created_at":"2026-11-01T00:00:00Z","id":"` + id + `","name":"Production backend"`
 	key := "aim_runtime_" + id + "_" + strings.Repeat("A", 43)
@@ -36,19 +36,26 @@ func TestExecutableAppConnect(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v0/auth/identity":
-			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","app_credentials":true}}`)
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","management":{"resources":{"app_credentials":true,"webhook_secrets":true,"quota_adjustments":true}}}}`)
 		case "GET " + base:
-			io.WriteString(w, `{"id":"`+project+`","slug":"example","name":"Example",`+testProjectOwner+`"status":"active"}`)
-		case "GET " + base + "/stack/bindings":
-			io.WriteString(w, `{"version":1,"bindings":[{"kind":"app","slug":"store","id":"`+app+`"}]}`)
+			io.WriteString(w, `{"id":"`+app+`","slug":"example","name":"Example","organization_id":"org_0123456789ABCDEF","type":"assistant","status":"active"}`)
+		case "GET /v1/management/organizations/org_0123456789ABCDEF":
+			io.WriteString(w, `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`)
+		case "GET " + base + "/environments/resolve":
+			if r.URL.Query().Get("slug") != "staging" {
+				t.Error("missing selected Environment")
+			}
+			io.WriteString(w, `{"id":"`+env+`","app_id":"`+app+`","slug":"staging","type":"development"}`)
+		case "GET " + keys:
+			io.WriteString(w, `{"environment_id":"`+env+`","items":[{`+meta+`}],"next_cursor":null}`)
 		case "POST " + keys:
 			apiPosts.Add(1)
 			body, _ := io.ReadAll(r.Body)
-			if string(body) != `{"name":"Production backend","scopes":["quotas:write"]}` {
+			if !bytes.Contains(body, []byte(`"quotas":"write"`)) || !bytes.Contains(body, []byte(`"name":"Production backend"`)) {
 				t.Error("missing requested key privilege")
 			}
 			w.WriteHeader(201)
-			io.WriteString(w, `{"credential":{`+meta+`,"app_id":"`+app+`","scopes":["quotas:write"]},"token":"`+key+`"}`)
+			io.WriteString(w, `{`+meta+`,"environment_id":"`+env+`","token":"`+key+`"}`)
 		case "POST " + hooks:
 			body, _ := io.ReadAll(r.Body)
 			if string(body) != `{"name":"Production backend"}` {
@@ -76,7 +83,7 @@ func TestExecutableAppConnect(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 		defer cancel()
-		args := []string{"app", "connect", "id:" + app, "--api-url", s.URL, "--project", "id:" + project, "--json", "-o", path}
+		args := []string{"app", "connect", "id:" + app, "--api-url", s.URL, "--env", "staging", "--json", "-o", path}
 		cmd := exec.CommandContext(ctx, bin, append(args, flags...)...)
 		cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic-PAT", "CI=true")
 		raw, err := cmd.CombinedOutput()
@@ -103,7 +110,11 @@ func TestExecutableAppConnect(t *testing.T) {
 	}
 	write("AIMOUNT_APP_ID=wrong\n")
 	run("dotenv_app_mismatch", "--yes")
-	const before = "# Keep\nOTHER=unrelated-private\nAIMOUNT_APP_ID=\nAIMOUNT_API_KEY=\n"
+	for _, bad := range []string{"AIMOUNT_API_URL=https://other.example.test", "AIMOUNT_ASSISTANT_ENVIRONMENT_ID=env_1123456789ABCDEF", "AIMOUNT_ASSISTANT_TOOL_SECRET=unrelated-private", "AIMOUNT_ASSISTANT_API_KEY=unrelated-private"} {
+		write(bad + "\n")
+		run("dotenv_environment_mismatch", "--name", "Production backend", "--yes")
+	}
+	const before = "# Keep\nOTHER=unrelated-private\nAIMOUNT_ASSISTANT_ENVIRONMENT_ID=\nAIMOUNT_ASSISTANT_API_KEY=\n"
 	write(before)
 	run("command_invalid", "--yes")
 	run("confirmation_required", "--name", "Production backend")
@@ -113,7 +124,7 @@ func TestExecutableAppConnect(t *testing.T) {
 	// Exercise actual TTY name input, optional webhook decline and default-no approval.
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	cmd := ttyCommand(ctx, bin, "app", "connect", "store", "--api-url", s.URL, "--project", "id:"+project, "--out", path)
+	cmd := ttyCommand(ctx, bin, "app", "connect", "id:"+app, "--api-url", s.URL, "--env", "staging", "--out", path)
 	cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic-PAT")
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -124,7 +135,7 @@ func TestExecutableAppConnect(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []struct{ prompt, answer string }{{"Name for the App API key", "Production backend"}, {"Also configure webhook signing?", "n"}, {"AIMOUNT_API_KEY", ""}} {
+	for _, step := range []struct{ prompt, answer string }{{"Name for the App API key", "Production backend"}, {"Also configure Tool signing?", "n"}, {"AIMOUNT_ASSISTANT_API_KEY", ""}} {
 		for !strings.Contains(text.String(), step.prompt) {
 			select {
 			case <-text.notify:
@@ -154,16 +165,16 @@ func TestExecutableAppConnect(t *testing.T) {
 	if partial["api_key_id"] != id || partial["api_key_scopes"] == nil || partial["delivery"] != "file" || apiPosts.Load() != 1 || webhookPosts.Load() != 1 {
 		t.Fatal("partial result was not reconciled")
 	}
-	want := strings.Replace(strings.Replace(before, "ID=", "ID="+app, 1), "KEY=", "KEY="+key, 1)
+	want := strings.Replace(strings.Replace(before, "ID=", "ID="+env, 1), "KEY=", "KEY="+key, 1) + "AIMOUNT_API_URL=" + s.URL + "\n"
 	if got, err := os.ReadFile(path); err != nil || string(got) != want {
 		t.Fatal("did not preserve partial settings")
 	}
 	checkSettings := func(webhook string) {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, bin, "app", "connect", "store", "--api-url", s.URL, "--project", "id:"+project, "--out", path)
+		cmd := exec.CommandContext(ctx, bin, "app", "connect", "id:"+app, "--api-url", s.URL, "--env", "staging", "--out", path)
 		cmd.Env = isolatedEnv(home, "AIMOUNT_ACCESS_TOKEN=synthetic-PAT", "CI=true")
 		raw, err := cmd.CombinedOutput()
-		if err != nil || !bytes.Contains(raw, []byte("App ID: matches")) || !bytes.Contains(raw, []byte("API key: already set")) || !bytes.Contains(raw, []byte("Webhook signing secret: "+webhook)) {
+		if err != nil || !bytes.Contains(raw, []byte("Environment ID: matches")) || !bytes.Contains(raw, []byte("API key: already set")) || !bytes.Contains(raw, []byte("Tool signing secret: "+webhook)) {
 			t.Fatal("missing settings summary", err)
 		}
 		if bytes.Contains(raw, []byte(key)) || bytes.Contains(raw, []byte(hook)) || bytes.Contains(raw, []byte("unrelated-private")) {
@@ -177,7 +188,7 @@ func TestExecutableAppConnect(t *testing.T) {
 	if err != nil || info.Mode() != 0600 {
 		t.Fatal("not a private file")
 	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != want+"AIMOUNT_WEBHOOK_SECRET="+hook+"\n" {
+	if got, err := os.ReadFile(path); err != nil || string(got) != want+"AIMOUNT_ASSISTANT_TOOL_SECRET="+hook+"\n" {
 		t.Fatal("did not complete existing settings")
 	}
 	if run("", flags...)["changed"] != false || apiPosts.Load() != 1 || webhookPosts.Load() != 2 {

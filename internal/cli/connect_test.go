@@ -212,19 +212,19 @@ func TestDeliveryFallbackInSameDirectory(t *testing.T) {
 func TestClipboardRequiresFreshConsentEvenWithYes(t *testing.T) {
 	const id = "0000000000000001"
 	const name = "Existing backend"
-	const base = "/v0/projects/prj_0000000000000001/apps/" + testAppID
+	const base = "/v1/management/apps/" + testAppID + "/environments/env_0000000000000001"
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != "GET" || req.URL.Path != base+"/runtime-credentials" {
+		if req.Method != "GET" || req.URL.Path != base+"/keys" {
 			t.Error("issued before explicit clipboard approval")
 			w.WriteHeader(400)
 			return
 		}
-		io.WriteString(w, `{"items":[{"id":"`+id+`","name":"`+name+`","app_id":"`+testAppID+`","created_at":"2026-11-02T00:00:00Z"}],"next_cursor":null}`)
+		io.WriteString(w, `{"environment_id":"env_0000000000000001","items":[{"id":"`+id+`","name":"`+name+`","app_id":"`+testAppID+`","created_at":"2026-11-02T00:00:00Z"}],"next_cursor":null}`)
 	}))
 	defer s.Close()
 	var prompts bytes.Buffer
 	r := runner{ctx: t.Context(), in: strings.NewReader("\n"), errOut: &prompts}
-	err := r.confirmClipboardKey(newClient(s.URL, "fake"), Options{Yes: true}, "prj_0000000000000001", testAppID)
+	err := r.confirmClipboardKey(newClient(s.URL, "fake"), Options{Yes: true}, "env_0000000000000001", testAppID)
 	if err == nil || !strings.Contains(prompts.String(), name) || !strings.Contains(prompts.String(), id) || !strings.Contains(prompts.String(), "[y/N]") {
 		t.Fatal("clipboard did not require explicit consent")
 	}

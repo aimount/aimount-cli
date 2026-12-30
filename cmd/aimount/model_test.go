@@ -15,8 +15,9 @@ import (
 
 func TestExecutableModelKeyManagement(t *testing.T) {
 	bin, home := buildBinary(t), t.TempDir()
-	const project = "/v0/projects/prj_0123456789ABCDEF"
-	const path = project + "/models/default/connections"
+	const app = "/v1/management/apps/app_0123456789ABCDEF"
+	const target = app + "/environments/env_0123456789ABCDEF"
+	const path = target + "/models/default/connections"
 	const key = "synthetic-private-provider-key"
 	type capture struct{ path, tag, key, body string }
 	var mu sync.Mutex
@@ -30,10 +31,17 @@ func TestExecutableModelKeyManagement(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/v0/auth/identity":
-			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","model_credentials":true}}`)
-		case project:
-			io.WriteString(w, `{"id":"prj_0123456789ABCDEF","slug":"example",`+testProjectOwner+`"status":"active","name":"Safe"}`)
-		case path + "/status", project + "/models/id:mdl_0123456789ABCDEF/connections/status":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat","management":{"resources":{"models":"read","agent_testing":true,"provider_credentials":true}}}}`)
+		case app:
+			io.WriteString(w, `{"id":"app_0123456789ABCDEF","slug":"example","organization_id":"org_0123456789ABCDEF","type":"assistant","status":"active","name":"Safe"}`)
+		case "/v1/management/organizations/org_0123456789ABCDEF":
+			io.WriteString(w, `{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"}`)
+		case app + "/environments/resolve":
+			if slug := r.URL.Query().Get("slug"); slug != "" && slug != "staging" {
+				t.Error("unexpected Environment")
+			}
+			io.WriteString(w, `{"id":"env_0123456789ABCDEF","app_id":"app_0123456789ABCDEF","slug":"staging","type":"development"}`)
+		case path + "/status", target + "/models/id:mdl_0123456789ABCDEF/connections/status":
 			w.Header().Set("ETag", `"reviewed"`)
 			io.WriteString(w, `{"connections":[{"id":"nod_0123456789ABCDEF","slug":"primary","name":"Main","provider":"openai","model":"example","credential_mode":"api_key","configured":true,"revoked":false,"version":5,"previous_runs":2,"unknown":"synthetic-private-provider-key"},{"id":"nod_0123456789ABCDEG","slug":"fallback","name":"Fallback","provider":"openai","model":"example","credential_mode":"api_key","configured":true,"revoked":false,"version":2,"previous_runs":0}]}`)
 		case path + "/primary/test":
@@ -72,7 +80,7 @@ func TestExecutableModelKeyManagement(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	env := isolatedEnv(home, "AIMOUNT_API_URL="+s.URL, "AIMOUNT_PROJECT=id:prj_0123456789ABCDEF", "AIMOUNT_ACCESS_TOKEN=synthetic", "NEW_KEY="+key, "BAD_KEY=failure")
+	env := isolatedEnv(home, "AIMOUNT_API_URL="+s.URL, "AIMOUNT_APP=id:app_0123456789ABCDEF", "AIMOUNT_ACCESS_TOKEN=synthetic", "NEW_KEY="+key, "BAD_KEY=failure")
 	run := func(want bool, args ...string) string {
 		t.Helper()
 		c := exec.CommandContext(ctx, bin, append([]string{"model", "--json"}, args...)...)
@@ -89,7 +97,9 @@ func TestExecutableModelKeyManagement(t *testing.T) {
 		}
 		return string(out)
 	}
-	run(true, "info", "id:mdl_0123456789ABCDEF")
+	if got := run(true, "info", "id:mdl_0123456789ABCDEF", "--env", "staging"); !strings.Contains(got, `"environment_id":"env_0123456789ABCDEF"`) || strings.Contains(got, "project_id") {
+		t.Fatal("wrong model target")
+	}
 	if !strings.Contains(run(true, "info", "default"), `"previous_runs":2`) {
 		t.Fatal("missing count")
 	}

@@ -76,7 +76,7 @@ func TestDeviceCompletionRelativeBackoffAndCancellation(t *testing.T) {
 			return 200, object{"token_type": "Bearer", "scope": cliScope, "expires_in": 10, "access_token": "aim_pat_0000000000000001_" + strings.Repeat("A", 43)}, nil
 		}
 	}}
-	_, e := exchange(context.Background(), object{"device_code": strings.Repeat("A", 43), "interval": 5, "expires_in": 600}, clock)
+	_, e := exchange(context.Background(), object{"device_code": strings.Repeat("A", 43), "interval": 5, "expires_in": 600}, clock, cliScope)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -100,7 +100,7 @@ func TestDeviceCompletionRelativeBackoffAndCancellation(t *testing.T) {
 		cancel()
 		return 200, object{"token_type": "Bearer", "scope": cliScope, "expires_in": 10, "access_token": "aim_pat_0000000000000001_" + strings.Repeat("A", 43)}, nil
 	}
-	_, e = exchange(ctx, object{"device_code": "a", "interval": 5, "expires_in": 60}, clock)
+	_, e = exchange(ctx, object{"device_code": "a", "interval": 5, "expires_in": 60}, clock, cliScope)
 	c, ok := e.(*CommandError)
 	if !ok || c.Exit != 3 || calls != 2 || !strings.Contains(c.Message, "pat_0000000000000001") || !strings.Contains(c.Message, "revoke") {
 		t.Fatal(e, calls)
@@ -113,7 +113,7 @@ func TestConsumedDeviceRecoveryUsesOnlyValidatedPublicID(t *testing.T) {
 		clock := deviceClock{now: func() time.Duration { return 0 }, wait: func(context.Context, time.Duration) error { return nil }, request: func(context.Context, string, map[string]string, time.Duration) (int, object, error) {
 			return 400, object{"error": "invalid_grant", "aimount_reason": "device_request_consumed", "aimount_pat_id": id, "access_token": "private-marker"}, nil
 		}}
-		_, err := exchange(t.Context(), object{"device_code": "private-marker", "interval": 5, "expires_in": 60}, clock)
+		_, err := exchange(t.Context(), object{"device_code": "private-marker", "interval": 5, "expires_in": 60}, clock, cliScope)
 		if err == nil || !strings.Contains(err.Error(), "revoke") || strings.Contains(err.Error(), "private-marker") || strings.Contains(err.Error(), public) != (id == public) {
 			t.Fatal("wrong recovery guidance", err)
 		}
@@ -131,7 +131,7 @@ func TestTemporaryDeviceFailureAfterLostResponse(t *testing.T) {
 			}
 			return status, object{"error": "temporarily_unavailable", "aimount_pat_id": "pat_0000000000000001"}, nil
 		}}
-		_, err := exchange(t.Context(), object{"device_code": "private-marker", "interval": 5, "expires_in": 60}, clock)
+		_, err := exchange(t.Context(), object{"device_code": "private-marker", "interval": 5, "expires_in": 60}, clock, cliScope)
 		if attempts != 2 || err == nil || !strings.Contains(err.Error(), "revoke") || strings.Contains(err.Error(), "pat_") || strings.Contains(err.Error(), "private-marker") {
 			t.Fatal(status, attempts, err)
 		}

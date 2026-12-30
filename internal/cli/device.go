@@ -15,11 +15,70 @@ import (
 	"unicode"
 )
 
-const cliScope = appCredentialsScope + " model_credentials project_create"
+const cliScope = "development"
+
+var developmentLevels = []string{"agents", "models", "tools", "storages", "documents", "access"}
+var developmentFlags = []string{"provider_credentials", "app_credentials", "webhook_endpoint", "webhook_secrets", "agent_testing", "analytics", "diagnostics"}
+
+func managementPermissions(raw any) object {
+	m := obj(raw)
+	if m == nil {
+		return nil
+	}
+	validLevel := func(v any) bool { return v == "read" || v == "write" || v == "full" || v == "none" }
+	if v, ok := m["app"]; ok && !validLevel(v) {
+		return nil
+	}
+	if v, ok := m["usage"]; ok {
+		if _, ok := v.(bool); !ok {
+			return nil
+		}
+	}
+	result := fields(m, "app", "usage")
+	if value, ok := m["resources"]; ok {
+		r := obj(value)
+		if r == nil {
+			return nil
+		}
+		resources := fields(r, developmentLevels...)
+		for _, v := range resources {
+			if !validLevel(v) {
+				return nil
+			}
+		}
+		for _, name := range append(developmentFlags, "user_data", "quota_adjustments", "automation_tokens") {
+			if v, ok := r[name]; ok {
+				if _, ok := v.(bool); !ok {
+					return nil
+				}
+				resources[name] = v
+			}
+		}
+		result["resources"] = resources
+	}
+	return result
+}
+
+var patPattern = regexp.MustCompile(`^aim_pat_[0-9A-HJKMNP-TV-Z]{16}_[A-Za-z0-9_-]{43}$`)
 
 func hasCLIGrants(identity object) bool {
 	auth := obj(identity["authentication"])
-	return hasAppCredentials(identity) && auth["model_credentials"] == true && auth["project_create"] == true
+	m := obj(auth["management"])
+	r := obj(m["resources"])
+	if auth["app_create"] != true || m["usage"] != true || m["app"] != "write" && m["app"] != "full" {
+		return false
+	}
+	for _, k := range developmentLevels {
+		if r[k] != "full" {
+			return false
+		}
+	}
+	for _, k := range developmentFlags {
+		if r[k] != true {
+			return false
+		}
+	}
+	return true
 }
 
 func verificationURIs(v object) (string, string, error) {
@@ -103,12 +162,12 @@ type deviceGrant struct {
 // Only the public identifier from an authenticated response may enter diagnostics.
 func revokeHint(id string) string {
 	if idValid(id, "pat") {
-		return "In Aimount Cloud → Personal access tokens, manually revoke the unsaved token " + id + "."
+		return "In Aimount Console → Personal access tokens, manually revoke the unsaved token " + id + "."
 	}
-	return "In Aimount Cloud → Personal access tokens, check for a newly issued token from this login and revoke it manually if present."
+	return "In Aimount Console → Personal access tokens, check for a newly issued token from this login and revoke it manually if present."
 }
 
-func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant, error) {
+func deviceLogin(ctx context.Context, api string, errOut io.Writer, scope string) (deviceGrant, error) {
 	u, e := url.Parse(api)
 	if e != nil || u.Scheme != "https" {
 		return deviceGrant{}, errors.New("Device Flow requires validated HTTPS, including locally")
@@ -116,7 +175,7 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant
 	h := boundedHTTP()
 	defer h.CloseIdleConnections()
 	request := deviceForm(h, api)
-	form := map[string]string{"client_id": "aimount-app-cli", "scope": cliScope}
+	form := map[string]string{"client_id": "aimount-app-cli", "scope": scope}
 	status, device, e := request(ctx, "/v0/oauth/device/authorization", form, 15*time.Second)
 	if ctx.Err() != nil {
 		return deviceGrant{}, commandError("cancelled", "Device login cancelled before authorization; no local publication", 3)
@@ -133,7 +192,11 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant
 	if e != nil {
 		return deviceGrant{}, e
 	}
-	fmt.Fprintln(errOut, "Review access in your browser, including managing App API keys, webhook signing secrets and Model credentials, and creating Projects.")
+	if scope == "app_create" {
+		fmt.Fprintln(errOut, "Review App creation access in your browser. This replaces the saved CLI session for this API.")
+	} else {
+		fmt.Fprintln(errOut, "Review Development access in your browser, including App creation, configuration, provider keys, webhook destinations and signing secrets. App API keys can grant access to user data.")
+	}
 	fmt.Fprintf(errOut, "Open %s\nEnter %s\nOr open %s\n", ordinary, str(device["user_code"]), complete)
 	opener := "xdg-open"
 	if runtime.GOOS == "darwin" {
@@ -153,9 +216,9 @@ func deviceLogin(ctx context.Context, api string, errOut io.Writer) (deviceGrant
 	device["expires_in"] = expires
 	device["interval"] = interval
 	defer func() { device["device_code"] = "" }()
-	return exchange(ctx, device, deviceClock{now: func() time.Duration { return time.Since(start) }, wait: waitContext, request: request})
+	return exchange(ctx, device, deviceClock{now: func() time.Duration { return time.Since(start) }, wait: waitContext, request: request}, scope)
 }
-func exchange(ctx context.Context, device object, clock deviceClock) (deviceGrant, error) {
+func exchange(ctx context.Context, device object, clock deviceClock, scope string) (deviceGrant, error) {
 	expires, ok := exactInt(device["expires_in"], 600, 1)
 	if !ok {
 		return deviceGrant{}, errors.New("Device authorization failed")
@@ -227,10 +290,10 @@ func exchange(ctx context.Context, device object, clock deviceClock) (deviceGran
 		id := str(v["aimount_pat_id"])
 		if status >= 200 && status < 300 {
 			_, expiresOK := exactInt(v["expires_in"], maxSafe, 1)
-			if v["token_type"] != "Bearer" || !expiresOK || !regexp.MustCompile(`^aim_pat_[0-9A-HJKMNP-TV-Z]{16}_[A-Za-z0-9_-]{43}$`).MatchString(str(v["access_token"])) {
+			if v["token_type"] != "Bearer" || !expiresOK || !patPattern.MatchString(str(v["access_token"])) {
 				return deviceGrant{}, errors.New("Device token response invalid; no replacement login was started. " + revokeHint(id))
 			}
-			if v["scope"] != cliScope {
+			if v["scope"] != scope {
 				return deviceGrant{}, errors.New("Device response did not grant all requested permissions; no local publication. " + revokeHint(id))
 			}
 			return deviceGrant{token: str(v["access_token"]), patID: id}, nil

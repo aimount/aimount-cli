@@ -34,8 +34,8 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	var output bytes.Buffer
 	root := &cobra.Command{
 		Use: "aimount", Short: "Manage Aimount App resources as a declarative Stack",
-		Long:          "Manage Models, Tools, Agents and Apps in a Project.\nUse pull to export configuration, plan to review changes, and apply to save them.",
-		Example:       "  aimount auth login\n  aimount link --project id:prj_0000000000000001 --dir ./stack\n  aimount pull --dir ./stack\n  aimount plan --dir ./stack",
+		Long:          "Manage one App Environment per Stack.\nUse pull to export configuration, plan to review changes, and apply to save them.",
+		Example:       "  aimount auth login\n  aimount link acme/store --dir ./stack\n  aimount pull --dir ./stack --env staging\n  aimount plan --dir ./stack --env staging",
 		SilenceErrors: true, SilenceUsage: true,
 		SuggestionsMinimumDistance: 2,
 		CompletionOptions:          cobra.CompletionOptions{DisableDefaultCmd: true},
@@ -61,7 +61,6 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		target      *string
 	}{
 		{"api-url", "App API HTTPS URL (or AIMOUNT_API_URL)", &o.API},
-		{"project", "org/project or id:prj_… (or AIMOUNT_PROJECT / local binding)", &o.Project},
 	} {
 		input := &stringOption{target: f.target}
 		inputs[f.name] = input
@@ -119,28 +118,57 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		return cmd.Help()
 	}
 	auth := group("auth", "Sign in and manage local App authorization")
-	leaf(auth, "login", "Approve Project creation and App and Model credential management in your browser", "  aimount auth login\n  aimount auth login --api-url https://api.aimount.io")
-	leaf(auth, "logout", "Remove local authorization for the selected API", "")
+	login := leaf(auth, "login", "Approve CLI permissions in your browser", "  aimount auth login\n  aimount auth login --app-create")
+	login.Flags().BoolVar(&o.AppCreate, "app-create", false, "Request App creation only when a new login is needed")
+	login.Flags().BoolVar(&o.Development, "development", false, "Request Development access if the saved token lacks it")
+	login.MarkFlagsMutuallyExclusive("development", "app-create")
+	leaf(auth, "logout", "Revoke and remove the saved CLI session for the selected API", "")
 	org := group("org", "View accessible Organizations")
 	leaf(org, "list", "List Organizations and roles", "")
-	project := group("project", "Discover and create Projects")
-	projects := leaf(project, "list", "List active Projects across Organizations", "  aimount project list --org acme")
 	inputs["org"] = &stringOption{target: &o.Organization}
-	create := leaf(project, "create", "Create a remote Project without linking a directory", `  aimount project create --name "My Store" --slug my_store --org acme`)
-	for _, cmd := range []*cobra.Command{projects, create} {
-		cmd.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
-	}
-	inputs["name"] = &stringOption{target: &o.ProjectName}
-	inputs["slug"] = &stringOption{target: &o.ProjectSlug}
-	create.Flags().Var(inputs["name"], "name", "Project display name")
-	create.Flags().Var(inputs["slug"], "slug", "Project slug in the selected Organization")
-	link := leaf(root, "link", "Bind a directory to an existing or new Project", "  aimount link acme/store -d ./stack")
-	link.Use = "link [org/project | id:prj_… | slug]"
-	link.Long = "Bind this Stack directory to a Project and its API. A short slug requires interactive selection."
+	inputs["name"] = &stringOption{target: &o.AppName}
+	inputs["slug"] = &stringOption{target: &o.AppSlug}
+	link := leaf(root, "link", "Bind a directory to an App", "  aimount link acme/store -d ./stack")
+	link.Use = "link [org/app | id:app_…]"
+	link.Long = "Bind this Stack directory to an App and its API."
 	link.Args = cobra.MaximumNArgs(1)
-	leaf(root, "unlink", "Remove the local Project binding", "")
-	leaf(root, "status", "Check sign-in, Project and local Stack; show the next step", "")
+	link.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	leaf(root, "unlink", "Remove the local directory binding", "")
+	status := leaf(root, "status", "Check sign-in, App and Environment", "  aimount status --env staging")
+	status.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	status.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+	dev := leaf(root, "dev", "Set up your Personal Environment for local development", "  aimount dev --app acme/store --no-watch")
+	dev.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	dev.Flags().Var(&stringOption{target: &o.ForwardTo}, "forward-to", "Local HTTP(S) Tool receiver with explicit port")
+	dev.Flags().Var(&stringOption{target: &o.EventsTo}, "events-to", "Local HTTP(S) Event receiver with explicit port")
+	dev.Flags().BoolVar(&o.NoWatch, "no-watch", false, "Disable Stack file watching")
+	envs := group("env", "Compare and merge Environment configuration")
+	diff := leaf(envs, "diff", "Compare source and target Environments", "  aimount env diff staging production")
+	diff.Use = "diff <source> <target>"
+	merge := leaf(envs, "merge", "Review and merge selected resources into another Environment", "  aimount env merge staging --into production --take agent/support --keep tool/search")
+	merge.Use = "merge <source> --into <target>"
+	merge.Flags().Var(&stringOption{target: &o.Layer}, "into", "Target Environment slug or id:env_…")
+	merge.Flags().StringArrayVar(&o.Take, "take", nil, "Take source configuration for kind/slug or access (repeatable)")
+	merge.Flags().StringArrayVar(&o.Keep, "keep", nil, "Accept current target for a conflict (repeatable)")
+	merge.Flags().BoolVar(&o.IncludeLocal, "include-local", false, "Include explicitly selected Local resources")
+	merge.Flags().BoolVar(&o.AllowDelete, "allow-delete", false, "Approve reviewed resource deletions")
+	merge.Flags().BoolVar(&o.AllowKeyDestinationChange, "allow-key-destination-change", false, "Approve clearing keys for changed provider origins")
+	merge.Flags().BoolVar(&o.AllowAccessRemoval, "allow-access-removal", false, "Approve reviewed Plan or Quota removals")
+	for _, cmd := range []*cobra.Command{diff, merge} {
+		cmd.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+		cmd.Args = func(c *cobra.Command, args []string) error {
+			if c == diff && len(args) == 2 {
+				o.Layer = args[1]
+			}
+			if (c == diff && len(args) != 2) || (c == merge && len(args) != 1) || !validSelector(args[0], "env") || !validSelector(o.Layer, "env") || args[0] == o.Layer {
+				return commandError("command_invalid", "Provide different source and target Environments", 1)
+			}
+			return nil
+		}
+	}
 	model := group("model", "Inspect remote Model connections and manage provider keys")
+	model.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	model.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
 	for _, action := range []struct{ name, help string }{
 		{"info", "Show Connections, provider key state and dependent Runs without a provider request"},
 		{"test", "Send a potentially billable test using the saved connection"},
@@ -164,20 +192,45 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		}
 	}
 	app := group("app", "Inspect an App and manage its integration")
+	apps := leaf(app, "list", "List accessible Apps by Organization", "  aimount app list --org acme")
+	apps.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
+	createApp := leaf(app, "create", "Create an App with a Production Environment without linking the directory", `  aimount app create --org acme --name Store`)
+	createApp.Flags().Var(inputs["org"], "org", "Organization slug or id:org_… for this call")
+	createApp.Flags().Var(inputs["name"], "name", "App display name")
+	createApp.Flags().Var(inputs["slug"], "slug", "App slug in this Organization")
 	addCredentialCommands(app, &o, inputs)
-	info := leaf(app, "info", "Show an App summary", "  aimount app info storefront")
-	info.Use = "info <slug|id:app_…>"
+	info := leaf(app, "info", "Show an App and its owner", "  aimount app info acme/store")
+	info.Use = "info [org/app | id:app_…]"
+	info.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 	info.Args = func(_ *cobra.Command, args []string) error {
-		if len(args) != 1 || !validSelector(args[0], "app") {
-			return commandError("command_invalid", "Provide an App slug or id:app_…", 1)
+		if len(args) > 1 || len(args) == 1 && (o.App != "" || !appAddress(args[0])) {
+			return commandError("command_invalid", "Provide one App as org/app or id:app_…", 1)
+		}
+		if len(args) == 1 {
+			o.App = args[0]
 		}
 		return nil
 	}
-	leaf(root, "plan", "Preview the complete Stack including deletions", "  aimount plan")
+	plan := leaf(root, "plan", "Preview the complete Stack including deletions", "  aimount plan --env staging")
 	apply := leaf(root, "apply", "Review and apply the complete Stack", "  aimount apply")
+	for _, cmd := range []*cobra.Command{plan, apply} {
+		cmd.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+		cmd.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+	}
+	apply.Flags().BoolVar(&o.AllowAccessRemoval, "allow-access-removal", false, "Separately approve removal of reviewed Plans and Quotas")
+	apply.Flags().BoolVar(&o.AllowKeyDestinationChange, "allow-key-destination-change", false, "Approve sending replacement keys to changed provider origins")
 	apply.Flags().BoolVar(&o.Prune, "prune", false, "Allow irreversible deletion of omitted resources and owned data")
-	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Require an empty Project")
-	pull := leaf(root, "pull", "Review and export the Project Stack into local YAML files", "  aimount pull")
+	apply.Flags().BoolVar(&o.RequireEmpty, "require-empty", false, "Require a verified empty Environment")
+	renderCmd := leaf(root, "render", "Build one Assistant Stack offline", "  aimount render --env local")
+	renderCmd.Flags().Var(&stringOption{target: &o.Layer}, "env", "Local Environment configuration")
+	generate := leaf(root, "generate", "Generate Assistant types from the local or saved Stack", "  aimount generate --env local --check\n  aimount generate --remote --env production")
+	generate.Flags().BoolVar(&o.Remote, "remote", false, "Read the saved Environment instead of local resource files")
+	generate.Flags().Var(&stringOption{target: &o.App}, "app", "Remote App address org/app or id:app_…")
+	generate.Flags().Var(&stringOption{target: &o.Layer}, "env", "Local configuration or remote Environment slug or ID")
+	generate.Flags().BoolVar(&o.Check, "check", false, "Fail on missing or stale types without writing them")
+	pull := leaf(root, "pull", "Review and export a saved Environment into local YAML files", "  aimount pull --env staging")
+	pull.Flags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	pull.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
 	pull.Flags().BoolVar(&o.Recover, "recover", false, "Recover an interrupted local pull without contacting the API")
 	root.SetHelpCommand(&cobra.Command{
 		Use: "help [command]", Short: "Help about any command",
@@ -243,14 +296,16 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		return o, nil
 	}
 	if o.Command == "link" && len(o.Args) > 0 {
-		if inputs["project"].set {
-			return o, errors.New("Specify the Project once")
+		if o.App != "" {
+			return o, errors.New("Specify the link target once")
 		}
-		o.Project = o.Args[0]
-		inputs["project"].set = true
-		if o.Project == "" {
-			return o, errors.New("Project cannot be empty")
+		o.App = o.Args[0]
+		if o.App == "" {
+			return o, errors.New("App cannot be empty")
 		}
+	}
+	if o.Recover && (o.App != "" || o.Layer != "") {
+		return o, errors.New("offline recovery takes no remote target")
 	}
 	if o.Recover && o.Yes {
 		return o, errors.New("--recover does not use --yes")

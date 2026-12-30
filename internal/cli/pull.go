@@ -57,7 +57,7 @@ func publicationLock(root string) (*os.File, error) {
 
 func noPendingPull(root string) error {
 	if _, err := os.Lstat(filepath.Join(root, pullJournal)); !os.IsNotExist(err) {
-		return commandError("pull_recovery_required", "Unfinished local pull. Before continuing, run: "+Options{ExplicitDir: root}.suggest("pull --recover", ""), 1)
+		return commandError("pull_recovery_required", "Unfinished local pull. Before continuing, run: "+Options{ExplicitDir: root}.suggest("pull --recover"), 1)
 	}
 	return nil
 }
@@ -72,17 +72,10 @@ func pullPath(path string) bool {
 			return false
 		}
 	}
-	switch {
-	case len(p) == 2 && (p[0] == "models" || p[0] == "apps"):
-		return strings.HasSuffix(p[1], ".yaml")
-	case len(p) == 3 && p[0] == "tools":
-		return p[2] == "tool.yaml"
-	case len(p) == 3 && p[0] == "agents":
-		return p[2] == "agent.yaml" || p[2] == "instruction.md"
-	case len(p) == 4 && p[0] == "tools" && p[2] == "contracts":
-		return strings.HasSuffix(p[3], ".yaml")
+	if len(p) >= 3 && p[0] == "environments" && nameRE.MatchString(p[1]) {
+		p = p[2:]
 	}
-	return false
+	return environmentPullPath(p)
 }
 
 func pullHash(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
@@ -128,57 +121,7 @@ func writePullFile(root *os.Root, path string, data []byte, mode os.FileMode) er
 	return errors.Join(err, closed)
 }
 
-// Snapshot only authored files: unrelated edits do not affect publication.
-func snapshotPull(ctx context.Context, path string) (map[string]pullEntry, error) {
-	snapshot, err := readPullSnapshot(ctx, path, false)
-	return snapshot.files, err
-}
-
-type pullSnapshot struct {
-	files      map[string]pullEntry
-	locators   map[string]string
-	legacyPath string
-}
-
-func readPullSnapshot(ctx context.Context, path string, inspect bool) (pullSnapshot, error) {
-	if ctx.Err() != nil {
-		return pullSnapshot{}, commandError("cancelled", "Cancelled", 3)
-	}
-	r, err := os.OpenRoot(path)
-	if err != nil {
-		return pullSnapshot{}, err
-	}
-	defer r.Close()
-	snapshot := pullSnapshot{files: map[string]pullEntry{}, locators: map[string]string{}}
-	var inspectionErr error
-	err = caught(func() {
-		for _, file := range discover(path).managed {
-			if ctx.Err() != nil {
-				return
-			}
-			if err := managedPath(path, file.path); err != nil {
-				fail(path, err.Error())
-			}
-			data, mode, err := pullFile(r, file.path)
-			if err != nil || data == nil {
-				fail(path, "unreadable managed file")
-			}
-			snapshot.files[file.path] = pullEntry{Path: file.path, Before: pullHash(data), Mode: uint32(mode)}
-			if inspect && file.kind != "" && inspectionErr == nil && snapshot.legacyPath == "" {
-				inspectionErr = snapshot.inspectDefinition(path, file, data)
-			}
-		}
-	})
-	if ctx.Err() != nil {
-		return pullSnapshot{}, commandError("cancelled", "Cancelled", 3)
-	}
-	if err != nil {
-		return pullSnapshot{}, err
-	}
-	return snapshot, inspectionErr
-}
-
-func preparePull(ctx context.Context, path string, files map[string]string, beforeState map[string]pullEntry, validate func(string) error) (pullState, error) {
+func preparePublication(ctx context.Context, path string, files map[string]string, beforeState map[string]pullEntry, validate func(string) error, snapshot func(context.Context, string) (map[string]pullEntry, error)) (pullState, error) {
 	s := pullState{Version: 1, Root: path, Entries: []pullEntry{}, Dirs: []string{}}
 	if ctx.Err() != nil {
 		return s, commandError("cancelled", "Cancelled", 3)
@@ -316,7 +259,7 @@ func preparePull(ctx context.Context, path string, files map[string]string, befo
 	if err = syncPullDir(r, tmp); err != nil {
 		return s, err
 	}
-	after, err := snapshotPull(ctx, path)
+	after, err := snapshot(ctx, path)
 	if err != nil {
 		return s, err
 	}
@@ -491,7 +434,7 @@ func publishPull(ctx context.Context, path string, s pullState) (err error) {
 	defer func() {
 		if err != nil {
 			if rollback := recoverPull(path); rollback != nil {
-				err = fmt.Errorf("pull interrupted: %w. Run: %s", errors.Join(err, rollback), Options{ExplicitDir: path}.suggest("pull --recover", ""))
+				err = fmt.Errorf("pull interrupted: %w. Run: %s", errors.Join(err, rollback), Options{ExplicitDir: path}.suggest("pull --recover"))
 			}
 		}
 	}()

@@ -18,12 +18,20 @@ func validCredentialName(s string) bool {
 	return s != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= 256 && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
+func (o Options) environmentCredentials() bool {
+	return o.Command == connect || o.Command == apiKeys || o.Command == webhookSecrets
+}
+
 func addCredentialCommands(app *cobra.Command, o *Options, inputs map[string]*stringOption) {
 	add := func(parent *cobra.Command, command, action, summary string) {
-		cmd := &cobra.Command{Use: action + " <app>", Short: summary + " (App slug or id:app_…)"}
+		cmd := &cobra.Command{Use: action + " <app>", Short: summary + " (org/app or id:app_…)"}
 		parent.AddCommand(cmd)
+		cmd.Flags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+		if command == webhookSecrets || command == connect {
+			cmd.Flags().Var(&stringOption{target: &o.Channel}, "channel", "Signing channel: tools (default) or events")
+		}
 		if command == connect || command == apiKeys && action == "create" {
-			cmd.Flags().BoolVar(&o.QuotasWrite, "quotas-write", false, "Grant quotas:write to the new App API key (Owner or Administrator only)")
+			cmd.Flags().BoolVar(&o.QuotasWrite, "quotas-write", false, "Grant quotas:write to the new App API key (requires quota_adjustments)")
 		}
 		flag := func(name, shorthand, usage string, target *string) {
 			input := &stringOption{target: target}
@@ -34,17 +42,23 @@ func addCredentialCommands(app *cobra.Command, o *Options, inputs map[string]*st
 		case "revoke":
 			cmd.Use += " [credential-id]"
 		case "connect":
-			cmd.Example = "  aimount app connect storefront -o .env.local --name 'Production backend' --yes"
+			cmd.Example = "  aimount app connect acme/storefront --env production -o .env.local --name 'Production backend' --yes"
 			flag("name", "", "Name for a missing App API key", &o.CredentialName)
-			flag("webhook-name", "", "Request a missing webhook signing secret with this name", &o.WebhookName)
+			flag("webhook-name", "", "Request a missing signing secret for the selected channel", &o.WebhookName)
 			flag("out", "o", "New or existing dotenv file (required without prompts)", &o.SecretFile)
 		case "create":
 			flag("name", "", "Human-readable name (required without prompts)", &o.CredentialName)
 			flag("out", "o", "New private file for the one-time value (required without prompts)", &o.SecretFile)
 		}
 		cmd.RunE = func(_ *cobra.Command, args []string) error {
-			if len(args) != 1 && !(action == "revoke" && len(args) == 2) || !validSelector(args[0], "app") {
-				return commandError("command_invalid", "Provide an App slug or id:app_… after the action; only revoke accepts a second argument", 1)
+			if o.Channel != "" && o.Channel != "events" && o.Channel != "tools" {
+				return commandError("command_invalid", "Use --channel tools or --channel events", 1)
+			}
+			if command != apiKeys && o.Channel == "" {
+				o.Channel = "tools"
+			}
+			if len(args) != 1 && !(action == "revoke" && len(args) == 2) || !appAddress(args[0]) {
+				return commandError("command_invalid", "Provide org/app or id:app_… after the action; only revoke accepts a second argument", 1)
 			}
 			if len(args) == 2 {
 				args[1] = strings.TrimPrefix(args[1], "id:")

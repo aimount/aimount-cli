@@ -69,16 +69,9 @@ func decodeState(b []byte, path, kind string) (object, error) {
 				return bad()
 			}
 		}
-	case "binding":
-		if !idValid(str(m["project_id"]), "prj") {
-			return bad()
-		}
-		// A beta.7 ID-only binding can be explicitly replaced or unlinked, never used for routing.
-		if len(m) == 1 {
-			return m, nil
-		}
+	case "app":
 		api, err := normalizeAPI(str(m["api_url"]))
-		if len(m) != 2 || err != nil {
+		if len(m) != 2 || err != nil || !idValid(str(m["app_id"]), "app") {
 			return bad()
 		}
 		m["api_url"] = api
@@ -112,6 +105,10 @@ func atomicJSONContext(ctx context.Context, path string, data any) error {
 }
 
 func atomicJSONAt(ctx context.Context, dir *os.File, name string, data any) error {
+	return atomicTextAt(ctx, dir, name, wire(data)+"\n")
+}
+
+func atomicTextAt(ctx context.Context, dir *os.File, name, data string) error {
 	tmp := "." + name + "." + uuid()
 	fd := int(dir.Fd())
 	raw, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
@@ -120,7 +117,7 @@ func atomicJSONAt(ctx context.Context, dir *os.File, name string, data any) erro
 	}
 	defer unix.Unlinkat(fd, tmp, 0)
 	f := os.NewFile(uintptr(raw), tmp)
-	_, err = f.WriteString(wire(data) + "\n")
+	_, err = f.WriteString(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -154,19 +151,22 @@ func bindingDir(root *os.File, create bool) (*os.File, error) {
 	return os.NewFile(uintptr(raw), ".aimount"), nil
 }
 
-func readBinding(dir *os.File, root string) (object, error) {
+const bindingName = "app.json"
+
+func directoryBinding(dir *os.File, root string) (object, error) {
+	const name = bindingName
 	if dir == nil {
 		return object{}, nil
 	}
-	raw, err := unix.Openat(int(dir.Fd()), "project.json", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	raw, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return object{}, nil
 	}
-	invalid := errors.New(".aimount/project.json: invalid or unreadable binding file. Check permissions and symlinks. If damaged, move the file aside and run " + Options{ExplicitDir: root}.relinkHint())
+	invalid := errors.New(".aimount/" + name + ": invalid or unreadable binding file. Check permissions and symlinks. If damaged, move the file aside and run " + Options{ExplicitDir: root}.relinkHint())
 	if err != nil {
 		return nil, invalid
 	}
-	f := os.NewFile(uintptr(raw), "project.json")
+	f := os.NewFile(uintptr(raw), name)
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Nlink != 1 {
@@ -176,7 +176,7 @@ func readBinding(dir *os.File, root string) (object, error) {
 	if err != nil || len(data) > 1<<20 {
 		return nil, invalid
 	}
-	binding, err := decodeState(data, ".aimount/project.json", "binding")
+	binding, err := decodeState(data, ".aimount/"+name, "app")
 	if err != nil {
 		return nil, invalid
 	}
@@ -205,7 +205,7 @@ func currentBinding(root *os.File) (object, error) {
 	if dir != nil {
 		defer dir.Close()
 	}
-	return readBinding(dir, root.Name())
+	return directoryBinding(dir, root.Name())
 }
 
 // Re-read under a short lock after target selection and approval, never during a prompt.
@@ -213,9 +213,9 @@ func updateBinding(ctx context.Context, root *os.File, expected, next object) (b
 	if ctx.Err() != nil {
 		return false, commandError("cancelled", "Cancelled; binding unchanged", 3)
 	}
-	changed := commandError("binding_changed", "Project binding changed; check the selected directory's binding before linking again", 2)
-	dir, err := bindingDir(root, next != nil && expected["project_id"] == nil)
-	if err == nil && dir == nil && expected["project_id"] != nil {
+	changed := commandError("binding_changed", "App binding changed; check the selected directory's binding before linking again", 2)
+	dir, err := bindingDir(root, next != nil && len(expected) == 0)
+	if err == nil && dir == nil && len(expected) != 0 {
 		return false, changed
 	}
 	if err != nil || dir == nil {
@@ -223,29 +223,29 @@ func updateBinding(ctx context.Context, root *os.File, expected, next object) (b
 	}
 	defer dir.Close()
 	if unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-		return false, commandError("binding_locked", "Another command is updating the Project binding; retry explicitly", 2)
+		return false, commandError("binding_locked", "Another command is updating the App binding; retry explicitly", 2)
 	}
-	binding, err := readBinding(dir, root.Name())
+	binding, err := directoryBinding(dir, root.Name())
 	if err != nil {
 		return false, err
 	}
-	id := str(binding["project_id"])
+	const name = bindingName
 	if next == nil {
-		if id == "" {
+		if len(binding) == 0 {
 			return false, nil
 		}
-		if unix.Unlinkat(int(dir.Fd()), "project.json", 0) != nil {
-			return false, errors.New("cannot remove Project binding")
+		if unix.Unlinkat(int(dir.Fd()), name, 0) != nil {
+			return false, errors.New("cannot remove directory binding")
 		}
 		return true, nil
 	}
-	if expected["project_id"] != binding["project_id"] || expected["api_url"] != binding["api_url"] {
+	if expected["api_url"] != binding["api_url"] || expected["app_id"] != binding["app_id"] {
 		return false, changed
 	}
-	if next["project_id"] == binding["project_id"] && next["api_url"] == binding["api_url"] {
+	if next["api_url"] == binding["api_url"] && next["app_id"] == binding["app_id"] {
 		return false, nil
 	}
-	if err := atomicJSONAt(ctx, dir, "project.json", next); err != nil {
+	if err := atomicJSONAt(ctx, dir, name, next); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -305,6 +305,9 @@ func updateAuthContext(ctx context.Context, path, api, token string, remove bool
 	}
 	tokens := obj(auth["tokens"])
 	if expected != nil && str(tokens[api]) != *expected {
+		if remove {
+			return commandError("auth_changed", "Saved authorization changed during logout; the new session was preserved", 2)
+		}
 		return commandError("auth_changed", "Saved authorization changed during Device login; the new PAT was not saved", 2)
 	}
 	if remove {
@@ -351,25 +354,6 @@ func openResourceRoot(root string) (string, *os.File, error) {
 	}
 	lock, e := publicationLock(root)
 	return root, lock, e
-}
-
-func replaceRoot(ctx context.Context, root string, prepare func(pullSnapshot) (map[string]string, error), validate func(string) error) (map[string]string, error) {
-	before, e := readPullSnapshot(ctx, root, true)
-	if e != nil {
-		return nil, e
-	}
-	files, e := prepare(before)
-	if e != nil {
-		return nil, e
-	}
-	journal, e := preparePull(ctx, root, files, before.files, validate)
-	if e != nil {
-		return nil, e
-	}
-	if e = publishPull(ctx, root, journal); e != nil {
-		return nil, e
-	}
-	return files, nil
 }
 
 func checkLockIdentity(f *os.File, path string) error {

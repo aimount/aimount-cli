@@ -4,16 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-const testProjectOwner = `"organization_id":"org_0123456789ABCDEF","organization":{"id":"org_0123456789ABCDEF","slug":"acme","name":"Acme"},`
 
 func TestOfflineCommandHelp(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -38,12 +33,12 @@ func TestOfflineCommandHelp(t *testing.T) {
 		{[]string{"auth"}, "login"},
 		{[]string{"auth", "-h"}, "logout"},
 		{[]string{"auth", "login", "--help"}, "aimount auth login"},
-		{[]string{"project"}, "list"},
+		{[]string{"app"}, "list"},
 		{[]string{"help", "auth"}, "login"},
 		{[]string{"apply", "--help"}, "--yes"},
 		{[]string{"completion", "--help"}, "zsh"},
 		{[]string{"app"}, "info"},
-		{[]string{"app", "info", "--help"}, "info <slug|id:app_…>"},
+		{[]string{"app", "info", "--help"}, "info [org/app | id:app_…]"},
 		{[]string{"status", "--help"}, "aimount status"},
 		{[]string{"apply", "--help"}, "--require-empty"},
 	} {
@@ -100,12 +95,12 @@ func TestCobraFlagCompatibility(t *testing.T) {
 		{"plan", "--prune"},
 		{"apply", "--force"},
 		{"status", "extra"},
-		{"plan", "--dir", "--project"},
+		{"plan", "--dir", "--app"},
 		{"plan", "--require-empty"},
 		{"apply", "--require-empty", "--prune"},
 		{"apply", "--stack"},
 		{"status", "--stack"},
-		{"app", "info"},
+		{"app", "info", "--app", "id:app_0123456789ABCDEF", "acme/store"},
 		{"app", "info", "first", "second"},
 	} {
 		if _, err := parseOptions(args, nil, false); err == nil {
@@ -133,7 +128,7 @@ func TestCredentialNameArguments(t *testing.T) {
 				t.Errorf("%s accepted %v", group, args)
 			}
 		}
-		for _, args := range [][]string{{"create", "shop"}, {"revoke", "shop"}, {"list", "id:app_0000000000000001"}, {"create", "shop", "-o", "new", "--name", "Мой backend"}} {
+		for _, args := range [][]string{{"create", "acme/shop"}, {"revoke", "acme/shop"}, {"list", "id:app_0000000000000001"}, {"create", "acme/shop", "-o", "new", "--name", "Мой backend"}} {
 			if _, err := parseOptions(append([]string{"app", group}, args...), nil, true); err != nil {
 				t.Errorf("refused %s %v: %v", group, args, err)
 			}
@@ -176,34 +171,22 @@ func TestUnknownRootCommandKeepsValidationCode(t *testing.T) {
 	}
 }
 
-func TestNextCommandRetainsExplicitStackDirectory(t *testing.T) {
-	o, err := parseOptions([]string{"link", "store", "-d", "/tmp/operator's stack", "--api-url", "https://api.example.test"}, nil, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	o.Root = t.TempDir()
-	var out bytes.Buffer
-	printText(&out, Result{Command: "link", Value: object{"project": object{"slug": "store", "organization": object{"slug": "acme"}, "id": "prj_0123456789ABCDEF"}}}, o)
-	if !strings.Contains(out.String(), `aimount pull --project acme/store --api-url 'https://api.example.test' --dir '/tmp/operator'\''s stack'`) {
-		t.Errorf("lost target in pull hint: %s", &out)
-	}
-}
-
 func TestAllHumanSummaries(t *testing.T) {
-	target := object{"api": "https://api.example.test", "project": object{"id": "prj_0123456789ABCDEF", "name": "Pet Care"}}
+	target := object{"api": "https://api.example.test", "app": object{"id": "app_0123456789ABCDEF", "name": "Pet Care"}}
 	for _, tc := range []struct {
 		result Result
 		want   string
 	}{
 		{Result{Command: "auth login", Value: object{"identity": object{"principal": object{"user_id": "usr_0123456789ABCDEF"}}}}, "Signed in"},
-		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test"}}, "Server PATs were not revoked"},
-		{Result{Command: "link", Value: target}, "Project linked"},
-		{Result{Command: "status", Value: object{"api": "https://api.example.test"}}, "Not linked"},
-		{Result{Command: "project list", Value: object{"items": []any{}}}, "No active Projects"},
-		{Result{Command: "pull", Value: object{"files": []string{"tools/pets/tool.yaml"}}}, "Pulled 1 managed files"},
+		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test", "revocation": "revoked"}}, "Saved CLI session revoked and removed"},
+		{Result{Command: "auth logout", Value: object{"api": "https://api.example.test", "revocation": "missing"}}, "No saved CLI session"},
+		{Result{Command: "link", Value: target}, "App linked"},
+		{Result{Command: "status", Value: object{"api": "https://api.example.test"}}, "aimount link"},
+		{Result{Command: "app list", Value: object{"items": []any{}}}, "No active Apps"},
+		{Result{Command: "pull", Value: object{"files": []string{"tools/pets.yaml"}}}, "Pulled 1 managed files"},
 		{Result{Command: "apply", Value: object{"target": target, "changed": true, "resources": []any{object{"operation": "CREATE", "kind": "tool", "id": "tol_0123456789ABCDEF"}}}}, "Stack applied"},
 		{Result{Command: "apply", Value: object{"target": target, "changed": false}}, "No changes. Your Stack is up to date."},
-		{Result{Command: "plan", API: str(target["api"]), Project: obj(target["project"]), Value: object{"target": target, "plan": object{"changes": []any{}}}}, "Pet Care"},
+		{Result{Command: "plan", API: str(target["api"]), Value: object{"target": target, "plan": object{"changes": []any{}}}}, "Pet Care"},
 	} {
 		var out bytes.Buffer
 		printText(&out, tc.result, Options{Command: tc.result.Command})
@@ -276,383 +259,5 @@ func TestCompletionShorthands(t *testing.T) {
 		t.Error("unexpected Cobra completion diagnostics")
 	} else if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
-	}
-}
-
-func TestResolveAppOutput(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	const projectID = "prj_0123456789ABCDEF"
-	const appID = "app_0123456789ABCDEF"
-	const otherID = "app_0000000000000001"
-	const goodBindings = `{"version":1,"bindings":[{"kind":"model","slug":"product","id":"mdl_0123456789ABCDEF"},{"kind":"app","slug":"other","id":"` + otherID + `"},{"kind":"app","slug":"product","id":"` + appID + `"},{"kind":"app","slug":"old_product","id":"` + appID + `","future":true}]}`
-	root := t.TempDir()
-
-	for _, tc := range []struct {
-		name, slug, body, wantID, wantError string
-		status                              int
-		text, linked                        bool
-	}{
-		{name: "primary text via linked project", slug: "product", body: goodBindings, wantID: appID, text: true, linked: true},
-		{name: "alias JSON via explicit project", slug: "old_product", body: goodBindings, wantID: appID},
-		{name: "second App resolves independently", slug: "other", body: goodBindings, wantID: otherID},
-		{name: "no prefix match", slug: "prod", body: goodBindings, wantError: "app_not_found"},
-		{name: "empty bindings", slug: "product", body: `{"version":1,"bindings":[]}`, wantError: "app_not_found"},
-		{name: "duplicate binding even with same ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"` + appID + `"},{"kind":"app","slug":"product","id":"` + appID + `"}]}`, wantError: "invalid_response"},
-		{name: "opaque App ID", slug: "product", body: `{"version":1,"bindings":[{"kind":"app","slug":"product","id":"opaque"}]}`, wantError: "invalid_response"},
-		{name: "wrong App ID prefix", slug: "product", body: strings.ReplaceAll(goodBindings, appID, "prj_0123456789ABCDEF"), wantError: "invalid_response"},
-		{name: "malformed bindings", slug: "product", body: `{"version":1,"bindings":null}`, wantError: "invalid_response"},
-		{name: "API not found", slug: "product", body: `{"error":{"code":"not_found"}}`, status: 404, wantError: "not_found"},
-		{name: "API permission failure", slug: "product", body: `{"error":{"code":"permission_denied"}}`, status: 403, wantError: "permission_denied"},
-		{name: "transport failure", slug: "product", status: -1, wantError: "transport_unavailable"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method + " " + r.URL.Path {
-				case "GET /v0/auth/identity":
-					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
-				case "GET /v0/projects/" + projectID:
-					io.WriteString(w, `{"id":"`+projectID+`","slug":"example_project","name":"Example",`+testProjectOwner+`"status":"active"}`)
-				case "GET /v0/projects/" + projectID + "/stack/bindings":
-					if tc.status == -1 {
-						panic(http.ErrAbortHandler)
-					}
-					if tc.status > 0 {
-						w.WriteHeader(tc.status)
-					}
-					io.WriteString(w, tc.body)
-				default:
-					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
-			writeFiles(t, root, map[string]string{".aimount/project.json": wire(object{"project_id": projectID, "api_url": server.URL})})
-			args := []string{"app", "info", "--dir", root, tc.slug, "--api-url", server.URL}
-			if !tc.linked {
-				args = append(args, "--project", "id:"+projectID)
-			}
-			if !tc.text {
-				args = append(args, "--json")
-			}
-			var out, stderr bytes.Buffer
-			exit := Main(context.Background(), args, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
-			if stderr.Len() != 0 {
-				t.Fatalf("unexpected stderr %q", &stderr)
-			}
-			if tc.text {
-				if exit != 0 || !strings.Contains(out.String(), tc.wantID) {
-					t.Fatalf("exit=%d stdout=%q", exit, &out)
-				}
-				return
-			}
-			var envelope object
-			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || envelope["version"] != float64(1) || envelope["command"] != "app info" {
-				t.Fatalf("unexpected envelope %q: %v", &out, err)
-			}
-			if tc.wantError == "" {
-				if exit != 0 || envelope["ok"] != true || obj(envelope["result"])["app_id"] != tc.wantID {
-					t.Fatalf("exit=%d stdout=%q", exit, &out)
-				}
-			} else if exit != 1 || envelope["ok"] != false || obj(envelope["error"])["code"] != tc.wantError {
-				t.Fatalf("exit=%d stdout=%q want error %s", exit, &out, tc.wantError)
-			}
-		})
-	}
-}
-
-func TestLinkProjectChoices(t *testing.T) {
-	const org = "org_0123456789ABCDEF"
-	const id = "prj_0123456789ABCDEF"
-	const project = `{"id":"` + id + `","slug":"store","name":"My Store\n\u001b",` + testProjectOwner + `"status":"active"}`
-	for _, tc := range []struct {
-		name, grant, items, input, wantError string
-		create                               bool
-	}{
-		{"token without grant", "", project, "y\n", "", false},
-		{"confirm with grant", `,"project_create":true`, project, "y\n", "", false},
-		{"decline", `,"project_create":true`, project, "n\n", "cancelled", false},
-		{"empty without grant", "", "", "1\n", "project_create_required", false},
-		{"first declined", `,"project_create":true`, "", "n\n", "cancelled", true},
-		{"first EOF", `,"project_create":true`, "", "", "cancelled", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				switch req.Method + " " + req.URL.Path {
-				case "GET /v0/auth/identity":
-					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+tc.grant+`}}`)
-				case "GET /v0/organizations":
-					io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}],"next_cursor":null}`)
-				case "GET /v0/projects":
-					io.WriteString(w, `{"items":[`+tc.items+`],"next_cursor":null}`)
-				case "GET /v0/projects/" + id:
-					io.WriteString(w, project)
-				default:
-					t.Error("unexpected request", req.Method, req.URL.Path)
-					w.WriteHeader(404)
-				}
-			}))
-			defer server.Close()
-			var stderr bytes.Buffer
-			r := runner{ctx: t.Context(), in: strings.NewReader(tc.input), errOut: &stderr, env: map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}}
-			result, err := r.run(Options{Command: "link", Root: t.TempDir(), API: server.URL})
-			if tc.wantError != "" {
-				if ce, ok := err.(*CommandError); !ok || ce.Code != tc.wantError {
-					t.Fatal("expected", tc.wantError, err)
-				}
-			} else if err != nil || obj(obj(result.Value)["project"])["id"] != id {
-				t.Fatal("wrong selection", err, result)
-			}
-			prompt := stderr.String()
-			if tc.items == "" {
-				if strings.Contains(prompt, "Create your first Project? [Y/n]") != tc.create || strings.Contains(prompt, "Project name") || strings.Contains(prompt, "Create Project") {
-					t.Fatalf("unexpected first Project prompt: %q", prompt)
-				}
-				return
-			}
-			if !strings.Contains(prompt, `My Store\u000a\u001b`) || strings.Contains(prompt, id) || strings.Contains(prompt, "\x1b") || strings.Contains(prompt, "Create Project") != tc.create || strings.Contains(prompt, `"new"`) {
-				t.Fatalf("unexpected choices: %q", prompt)
-			}
-		})
-	}
-}
-
-func TestProjectCreationBoundaries(t *testing.T) {
-	const org = "org_0123456789ABCDEF"
-	const id = "prj_0123456789ABCDEF"
-	const created = `{"id":"` + id + `",` + testProjectOwner + `"slug":"store","name":"Store","status":"active","unknown":"private-field"}`
-	for _, scenario := range []string{"create", "missing slug", "no grant", "unknown", "retry denied", "wrong org", "unknown selector", "link write failure"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-			root := t.TempDir()
-			binding := filepath.Join(root, ".aimount", "project.json")
-			const old = `{"api_url":"https://unused.invalid","project_id":"prj_0000000000000001"}`
-			if scenario != "link write failure" {
-				if err := os.MkdirAll(filepath.Dir(binding), 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(binding, []byte(old), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			writes := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method + " " + r.URL.Path {
-				case "GET /v0/auth/identity":
-					grant := `,"project_create":true`
-					if scenario == "no grant" {
-						grant = `,"app_credentials":true,"model_credentials":true`
-					}
-					io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"`+grant+`}}`)
-				case "GET /v0/organizations":
-					io.WriteString(w, `{"items":[{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}],"next_cursor":null}`)
-				case "GET /v0/resolve":
-					if r.URL.RawQuery == "organization=acme&project=missing" {
-						w.WriteHeader(404)
-						io.WriteString(w, `{"error":{"code":"not_found"}}`)
-						return
-					}
-					if r.URL.RawQuery != "organization=acme" {
-						t.Error("unexpected resolution", r.URL.RawQuery)
-					}
-					io.WriteString(w, `{"organization":{"id":"`+org+`","slug":"acme","alias":false}}`)
-				case "GET /v0/organizations/" + org:
-					io.WriteString(w, `{"id":"`+org+`","slug":"acme","name":"Acme","role":"owner"}`)
-				case "GET /v0/projects":
-					io.WriteString(w, `{"items":[],"next_cursor":null}`)
-				case "POST /v0/organizations/" + org + "/projects":
-					writes++
-					if scenario == "retry denied" && writes == 2 {
-						w.WriteHeader(403)
-						io.WriteString(w, `{"error":{"code":"permission_denied"}}`)
-						return
-					}
-					if scenario == "unknown" || scenario == "retry denied" {
-						w.WriteHeader(503)
-						io.WriteString(w, `{"error":{"code":"service_unavailable"}}`)
-						return
-					}
-					if scenario == "link write failure" {
-						if err := os.WriteFile(filepath.Dir(binding), []byte("occupied"), 0600); err != nil {
-							t.Error(err)
-						}
-					}
-					w.WriteHeader(201)
-					if scenario == "wrong org" {
-						io.WriteString(w, strings.Replace(created, org, "org_0000000000000002", 1))
-						return
-					}
-					io.WriteString(w, created)
-				case "GET /v0/projects/" + id:
-					io.WriteString(w, created)
-				default:
-					t.Error("unexpected request", r.Method, r.URL.Path)
-					w.WriteHeader(404)
-				}
-			}))
-			defer server.Close()
-			dir, err := globalDirectory()
-			if err != nil {
-				t.Fatal(err)
-			}
-			config := filepath.Join(dir, "config.json")
-			selected := "org_0000000000000002"
-			if scenario == "link write failure" {
-				selected = org
-			}
-			if err := atomicJSON(config, object{"contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selected}}}); err != nil {
-				t.Fatal(err)
-			}
-			before, _ := os.ReadFile(config)
-			env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic", "AIMOUNT_API_URL": server.URL}
-			var out, stderr bytes.Buffer
-			if scenario == "retry denied" {
-				r := runner{ctx: t.Context(), in: strings.NewReader("y\n"), errOut: &stderr, env: env}
-				_, err := r.run(Options{Command: "project", Args: []string{"create"}, Root: root, API: server.URL, Organization: "acme", ProjectName: "Store", ProjectSlug: "store"})
-				server.Close()
-				ce, ok := err.(*CommandError)
-				if !ok || ce.Code != "project_create_unknown" || writes != 2 || ce.Details["unknown"] != true {
-					t.Fatal("retry denial lost original uncertainty", err, writes)
-				}
-				return
-			}
-			if scenario == "link write failure" {
-				r := runner{ctx: t.Context(), in: strings.NewReader("y\nStore\nstore\n"), errOut: &stderr, env: env}
-				_, err := r.run(Options{Command: "link", Root: root, API: server.URL})
-				server.Close()
-				if err == nil || writes != 1 || !strings.Contains(stderr.String(), "aimount link id:"+id) {
-					t.Fatal("missing recovery after confirmed creation", err, stderr.String())
-				}
-				return
-			}
-			args := []string{"project", "create", "--org", "acme", "--json", "-d", root, "--name", "Store", "--slug", "store"}
-			want, wantWrites := "", 1
-			switch scenario {
-			case "missing slug":
-				args = args[:len(args)-2]
-				want, wantWrites = "project_input_required", 0
-			case "no grant":
-				want, wantWrites = "project_create_required", 0
-			case "unknown", "wrong org":
-				want = "project_create_unknown"
-			case "unknown selector":
-				args = []string{"link", "acme/missing", "--json", "-d", root, "--api-url", server.URL}
-				want, wantWrites = "project_not_found", 0
-			}
-			exit := Main(t.Context(), args, env, os.Stdin, &out, &stderr)
-			server.Close()
-			after, _ := os.ReadFile(config)
-			saved, _ := os.ReadFile(binding)
-			var result object
-			if json.Unmarshal(out.Bytes(), &result) != nil || strings.Contains(out.String(), "private-field") || stderr.Len() != 0 || writes != wantWrites || !bytes.Equal(before, after) || string(saved) != old {
-				t.Fatal("unsafe output, context or unexpected write", writes, out.String(), stderr.String())
-			}
-			if scenario == "unknown selector" && !strings.Contains(str(obj(result["error"])["message"]), "aimount project list --org acme") {
-				t.Fatal("lookup guidance points to the wrong Organization")
-			}
-			if want == "" {
-				if exit != 0 || obj(obj(result["result"])["project"])["id"] != id {
-					t.Fatal(out.String())
-				}
-			} else if exit == 0 || obj(result["error"])["code"] != want {
-				t.Fatal("wrong error", out.String())
-			}
-		})
-	}
-}
-
-func TestStatusUsesProjectWithoutStackDiscovery(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	const projectID = "prj_0123456789ABCDEF"
-	const projectOrg = "org_0123456789ABCDEF"
-	const selectedOrg = "org_0000000000000001"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.Path {
-		case "GET /v0/auth/identity":
-			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
-		case "GET /v0/projects/" + projectID:
-			io.WriteString(w, `{"id":"`+projectID+`",`+testProjectOwner+`"slug":"playground","name":"Playground","status":"active"}`)
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	dir, err := globalDirectory()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := atomicJSON(filepath.Join(dir, "config.json"), object{"api_url": server.URL, "contexts": object{server.URL: object{"user_id": "usr_0123456789ABCDEF", "organization_id": selectedOrg}}}); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"status", "--project", "id:" + projectID, "--dir", t.TempDir(), "--api-url", server.URL, "--json"}
-	var out, stderr bytes.Buffer
-	exit := Main(context.Background(), args, map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr)
-	var envelope object
-	if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || exit != 0 || stderr.Len() != 0 || envelope["ok"] != true {
-		t.Fatalf("exit=%d stdout=%q stderr=%q: %v", exit, &out, &stderr, err)
-	}
-	result := obj(envelope["result"])
-	if result["organization_id"] != nil || obj(result["project"])["organization_id"] != projectOrg {
-		t.Fatal("wrong Organization identities", result)
-	}
-	out.Reset()
-	if Main(t.Context(), args[:len(args)-1], map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic"}, os.Stdin, &out, &stderr) != 0 ||
-		!strings.Contains(out.String(), "Acme (acme)") || strings.Contains(out.String(), selectedOrg) || strings.Contains(out.String(), projectOrg) {
-		t.Errorf("only owner label should be shown: %s %s", &out, &stderr)
-	}
-	for _, key := range []string{"project_organization_slug", "stack_empty"} {
-		if _, present := result[key]; present {
-			t.Fatalf("ordinary status returned %s: %v", key, result)
-		}
-	}
-}
-
-func TestHumanOutputFromCommands(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v0/auth/identity":
-			w.Write([]byte(`{"principal":{"type":"user","user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`))
-		case "/v0/organizations":
-			w.Write([]byte(`{"items":[{"id":"org_0123456789ABCDEF","slug":"demo_org","name":"Demo","role":"owner"}],"next_cursor":null}`))
-		case "/v0/projects":
-			w.Write([]byte(`{"items":[{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Pet Care\u001b[31m\nInjected",` + testProjectOwner + `"status":"active"}],"next_cursor":null}`))
-		case "/v0/projects/prj_0123456789ABCDEF":
-			w.Write([]byte(`{"id":"prj_0123456789ABCDEF","slug":"example_project","name":"Pet Care",` + testProjectOwner + `"status":"active"}`))
-		default:
-			w.WriteHeader(404)
-		}
-	}))
-	defer server.Close()
-	env := map[string]string{"AIMOUNT_ACCESS_TOKEN": "synthetic-private-token", "AIMOUNT_API_URL": server.URL}
-	for _, tc := range []struct {
-		args []string
-		want []string
-	}{
-		{[]string{"auth", "login", "--verbose"}, []string{"Manage App credentials", "AIMOUNT_ACCESS_TOKEN"}},
-		{[]string{"status", "--verbose"}, []string{"Account", "usr_0123456789ABCDEF", "AIMOUNT_ACCESS_TOKEN"}},
-		{[]string{"org", "list"}, []string{"ROLE", "Demo"}},
-		{[]string{"project", "list"}, []string{"Acme", "example_project", "Pet Care\\u001b[31m\\u000aInjected"}},
-		{[]string{"status", "--project", "id:prj_0123456789ABCDEF"}, []string{"API", "Project", "Pet Care"}},
-		{[]string{"unlink", "--dir", t.TempDir()}, []string{"already unlinked"}},
-	} {
-		var out, stderr bytes.Buffer
-		if code := Main(context.Background(), tc.args, env, os.Stdin, &out, &stderr); code != 0 {
-			t.Fatalf("%v: exit=%d stderr=%s", tc.args, code, &stderr)
-		}
-		for _, want := range tc.want {
-			if !strings.Contains(out.String(), want) {
-				t.Errorf("%v: missing %s in %s", tc.args, want, &out)
-			}
-		}
-		if strings.HasPrefix(out.String(), "{") || strings.ContainsAny(out.String(), "\x1b\x9b") || strings.Contains(out.String(), "synthetic-private") {
-			t.Fatalf("unreadable/unsafe output: %s", &out)
-		}
 	}
 }
