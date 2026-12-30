@@ -1,0 +1,11 @@
+# Configure a saved Agent
+
+Start from the reviewed local Stack or export to a separate clean directory. Preserve unrelated resources. Define `version: 1`, `kind`, `slug` and `spec` in `models/<slug>.yaml`, `tools/<slug>.yaml`, `agents/<slug>/agent.yaml`. Put instructions in adjacent `instruction.md`. Keep internal slugs stable.
+
+- `aimount model catalog --match "$EXTERNAL_ID" --json` suggests exact IDs, then exact final segments. Select `provider/api/model` explicitly. `model sample "$ROUTE"` prints YAML. `--custom "$SLUG"` previews settings with the original route and locator. `--rates` copies only USD cost; confirm actual gateway rates. Keep client pricing separate. Empty catalog: request exact protocol, HTTPS destination, ID, limits and supported features.
+- Every enabled Connection must cover the whole Model. Review context, independent input cap, output ceiling, working output, modalities, effort and Tools. Disable incompatible routes. Inspect `model info` for key state. Only after cost and recipient approval use `model probe "$SLUG" --connection "$CONNECTION" --from-env "$KEY_VARIABLE"` for a draft or `model test` for a saved Connection. Never retry an uncertain paid probe.
+- Each Mode needs a name and a saved Model slug. Set `default_mode` when several exist. Bind only requested Tools, their validated schemas and authorized endpoint. Signed Tools and Events have independent destinations and secrets.
+
+Run offline `render`, then [apply](apply.md). With `agent_testing` and explicit consent, `aimount agent test "$AGENT" --mode "$MODE" --text "$SYNTHETIC_QUESTION" --yes --json` can trigger real orders and charges. Verify `result.status` and the final text. `check_unconfirmed`: keep original arguments and add `--recover-key` with the returned key. With a Request ID use `agent status "$REQUEST" --json`. Closing observation does not stop work.
+
+For `check_observation_failed` use the accepted Request ID in `error.details.id`. To stop current work in an authorized check Session use `aimount agent stop "$SESSION"`. An unconfirmed Stop needs its original `--recover-key`; a new Stop could cancel later work. `stop_accepted` acknowledges the command. Read the original Request to confirm its terminal state.
