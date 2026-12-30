@@ -23,6 +23,8 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	CatalogMatch, CustomModel                    string
+	SampleRates                                  bool
 	TokenPolicy, TokenExpiry, Overlap            string
 	DocumentPath, Folder, DownloadTo             string
 	Overwrite, DryRun                            bool
@@ -250,7 +252,7 @@ func validStackFieldPath(path string) bool {
 	switch root {
 	case "body", "prune":
 		return path == root
-	case "graph", "read_set":
+	case "graph", "read_set", "configuration":
 	default:
 		return false
 	}
@@ -267,6 +269,7 @@ func validStackFieldPath(path string) bool {
 			}
 		}
 		switch name {
+		case "configuration", "max_input_tokens", "default_output_tokens", "text", "file", "image", "none", "minimal", "low", "medium", "high", "xhigh", "max":
 		case "graph", "read_set", "version", "models", "tools", "agents", "apps", "slug", "archived", "spec",
 			"name", "description", "instruction", "enabled", "current_contract", "contracts", "type", "input_schema", "output_schema", "webhook", "invocation_name", "timeout_seconds", "contract",
 			"connections", "display_name", "provider", "api", "model", "base_url", "route_weight", "thinking", "output_token_parameter", "limits", "context_window_tokens", "max_output_tokens", "capabilities", "input_modalities", "output_modalities",
@@ -288,7 +291,7 @@ func stackErrorFields(body object) []validationField {
 		field := obj(v)
 		path, code := str(field["path"]), str(field["code"])
 		if validStackFieldPath(path) && slices.Contains([]string{
-			"missing_quota_cost", "invalid_effort",
+			"missing_quota_cost", "invalid_effort", "incompatible",
 			"invalid", "required", "invalid_type", "unknown_field", "empty_graph", "duplicate_resource", "unknown_reference", "unavailable_reference", "root_keyword_not_allowed", "credential_revoked",
 		}, code) {
 			safe = append(safe, validationField{path, code})
@@ -370,7 +373,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 	return c.requestWithTag(ctx, method, path, body, key, "")
 }
 func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, tag string) (object, error) {
-	connection := strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
+	connection := strings.HasSuffix(path, "/connection-test") || strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
 	replace := connection && method == "POST" && strings.HasSuffix(path, "/replace-key")
 	credential := credentialCollection(path)
 	receiver := strings.HasPrefix(path, managementBase+"apps/") && strings.Contains(path, "/receiver/")

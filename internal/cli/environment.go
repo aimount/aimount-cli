@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -116,6 +117,21 @@ func stackConfig(root *os.Root) (object, error) {
 		}
 	})
 	return m, err
+}
+
+func (r *runner) targetGraph(o Options, team object, slug string) (object, error) {
+	layer := ""
+	if _, e := os.Lstat(filepath.Join(o.Root, "environments", slug)); !os.IsNotExist(e) || obj(team["environments"])[slug] != nil {
+		layer = slug
+	}
+	graph, config, err := buildEnvironment(r.ctx, o.Root, layer)
+	if err != nil {
+		return nil, err
+	}
+	if wire(team) != wire(config) {
+		return nil, commandError("local_changed", "Stack settings changed; retry explicitly", 1)
+	}
+	return graph, nil
 }
 
 func buildEnvironment(ctx context.Context, dir, selected string) (stack, config object, err error) {

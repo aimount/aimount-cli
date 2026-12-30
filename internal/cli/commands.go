@@ -134,7 +134,8 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	bad := func(code, message string) (Result, error) { return result, commandError(code, message, 1) }
 	offline := o.Command == "render" || o.Command == "generate" && !o.Remote
-	if o.Command == "pull" || o.Command == "plan" || o.Command == "apply" || offline || o.Remote {
+	localModel := o.Command == "model" && (o.Args[0] == "probe" || o.CustomModel != "")
+	if o.Command == "pull" || o.Command == "plan" || o.Command == "apply" || offline || o.Remote || localModel {
 		root, lock, err := openResourceRoot(o.Root)
 		if err != nil {
 			return result, err
@@ -148,7 +149,7 @@ func (r *runner) run(o Options) (Result, error) {
 			return finish("pull", object{"recovered": true, "files": []string{}})
 		}
 		if err := noPendingPull(o.Root); err != nil {
-			if o.NonInteractive || o.Command == "plan" || offline || o.Remote {
+			if o.NonInteractive || o.Command == "plan" || offline || o.Remote || localModel {
 				return result, err
 			}
 			if e := r.confirm("Interrupted pull in "+textValue(o.Root)+". Recover local files before continuing?", o, false); e != nil {
@@ -499,8 +500,33 @@ func (r *runner) run(o Options) (Result, error) {
 			if o.Command == "model" || o.environmentCredentials() {
 				grants := obj(obj(obj(identity["authentication"])["management"])["resources"])
 				if o.Command == "model" {
-					if (o.Args[0] == "test" || o.TestKey) && grants["agent_testing"] != true || o.Args[0] == "replace-key" && grants["provider_credentials"] != true {
+					if o.Args[0] == "catalog" || o.Args[0] == "sample" {
+						v, err := r.modelCatalog(client, o, target, team)
+						if err != nil {
+							return result, err
+						}
+						return finish("model "+o.Args[0], v)
+					}
+					if (o.Args[0] == "test" || o.Args[0] == "probe" || o.TestKey) && grants["agent_testing"] != true || o.Args[0] == "replace-key" && grants["provider_credentials"] != true {
 						return bad("permission_denied", "Check agent_testing for tests and provider_credentials for key replacement")
+					}
+					if o.Args[0] == "probe" {
+						if automation {
+							return bad("permission_denied", "Use a personal token to test an unsaved Connection")
+						}
+						if implicitCustom {
+							return result, explicitAPIRequired()
+						}
+						resolved := obj(target["environment"])
+						graph, err := r.targetGraph(o, team, str(resolved["slug"]))
+						if err != nil {
+							return result, err
+						}
+						v, err := r.probeDraft(client, o, str(obj(target["app"])["id"]), str(resolved["id"]), graph, grants["provider_credentials"] == true)
+						if err != nil {
+							return result, err
+						}
+						return finish("model probe", v)
 					}
 					v, err := r.model(client, o, str(obj(target["app"])["id"]), str(obj(target["environment"])["id"]))
 					if err != nil {
@@ -550,17 +576,9 @@ func (r *runner) run(o Options) (Result, error) {
 			}
 			if o.Command != "dev" {
 				resolved := obj(target["environment"])
-				layer := ""
-				slug := str(resolved["slug"])
-				if _, e := os.Lstat(filepath.Join(o.Root, "environments", slug)); !os.IsNotExist(e) || obj(team["environments"])[slug] != nil {
-					layer = slug
-				}
-				graph, config, err := buildEnvironment(r.ctx, o.Root, layer)
+				graph, err := r.targetGraph(o, team, str(resolved["slug"]))
 				if err != nil {
 					return result, err
-				}
-				if wire(team) != wire(config) {
-					return bad("local_changed", "Stack settings changed; retry explicitly")
 				}
 				v, err := r.syncStack(client, o, str(obj(target["app"])["id"]), str(resolved["id"]), graph, implicitCustom)
 				if err != nil {

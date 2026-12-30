@@ -28,7 +28,7 @@ func connectionSnapshot(m object, tag string) (object, error) {
 			return nil, bad
 		}
 		ids[id], slugs[slug] = true, true
-		if n["provider"] == "custom" {
+		if n["provider"] != "openai" && nameRE.MatchString(str(n["provider"])) && n["provider"] != "openai_compatible" {
 			base := str(n["base_url"])
 			u, err := url.Parse(base)
 			if err != nil || len(base) > 2048 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(base, "?#\\") {
@@ -93,20 +93,9 @@ func (r *runner) model(client *Client, o Options, app, env string) (object, erro
 		if n["credential_mode"] == "none" {
 			return nil, commandError("connection_unkeyed", "This connection does not use a provider key", 1)
 		}
-		var value string
-		if o.FromEnv != "" {
-			if o.FromEnv == "AIMOUNT_ACCESS_TOKEN" {
-				return nil, commandError("invalid_secret", "Do not use the Aimount access token as a provider key", 1)
-			}
-			value = r.env[o.FromEnv]
-		} else {
-			value, err = r.askSecret("New provider API key:", o)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if value == client.token || !validSecret(value) {
-			return nil, commandError("invalid_secret", "Supply a nonempty provider key of at most 16 KiB through --from-env or hidden terminal input", 1)
+		value, err := r.providerKey(o, client.token)
+		if err != nil {
+			return nil, err
 		}
 		input["api_key"] = value
 	}
@@ -173,6 +162,83 @@ func (r *runner) model(client *Client, o Options, app, env string) (object, erro
 	return result, nil
 }
 
+func (r *runner) providerKey(o Options, token string) (string, error) {
+	var value string
+	if o.FromEnv != "" {
+		if o.FromEnv == "AIMOUNT_ACCESS_TOKEN" {
+			return "", commandError("invalid_secret", "Do not use the Aimount access token as a provider key", 1)
+		}
+		value = r.env[o.FromEnv]
+	} else {
+		var err error
+		value, err = r.askSecret("New provider API key:", o)
+		if err != nil {
+			return "", err
+		}
+	}
+	if value == token || !validSecret(value) {
+		return "", commandError("invalid_secret", "Supply a nonempty provider key of at most 16 KiB through --from-env or hidden terminal input", 1)
+	}
+	return value, nil
+}
+
+func (r *runner) probeDraft(client *Client, o Options, app, env string, graph object, maySendKey bool) (object, error) {
+	slug := o.Args[1]
+	m := obj(obj(graph["models"])[slug])
+	var n object
+	for _, v := range objects(m["connections"]) {
+		if o.Connection != "" && v["slug"] != o.Connection {
+			continue
+		}
+		if n != nil {
+			return nil, commandError("connection_required", "Select one Connection with --connection", 1)
+		}
+		n = v
+	}
+	if n == nil {
+		return nil, commandError("connection_not_found", "Check the local Model and Connection slugs", 1)
+	}
+	input := fields(n, "provider", "model", "base_url", "api", "thinking", "output_token_parameter")
+	if effort := obj(m["effort"]); effort != nil {
+		level := str(effort["default"])
+		if level == "" {
+			level = str(list(effort["allowed"])[0])
+		}
+		input["effort"] = level
+	}
+	keyed := obj(n["credentials"])["api_key"] != nil
+	if keyed && !maySendKey {
+		return nil, commandError("permission_denied", "Supplying a candidate key requires provider_credentials", 1)
+	}
+	if !keyed && o.FromEnv != "" {
+		return nil, commandError("connection_unkeyed", "The draft does not use a provider key", 1)
+	}
+	fmt.Fprintf(r.errOut, "Test %s via %s in %s/%s. This request may incur charges. Nothing will be saved.\n", connectionDestination(n), textValue(client.API), app, env)
+	if keyed {
+		fmt.Fprintln(r.errOut, "The candidate key will be sent to Aimount and the displayed destination.")
+	}
+	if err := r.confirm("Test this draft connection?", o, o.Yes); err != nil {
+		return nil, err
+	}
+	input["credentials"] = object{"mode": "none"}
+	if keyed {
+		value, err := r.providerKey(o, client.token)
+		if err != nil {
+			return nil, err
+		}
+		input["api_key"] = value
+		input["credentials"] = object{"mode": "api_key"}
+	}
+	_, err := client.request(r.ctx, "POST", managementBase+"apps/"+app+"/environments/"+env+"/connection-test", wire(input), "")
+	if err != nil {
+		if e, ok := err.(*APIError); ok && (e.Status == 0 || e.Status == 408 || e.Status >= 500 || e.Code == "invalid_response") {
+			return nil, commandError("probe_unconfirmed", "Test unconfirmed; the provider may have received it. No configuration was saved.", 1)
+		}
+		return nil, err
+	}
+	return object{"model": slug, "connection": n["slug"], "tested": true, "saved": false, "app_id": app, "environment_id": env}, nil
+}
+
 func connectionError(err error, status string) error {
 	if a, ok := err.(*APIError); ok && a.Status == 412 {
 		return commandError("connection_changed", "Connection or key changed. Review the current target: "+status, 2)
@@ -184,6 +250,8 @@ func connectionDestination(n object) string {
 	destination := str(n["provider"]) + " / " + str(n["model"])
 	if base := str(n["base_url"]); base != "" {
 		destination += " at " + base
+	} else if n["provider"] == "openai" {
+		destination += " at https://api.openai.com/v1"
 	}
 	return textValue(destination)
 }

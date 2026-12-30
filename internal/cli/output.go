@@ -288,7 +288,11 @@ func printText(out io.Writer, result Result, o Options) {
 		line("Next", o.linkHint(result.API, ""))
 	case "storage list", "storage info", "storage ls", "storage download", "storage search", "storage sync", "storage upload", "storage mv", "storage rm", "storage delete":
 		printStorage(out, value)
-	case "model info", "model test", "model replace-key":
+	case "model catalog":
+		printCatalog(out, value)
+	case "model sample":
+		fmt.Fprint(out, yamlString(value))
+	case "model info", "model test", "model probe", "model replace-key":
 		if result.Command == "model info" {
 			row(out, "API", result.API)
 			line("App", value["app_id"])
