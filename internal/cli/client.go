@@ -377,7 +377,8 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	return c.send(ctx, method, path, body, key, tag, false)
 }
 func (c *Client) send(ctx context.Context, method, path, body, key, tag string, recovery bool) (object, error) {
-	check := strings.Contains(path, "/check/") && method == "POST"
+	parts := strings.SplitN(path, "/", 9)
+	check := method == "POST" && len(parts) == 9 && parts[5] == "environments" && parts[7] == "check"
 	connection := strings.HasSuffix(path, "/connection-test") || strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
 	replace := connection && method == "POST" && strings.HasSuffix(path, "/replace-key")
 	credential := credentialCollection(path)
