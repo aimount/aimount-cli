@@ -11,6 +11,19 @@ import (
 	"testing"
 )
 
+func TestStorageSlugCheckDoesNotChangeDocumentCreation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"document_id":"doc_0123456789ABCDEF"}`)
+	}))
+	defer srv.Close()
+	path := managementBase + "apps/app_0123456789ABCDEF/environments/env_0123456789ABCDEF/storages/check/documents"
+	v, err := newClient(srv.URL, "fixture").request(t.Context(), "POST", path, `{}`, "reviewed")
+	if err != nil || v["document_id"] != "doc_0123456789ABCDEF" {
+		t.Fatal("created document reported as uncertain", err)
+	}
+}
+
 func TestCheckStopEmptyAccepted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.Header.Get("Idempotency-Recovery-Only") != "true" || !strings.HasSuffix(r.URL.Path, "/check/sessions/ses_0123456789ABCDEF/stop") {
