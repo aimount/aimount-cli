@@ -1,6 +1,6 @@
 # Compatibility and installation
 
-This source candidate targets the Environment CLI at `8d00171` and the `aimount` SDK source at `aa73e9e` (`0.1.0-beta.0` package metadata). A public compatible release has not been verified. Do not prescribe an npm install or claim that a newer tag works by version alone.
+The seven local workflows were verified with the Environment CLI at `09b1f30` and the `aimount` SDK source at `655fd22` (`0.1.0-beta.0` package metadata). These are source revisions, not minimum public versions. A public compatible release has not been verified. Do not prescribe an npm install or claim that a newer tag works by version alone.
 
 Use the official `https://github.com/aimount/aimount-cli` checkout at the **same reviewed revision as the binary**. From the repository root, for a host that discovers `.agents/skills`:
 
