@@ -442,11 +442,18 @@ func (r *runner) run(o Options) (Result, error) {
 		if o.Output != "json" && (o.Command == "apply" || o.Command == "pull" || o.environmentCredentials() && o.Args[0] != "list") {
 			writeEnvironmentTarget(r.errOut, target, o.Verbose)
 		}
-		if o.environmentCredentials() || o.Command == "model" || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
+		if o.environmentCredentials() || o.Command == "model" || o.Command == "storage" || o.Command == "env" || o.Command == "dev" || o.stackCommand() {
 			if o.Command != "plan" && binding["app_id"] != nil && (binding["app_id"] != obj(target["app"])["id"] || binding["api_url"] != api) {
 				warning := "Using " + api + " " + str(obj(target["app"])["id"]) + " instead of the saved App for this command only."
 				fmt.Fprintln(r.errOut, "Warning: "+textValue(warning))
 				result.Warnings = append(result.Warnings, warning)
+			}
+			if o.Command == "storage" {
+				v, err := r.storage(client, o, target)
+				if err != nil {
+					return result, err
+				}
+				return finish("storage "+o.Args[0], v)
 			}
 			if o.Command == "model" || o.environmentCredentials() {
 				grants := obj(obj(obj(identity["authentication"])["management"])["resources"])

@@ -166,6 +166,43 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 			return nil
 		}
 	}
+	storage := group("storage", "Manage Knowledge documents in one Environment")
+	storage.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	storage.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+	for _, action := range []struct {
+		use, help string
+		min, max  int
+	}{
+		{"list", "List Storages", 0, 0}, {"info <slug> [path]", "Inspect a Storage or Document", 1, 2},
+		{"ls <slug> [folder]", "List immediate children of a folder", 1, 2}, {"download <slug> <path>", "Save a verified original to a new file", 2, 2},
+		{"search <slug> <query>", "Search published documents", 2, 2},
+		{"sync <slug> <dir>", "Compare and upload a local tree", 2, 2},
+		{"upload <slug> <file>", "Upload one Document", 2, 2},
+		{"mv <slug> <from> <to>", "Move a Document without replacing another", 3, 3},
+		{"rm <slug> <path>", "Delete one Document", 2, 2},
+		{"delete <slug>", "Delete a Storage and its Documents", 1, 1},
+	} {
+		name, _, _ := strings.Cut(action.use, " ")
+		cmd := leaf(storage, name, action.help, "")
+		cmd.Use = action.use
+		cmd.Args = func(_ *cobra.Command, args []string) error {
+			if len(args) < action.min || len(args) > action.max || len(args) > 0 && !nameRE.MatchString(args[0]) || len(args) > 1 && args[1] == "" {
+				return commandError("command_invalid", "Usage: aimount storage "+action.use, 1)
+			}
+			return nil
+		}
+		switch name {
+		case "download":
+			cmd.Flags().Var(&stringOption{target: &o.DownloadTo}, "out", "New local file (default: basename of the Document path)")
+		case "sync":
+			cmd.Flags().Var(&stringOption{target: &o.Folder}, "prefix", "Restrict changes to this remote folder")
+			cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "Print the plan without writing")
+			cmd.Flags().BoolVar(&o.Prune, "prune", false, "Delete reviewed remote-only Documents after successful transfers")
+		case "upload":
+			cmd.Flags().Var(&stringOption{target: &o.DocumentPath}, "path", "Relative path in the Storage (default: filename)")
+			cmd.Flags().BoolVar(&o.Overwrite, "overwrite", false, "Allow a new version of an existing Document")
+		}
+	}
 	model := group("model", "Inspect remote Model connections and manage provider keys")
 	model.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 	model.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")

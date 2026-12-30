@@ -128,7 +128,7 @@ func printFailure(o Options, selected bool, args []string, e error, out, errOut 
 		command := ""
 		if selected {
 			command = o.Command
-			if slices.Contains([]string{"auth", "org", "app", "model", apiKeys, webhookSecrets}, o.Command) {
+			if slices.Contains([]string{"auth", "org", "app", "model", "storage", apiKeys, webhookSecrets}, o.Command) {
 				command += " " + o.Args[0]
 			}
 		}

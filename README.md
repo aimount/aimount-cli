@@ -142,6 +142,48 @@ impact on users and confirm separately (in CI: `--yes --allow-access-removal`).
 `apply --require-empty` needs a plan confirming an empty Environment, including
 Access, integration and dictation, with the endpoint settings visible.
 
+## Manage Knowledge documents
+
+Select the App with `aimount link` or `--app org/app`. These commands work
+without Stack files. A path is relative to one Storage in one Environment;
+case matters. `ls` lists immediate children. `info` distinguishes the active
+publication from a pending or failed candidate. Search uses published data.
+
+```sh
+aimount storage list --env staging
+aimount storage info docs --env staging
+aimount storage ls docs faq/ --env staging
+aimount storage upload docs ./guide.md --path faq/guide.md --env staging
+aimount storage info docs faq/guide.md --env staging
+aimount storage download docs faq/guide.md --out ./copy.md --env staging
+aimount storage search docs 'How do I return an order?' --env staging
+aimount storage mv docs faq/guide.md faq/start.md --env staging
+aimount storage rm docs faq/start.md --env staging
+```
+
+Downloads verify the bytes and create a new local file. The default name is
+the last path segment. A verified candidate takes precedence over the published
+original. `upload` needs `--overwrite` for any existing path, even with `--yes`.
+Matching verified bytes skip transfer and indexing. A successful transfer does
+not mean the candidate is published. `mv` never replaces another Document.
+`storage delete docs` reviews references and the Document count before deleting
+the entire Storage. This requires full Storage access, distinct from full
+Document access for `rm` or pruning.
+
+```sh
+aimount storage sync docs ./faq --prefix faq/ --env staging --prune --dry-run --json
+aimount storage sync docs ./faq --prefix faq/ --env staging --prune --yes --json
+```
+
+Sync compares all regular files (TXT, Markdown, PDF, DOCX, XLSX, PNG and JPEG,
+up to 20 MiB each) against all pages under the prefix. Links, unsupported files
+and unreadable entries stop the comparison. Omit `--prune` to keep remote-only
+documents. With `--prune`, even manual uploads in that folder are eligible for
+deletion after transfers succeed. An empty directory selects every Document in
+scope; omitting `--prefix` selects the Storage root. Stack `apply --prune` has
+no such effect. A partial failure stops subsequent writes. Inspect the paths in
+`error.details.actions`, then preview again to compare verified remote state.
+
 ## Develop in your Personal Environment
 
 ```yaml

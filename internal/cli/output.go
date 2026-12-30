@@ -260,6 +260,8 @@ func printText(out io.Writer, result Result, o Options) {
 		context(value)
 		permissions()
 		line("Next", o.linkHint(result.API, ""))
+	case "storage list", "storage info", "storage ls", "storage download", "storage search", "storage sync", "storage upload", "storage mv", "storage rm", "storage delete":
+		printStorage(out, value)
 	case "model info", "model test", "model replace-key":
 		if result.Command == "model info" {
 			row(out, "API", result.API)

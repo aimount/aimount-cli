@@ -23,6 +23,8 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	DocumentPath, Folder, DownloadTo             string
+	Overwrite, DryRun                            bool
 	Take, Keep                                   []string
 	AllowDelete, IncludeLocal                    bool
 	AllowAccessRemoval                           bool
@@ -373,7 +375,9 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	receiver := strings.HasPrefix(path, managementBase+"apps/") && strings.Contains(path, "/receiver/")
 	creatingApp := method == "POST" && strings.HasPrefix(path, managementBase+"organizations/") && strings.HasSuffix(path, "/apps")
 	creatingEnvironment := method == "POST" && strings.HasPrefix(path, managementBase+"apps/") && strings.HasSuffix(path, "/environments")
-	mutation := creatingEnvironment || creatingApp || method == "POST" && (strings.HasSuffix(path, "/stack/apply") || strings.HasSuffix(path, "/merge/apply"))
+	storage := strings.Contains(path, "/storages/")
+	storageWrite := storage && key != ""
+	mutation := storageWrite || creatingEnvironment || creatingApp || method == "POST" && (strings.HasSuffix(path, "/stack/apply") || strings.HasSuffix(path, "/merge/apply"))
 	planning := method == "POST" && (strings.HasSuffix(path, "/stack/plan") || strings.HasSuffix(path, "/merge/plan"))
 	bad := func(status int, code string) (object, error) {
 		return nil, &APIError{Status: status, Code: code, Unknown: mutation || replace}
@@ -398,7 +402,7 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	if tag != "" {
 		r.Header.Set("If-Match", tag)
 	}
-	if (credential != "" || connection) && method == "POST" {
+	if storageWrite || (credential != "" || connection) && method == "POST" {
 		// Use a fresh HTTP/1 connection: neither connection reuse nor protocol retries can replay issuance.
 		h = boundedHTTP()
 		t := h.Transport.(*http.Transport)
@@ -553,6 +557,24 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			return bad(s, "invalid_response")
 		}
 		return fields(m, "app_id", "production_id"), nil
+	}
+	if storage {
+		if strings.HasSuffix(path, "/impact") && method == "GET" {
+			if len(response.Header.Values("ETag")) != 1 || !strongETag.MatchString(response.Header.Get("ETag")) {
+				return bad(s, "invalid_response")
+			}
+			m["etag"] = response.Header.Get("ETag")
+		}
+		want := 200
+		if method == "DELETE" {
+			want = 204
+		} else if method == "POST" && (strings.HasSuffix(path, "/documents") || strings.HasSuffix(path, "/versions") && m["unchanged"] != true) {
+			want = 201
+		}
+		if s != want {
+			return bad(s, "invalid_response")
+		}
+		return m, nil
 	}
 	if (mutation || planning) && strings.HasPrefix(path, managementBase+"apps/") {
 		if s != 200 {
