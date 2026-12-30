@@ -284,6 +284,25 @@ token delivery is not retried or replaced automatically. If a token was issued
 but not saved, open Personal access tokens in Aimount Console and revoke that token.
 Use the public PAT ID in the diagnostic when available.
 
+## Test a saved Agent
+
+Use a personal token with `agent_testing`. A check uses your own User in the
+selected Environment, its Plan, Memory and quotas. It can incur real charges
+and trigger Tools or webhooks. Use test destinations for isolation.
+
+```sh
+aimount agent test support --env staging --mode quick --text 'Check my order'
+aimount agent status "$REQUEST_ID" --env staging --json
+aimount agent stop "$SESSION_ID" --env staging --yes
+```
+
+`test` waits for the answer. Supply `--session ses_…` to continue your own
+conversation. Noninteractive sends and stops require `--yes`. `--json` returns
+the Request and Session IDs, status, response or failure, and authorized usage
+when available. Stopping observation does not stop execution. If acceptance is
+uncertain, repeat the original arguments with `--recover-key` and the reported
+`r1.…` key. This only looks up the original send or Stop. It never starts work.
+
 ## Preview a Model before saving
 
 `aimount model catalog --env staging --match gateway/vendor/model-x` lists

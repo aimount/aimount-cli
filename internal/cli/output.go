@@ -288,6 +288,14 @@ func printText(out io.Writer, result Result, o Options) {
 		line("Next", o.linkHint(result.API, ""))
 	case "storage list", "storage info", "storage ls", "storage download", "storage search", "storage sync", "storage upload", "storage mv", "storage rm", "storage delete":
 		printStorage(out, value)
+	case "agent test", "agent status", "agent stop":
+		fmt.Fprintln(out, value["status"], value["session_id"])
+		if value["reason"] != nil {
+			fmt.Fprintln(out, value["reason"])
+		}
+		if value["text"] != nil {
+			fmt.Fprintln(out, textValue(str(value["text"])))
+		}
 	case "model catalog":
 		printCatalog(out, value)
 	case "model sample":

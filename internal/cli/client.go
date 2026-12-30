@@ -23,36 +23,37 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
-	CatalogMatch, CustomModel                    string
-	SampleRates                                  bool
-	TokenPolicy, TokenExpiry, Overlap            string
-	DocumentPath, Folder, DownloadTo             string
-	Overwrite, DryRun                            bool
-	Take, Keep                                   []string
-	AllowDelete, IncludeLocal                    bool
-	AllowAccessRemoval                           bool
-	WatchState                                   string
-	AllowKeyDestinationChange                    bool
-	ForwardTo, EventsTo                          string
-	NoWatch                                      bool
-	NoPager, APIFlag, AppFlag                    bool
-	AppName, AppSlug                             string
-	Command                                      string
-	Help                                         string
-	Args                                         []string
-	Root, API, Organization, Output              string
-	NonInteractive, Prune, Yes, NoColor, Verbose bool
-	Recover, RequireEmpty                        bool
-	ExplicitDir                                  string
-	Layer                                        string
-	Check, Remote                                bool
-	AppCreate, Development                       bool
-	AppPicker                                    bool
-	App                                          string
-	SecretFile, CredentialName, WebhookName      string
-	Channel                                      string
-	Connection, FromEnv                          string
-	TestKey, QuotasWrite                         bool
+	CheckMode, CheckText, CheckSession, RecoverKey string
+	CatalogMatch, CustomModel                      string
+	SampleRates                                    bool
+	TokenPolicy, TokenExpiry, Overlap              string
+	DocumentPath, Folder, DownloadTo               string
+	Overwrite, DryRun                              bool
+	Take, Keep                                     []string
+	AllowDelete, IncludeLocal                      bool
+	AllowAccessRemoval                             bool
+	WatchState                                     string
+	AllowKeyDestinationChange                      bool
+	ForwardTo, EventsTo                            string
+	NoWatch                                        bool
+	NoPager, APIFlag, AppFlag                      bool
+	AppName, AppSlug                               string
+	Command                                        string
+	Help                                           string
+	Args                                           []string
+	Root, API, Organization, Output                string
+	NonInteractive, Prune, Yes, NoColor, Verbose   bool
+	Recover, RequireEmpty                          bool
+	ExplicitDir                                    string
+	Layer                                          string
+	Check, Remote                                  bool
+	AppCreate, Development                         bool
+	AppPicker                                      bool
+	App                                            string
+	SecretFile, CredentialName, WebhookName        string
+	Channel                                        string
+	Connection, FromEnv                            string
+	TestKey, QuotasWrite                           bool
 }
 
 func normalizeAPI(value string) (string, error) {
@@ -373,6 +374,10 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 	return c.requestWithTag(ctx, method, path, body, key, "")
 }
 func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, tag string) (object, error) {
+	return c.send(ctx, method, path, body, key, tag, false)
+}
+func (c *Client) send(ctx context.Context, method, path, body, key, tag string, recovery bool) (object, error) {
+	check := strings.Contains(path, "/check/") && method == "POST"
 	connection := strings.HasSuffix(path, "/connection-test") || strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
 	replace := connection && method == "POST" && strings.HasSuffix(path, "/replace-key")
 	credential := credentialCollection(path)
@@ -403,11 +408,14 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	if key != "" {
 		r.Header.Set("Idempotency-Key", key)
 	}
+	if recovery {
+		r.Header.Set("Idempotency-Recovery-Only", "true")
+	}
 	h := c.http
 	if tag != "" {
 		r.Header.Set("If-Match", tag)
 	}
-	if automationWrite || storageWrite || (credential != "" || connection) && method == "POST" {
+	if check || automationWrite || storageWrite || (credential != "" || connection) && method == "POST" {
 		// Use a fresh HTTP/1 connection: neither connection reuse nor protocol retries can replay issuance.
 		h = boundedHTTP()
 		t := h.Transport.(*http.Transport)
@@ -429,6 +437,12 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 	s := response.StatusCode
 	if s >= 300 && s < 400 {
 		return bad(s, "redirect_refused")
+	}
+	if check && s == http.StatusAccepted && strings.HasSuffix(path, "/stop") {
+		if n, err := io.Copy(io.Discard, io.LimitReader(response.Body, 1)); err != nil || n != 0 {
+			return bad(s, "invalid_response")
+		}
+		return object{}, nil
 	}
 	var v any = object{}
 	if s != 204 {
@@ -493,6 +507,16 @@ func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, ta
 			apiErr.Fields = stackErrorFields(problem)
 		}
 		return nil, apiErr
+	}
+	if check {
+		want := 202
+		if strings.HasSuffix(path, "/start") {
+			want = 200
+		}
+		if s != want {
+			return bad(s, "invalid_response")
+		}
+		return m, nil
 	}
 	if automationWrite {
 		want := 200

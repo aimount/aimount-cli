@@ -243,6 +243,35 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 			cmd.Flags().BoolVar(&o.Overwrite, "overwrite", false, "Allow a new version of an existing Document")
 		}
 	}
+	agent := group("agent", "Check saved Agents as your own operator User")
+	agent.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
+	agent.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+	check := leaf(agent, "test", "Send a real request and wait for its result", `  aimount agent test support --env staging --text "What can you do?"`)
+	check.Use = "test <slug>"
+	check.Flags().Var(&stringOption{target: &o.CheckText}, "text", "Check message; real Tools and webhooks may run")
+	check.Flags().Var(&stringOption{target: &o.CheckMode}, "mode", "Eligible Mode slug (default: saved default)")
+	check.Flags().Var(&stringOption{target: &o.CheckSession}, "session", "Continue one of your check Sessions")
+	check.Flags().Var(&stringOption{target: &o.RecoverKey}, "recover-key", "Look up an uncertain request using its original Input; never send a new one")
+	check.Args = func(_ *cobra.Command, args []string) error {
+		if len(args) != 1 || !nameRE.MatchString(args[0]) || strings.TrimSpace(o.CheckText) == "" || o.CheckMode != "" && !nameRE.MatchString(o.CheckMode) || o.CheckSession != "" && !idValid(o.CheckSession, "ses") || o.RecoverKey != "" && !checkKey.MatchString(o.RecoverKey) {
+			return errors.New("Provide an Agent slug, --text and valid optional Mode, Session or recovery key")
+		}
+		return nil
+	}
+	for _, action := range []string{"status", "stop"} {
+		sub := leaf(agent, action, map[string]string{"status": "Read a check Request without sending a message", "stop": "Stop your check Session"}[action], "")
+		prefix := map[string]string{"status": "req", "stop": "ses"}[action]
+		sub.Use = action + " <" + prefix + "_…>"
+		sub.Args = func(_ *cobra.Command, args []string) error {
+			if len(args) != 1 || !idValid(args[0], prefix) {
+				return errors.New("Provide a valid " + prefix + "_… ID")
+			}
+			return nil
+		}
+		if action == "stop" {
+			sub.Flags().Var(&stringOption{target: &o.RecoverKey}, "recover-key", "Recover the previous Stop without cancelling new work")
+		}
+	}
 	model := group("model", "Inspect remote Model connections and manage provider keys")
 	model.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 	model.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")

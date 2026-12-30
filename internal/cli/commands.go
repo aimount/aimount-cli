@@ -471,6 +471,19 @@ func (r *runner) run(o Options) (Result, error) {
 			return result, err
 		}
 		target["api"], target["dir"] = api, o.Root
+		if o.Command == "agent" {
+			if automation || obj(obj(obj(identity["authentication"])["management"])["resources"])["agent_testing"] != true {
+				return bad("permission_denied", "Use a personal token with agent_testing")
+			}
+			if implicitCustom && o.Args[0] == "test" {
+				return result, explicitAPIRequired()
+			}
+			v, err := r.agentCheck(client, o, target)
+			if err != nil {
+				return result, err
+			}
+			return finish("agent "+o.Args[0], v)
+		}
 		if o.Output != "json" && (o.Command == "apply" || o.Command == "pull" || o.environmentCredentials() && o.Args[0] != "list") {
 			writeEnvironmentTarget(r.errOut, target, o.Verbose)
 		}
