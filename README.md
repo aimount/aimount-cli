@@ -284,6 +284,36 @@ token delivery is not retried or replaced automatically. If a token was issued
 but not saved, open Personal access tokens in Aimount Console and revoke that token.
 Use the public PAT ID in the diagnostic when available.
 
+## Preview a Model before saving
+
+`aimount model catalog --env staging --match gateway/vendor/model-x` lists
+published routes in the selected Environment. Matches use the full external ID
+first, then its last segment. Choose the exact `provider/api/model` shown, even
+when more than one matches. You can pick an unrelated source or configure a
+Custom route manually when there are no recommendations.
+
+```sh
+aimount model sample "$ROUTE" --env staging
+aimount model sample "$ROUTE" --env staging --custom smart
+aimount model sample "$ROUTE" --env staging --custom smart --rates
+aimount model probe smart --env staging --connection primary --from-env NEW_PROVIDER_KEY
+```
+
+`sample` prints editable YAML to stdout. Review it before copying it into the
+Stack. With `--custom`, it previews the effective local Model, keeping the slug,
+Connections, key locators, cost and pricing. `--rates` instead copies only the
+source's USD cost, including tiers. Your gateway may charge different rates.
+Check its actual input limit, output, modalities, Tools and effort independently.
+Without a recommendation, try `min(16384, max_output_tokens)` for the working
+output. Save concrete values with the ordinary `plan` and `apply` workflow.
+
+`probe` reads the local Stack and tests one unsaved Connection using a personal
+token. Review the destination before confirming the potentially billable call.
+For a keyed route supply a fresh key via hidden input or an explicit `--from-env`;
+the CLI never selects it from the Stack locator. Permissions match a saved test
+with the same key requirements below. No configuration or key is saved. The CLI
+does not retry a lost response: the provider may already have processed the call.
+
 ## Model provider keys
 
 Select an App with `link` or `--app`. Address a Model in one Environment by slug
@@ -508,6 +538,10 @@ Model with `transcription: {model: speech}` for dictation; custom speech
 Connections use `api: audio_transcriptions`. Testing a speech Connection sends
 one second of synthetic silence.
 
+Custom language Connections require an HTTPS `base_url` and explicit `responses`,
+`chat_completions`, `anthropic_messages` or `google_generative_ai`. The last two
+require an API key. USD cards accept `cached_input_tokens`, `cache_write_tokens`
+and `reasoning_tokens` alongside `input_tokens` and `output_tokens` per million.
 Model Connections with `provider: custom` and `api: chat_completions` may set
 `thinking: disabled` or `output_token_parameter: max_tokens`, independently.
 Other providers/APIs reject both fields. Omission keeps the provider's thinking

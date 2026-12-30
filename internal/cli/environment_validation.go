@@ -43,6 +43,8 @@ func stackEndpoint(v any, p string) {
 	}
 }
 
+const languageRateFields = "input_tokens output_tokens cached_input_tokens cache_write_tokens reasoning_tokens"
+
 func stackRates(m object, field, kind, p string) {
 	raw, ok := m[field]
 	if !ok {
@@ -53,7 +55,7 @@ func stackRates(m object, field, kind, p string) {
 		card["multiplier"] = amount(card["multiplier"], p, field)
 		return
 	}
-	keys := "input_tokens output_tokens cached_input_tokens"
+	keys := languageRateFields
 	required := "input_tokens output_tokens"
 	if kind == "speech_to_text" {
 		keys = "audio_input_tokens output_tokens"
@@ -179,7 +181,8 @@ func stackModel(s object, p string, inputs *[]stackInput) {
 			}
 		case "custom":
 			stackEndpoint(n["base_url"], p)
-			if kind == "speech_to_text" && n["api"] != "audio_transcriptions" || kind == "language" && !slices.Contains([]string{"responses", "chat_completions"}, str(n["api"])) {
+			native := n["api"] == "anthropic_messages" || n["api"] == "google_generative_ai"
+			if kind == "speech_to_text" && n["api"] != "audio_transcriptions" || kind == "language" && !(native && cr["api_key"] != nil) && !slices.Contains([]string{"responses", "chat_completions"}, str(n["api"])) {
 				fail(p, "invalid compatible route")
 			}
 		default:

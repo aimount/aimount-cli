@@ -246,9 +246,22 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	model := group("model", "Inspect remote Model connections and manage provider keys")
 	model.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 	model.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")
+	catalog := leaf(model, "catalog", "List published routes and mark matching external IDs", "  aimount model catalog --match gateway/vendor/model-x")
+	catalog.Flags().Var(&stringOption{target: &o.CatalogMatch}, "match", "External Model ID to match without selecting a route")
+	sample := leaf(model, "sample", "Print an editable Stack Model without saving or testing it", "  aimount model sample openai/responses/model-x --custom smart")
+	sample.Use = "sample <provider/api/model>"
+	sample.Flags().Var(&stringOption{target: &o.CustomModel}, "custom", "Apply technical settings to a preview of this local Custom Model")
+	sample.Flags().BoolVar(&o.SampleRates, "rates", false, "Copy only the named source's USD cost; gateway rates may differ")
+	sample.Args = func(_ *cobra.Command, args []string) error {
+		if len(args) != 1 || len(strings.SplitN(args[0], "/", 3)) != 3 || o.SampleRates && o.CustomModel == "" || o.CustomModel != "" && !nameRE.MatchString(o.CustomModel) {
+			return errors.New("Choose provider/api/model from model catalog; --rates requires --custom <slug>")
+		}
+		return nil
+	}
 	for _, action := range []struct{ name, help string }{
 		{"info", "Show Connections, provider key state and dependent Runs without a provider request"},
 		{"test", "Send a potentially billable test using the saved connection"},
+		{"probe", "Test an unsaved Stack connection with a fresh key, without applying it"},
 		{"replace-key", "Replace one saved API key without applying the Stack"},
 	} {
 		cmd := leaf(model, action.name, action.help, "  aimount model "+action.name+" default --connection primary")
@@ -256,13 +269,17 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 		connection := &stringOption{target: &o.Connection}
 		inputs[cmd.CommandPath()+"/connection"] = connection
 		cmd.Flags().Var(connection, "connection", "Connection slug (required for test or replacement if multiple)")
+		if action.name == "probe" {
+			cmd.Use = "probe <local-model-slug>"
+		}
+		if action.name == "replace-key" || action.name == "probe" {
+			cmd.Flags().Var(&stringOption{target: &o.FromEnv}, "from-env", "Read the new provider key from this environment variable instead of hidden terminal input")
+		}
 		if action.name == "replace-key" {
-			inputs["from-env"] = &stringOption{target: &o.FromEnv}
-			cmd.Flags().Var(inputs["from-env"], "from-env", "Read the new provider key from this environment variable instead of hidden terminal input")
 			cmd.Flags().BoolVar(&o.TestKey, "test", false, "Send the new key for a potentially billable test before confirming replacement")
 		}
 		cmd.Args = func(_ *cobra.Command, args []string) error {
-			if len(args) != 1 || !validSelector(args[0], "mdl") || o.Connection != "" && !nameRE.MatchString(o.Connection) || o.FromEnv != "" && !envRE.MatchString(o.FromEnv) {
+			if len(args) != 1 || !validSelector(args[0], "mdl") || action.name == "probe" && !nameRE.MatchString(args[0]) || o.Connection != "" && !nameRE.MatchString(o.Connection) || o.FromEnv != "" && !envRE.MatchString(o.FromEnv) {
 				return commandError("command_invalid", "Provide a Model slug or id:mdl_…, a valid connection slug and only an environment variable name for --from-env", 1)
 			}
 			return nil

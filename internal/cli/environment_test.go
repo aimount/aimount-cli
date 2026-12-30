@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -299,8 +300,111 @@ func TestEnvironmentPullVariableDestinations(t *testing.T) {
 	}
 }
 
+func TestModelCatalogSample(t *testing.T) {
+	const item = `{"provider":"openai","api":"responses","base_url":"https://api.openai.com/v1","model":"reference","slug":"suggested","name":"Suggested","matched":true,"limits":{"context_window_tokens":16384,"max_input_tokens":12000,"max_output_tokens":4096,"default_output_tokens":1024,"future":9},"capabilities":{"input_modalities":["text","image"],"output_modalities":["text"]},"effort":{"allowed":["low"],"default":"low"},"cost":{"input_tokens":"2","output_tokens":"3","tiers":[{"above_input_tokens":4000,"input_tokens":"4","output_tokens":"6","reasoning_tokens":"7"}]},"pricing":{"multiplier":"8"},"credentials":{"api_key":"ignored"}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != "GET" || !strings.HasSuffix(req.URL.Path, "/model-catalog") {
+			t.Error("unexpected write or lookup")
+		}
+		io.WriteString(w, `{"items":[`+item+`,`+strings.Replace(item, `"openai"`, `"other"`, 1)+`]}`)
+	}))
+	defer srv.Close()
+	var diag strings.Builder
+	r := runner{ctx: t.Context(), errOut: &diag}
+	dir := t.TempDir()
+	files := assistantFiles()
+	files["models/smart.yaml"] = strings.Replace(files["models/smart.yaml"], "provider: openai", "provider: custom\n      api: responses\n      base_url: https://gateway.example/v1", 1) + "  cost: {input_tokens: '1', output_tokens: '1'}\n  pricing: {multiplier: '1.5'}\n"
+	writeFiles(t, dir, files)
+	target := object{"app": object{"id": "app_0123456789ABCDEF"}, "environment": object{"id": "env_0123456789ABCDEF", "slug": "production"}}
+	get := func(args ...string) object {
+		t.Helper()
+		o, err := parseOptions(append([]string{"model", "--dir", dir}, args...), nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, team, err := buildEnvironment(t.Context(), dir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := r.modelCatalog(newClient(srv.URL, "op"), o, target, team)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	items := get("catalog", "--match", "proxy/reference")
+	if len(list(items["items"])) != 2 || strings.Contains(wire(items), "ignored") {
+		t.Fatal("ambiguous catalog")
+	}
+	const key = "openai/responses/reference"
+	direct := get("sample", key)
+	if direct["slug"] != "suggested" || strings.Contains(wire(direct), "future") || obj(direct["spec"])["pricing"] != nil {
+		t.Fatal("bad template", direct)
+	}
+	writeFiles(t, dir, map[string]string{"models/suggested.yaml": yamlString(direct)})
+	offline(t, dir, true, "render", "--json")
+	for _, rates := range []bool{false, true} {
+		args := []string{"sample", key, "--custom", "smart"}
+		if rates {
+			args = append(args, "--rates")
+		}
+		doc := get(args...)
+		s := obj(doc["spec"])
+		n := objects(s["connections"])[0]
+		if n["model"] != "test" || n["provider"] != "custom" || n["base_url"] != "https://gateway.example/v1" || !strings.Contains(wire(n), "OPENAI_TEST") || obj(s["pricing"])["multiplier"] != "1.5" || strings.Contains(wire(s), "reasoning_tokens") != rates || strings.Contains(wire(s), "12000") == rates {
+			t.Fatal("mixed sample with route, pricing or rates", doc)
+		}
+	}
+	if !strings.Contains(diag.String(), "openai/responses/reference") || !strings.Contains(diag.String(), "gateway") {
+		t.Fatal("missing source warning")
+	}
+}
+
+func TestDraftConnectionReview(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls.Add(1)
+		var body object
+		if req.Method != "POST" || req.URL.Path != "/v1/management/apps/app_0123456789ABCDEF/environments/env_0123456789ABCDEF/connection-test" || req.Header.Get("Idempotency-Key") != "" || json.NewDecoder(req.Body).Decode(&body) != nil || body["api_key"] != "test-value" || body["effort"] != "high" || body["api"] != "anthropic_messages" || body["slug"] != nil {
+			t.Error("unexpected probe")
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	defer srv.Close()
+	var diag strings.Builder
+	r := runner{ctx: t.Context(), errOut: &diag, env: map[string]string{"OPENAI_TEST": "test-value"}}
+	o := Options{Root: t.TempDir(), Command: "model", Args: []string{"probe", "smart"}, NonInteractive: true}
+	files := assistantFiles()
+	files["models/smart.yaml"] = strings.Replace(strings.Replace(files["models/smart.yaml"], "  type: language", "  type: language\n  effort: {allowed: [high]}", 1), "provider: openai", "provider: custom\n      api: anthropic_messages\n      base_url: https://provider.example/v1", 1)
+	writeFiles(t, o.Root, files)
+	probe := func() error {
+		graph, _, err := buildEnvironment(t.Context(), o.Root, "")
+		if err != nil {
+			return err
+		}
+		_, err = r.probeDraft(newClient(srv.URL, "op"), o, "app_0123456789ABCDEF", "env_0123456789ABCDEF", graph, true)
+		return err
+	}
+	if err := probe(); err == nil || calls.Load() != 0 {
+		t.Fatal("sent without confirmation")
+	}
+	o.Yes = true
+	if err := probe(); err == nil || calls.Load() != 0 {
+		t.Fatal("a local locator selected a secret without an explicit source")
+	}
+	o.FromEnv = "OPENAI_TEST"
+	if err := probe(); err == nil || calls.Load() != 1 || !strings.Contains(diag.String(), "provider.example") || strings.Contains(diag.String(), "test-value") {
+		t.Fatal("unsafe draft or repeated send", err, calls.Load())
+	}
+}
+
 func TestEnvironmentCustomLanguage(t *testing.T) {
-	for _, api := range []string{"responses", "chat_completions"} {
+	for _, api := range []string{"responses", "chat_completions", "anthropic_messages", "google_generative_ai"} {
 		dir := t.TempDir()
 		files := assistantFiles()
 		base := "provider: custom\n      api: " + api + "\n      base_url: https://provider.example/v1"
@@ -308,6 +412,7 @@ func TestEnvironmentCustomLanguage(t *testing.T) {
 			base += "\n      thinking: disabled\n      output_token_parameter: max_tokens"
 		}
 		file := strings.Replace(files["models/smart.yaml"], "provider: openai", base, 1)
+		file += "  cost: {input_tokens: '1', output_tokens: '2', cache_write_tokens: '1.25', reasoning_tokens: '2.5'}\n"
 		files["models/smart.yaml"] = file
 		writeFiles(t, dir, files)
 		if got := offline(t, dir, true, "render", "--json"); !strings.Contains(got, `"provider":"custom"`) {

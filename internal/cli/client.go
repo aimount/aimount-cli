@@ -23,6 +23,8 @@ import (
 const defaultAPI = "https://api.aimount.io"
 
 type Options struct {
+	CatalogMatch, CustomModel                    string
+	SampleRates                                  bool
 	TokenPolicy, TokenExpiry, Overlap            string
 	DocumentPath, Folder, DownloadTo             string
 	Overwrite, DryRun                            bool
@@ -370,7 +372,7 @@ func (c *Client) request(ctx context.Context, method, path, body, key string) (o
 	return c.requestWithTag(ctx, method, path, body, key, "")
 }
 func (c *Client) requestWithTag(ctx context.Context, method, path, body, key, tag string) (object, error) {
-	connection := strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
+	connection := strings.HasSuffix(path, "/connection-test") || strings.Contains(path, "/models/") && strings.Contains(path, "/connections/")
 	replace := connection && method == "POST" && strings.HasSuffix(path, "/replace-key")
 	credential := credentialCollection(path)
 	receiver := strings.HasPrefix(path, managementBase+"apps/") && strings.Contains(path, "/receiver/")
