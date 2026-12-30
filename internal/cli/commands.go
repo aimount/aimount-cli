@@ -301,6 +301,16 @@ func (r *runner) run(o Options) (Result, error) {
 	}
 	client := newClient(api, token)
 	defer client.http.CloseIdleConnections()
+	if o.Command == "operation" {
+		if token == "" || strings.HasPrefix(token, "aim_aut_") {
+			return bad("authentication_required", "Use the personal token that initiated the operation.")
+		}
+		v, err := client.observeOperation(r.ctx, o.Args[1], o.Args[0] == "wait")
+		if err != nil {
+			return result, err
+		}
+		return finish("operation "+o.Args[0], v)
+	}
 	if o.Command == "auth" && o.Args[0] == "revoke-current" {
 		if !explicitToken {
 			return bad("credential_required", "Set AIMOUNT_ACCESS_TOKEN explicitly. Use auth logout for a saved session.")

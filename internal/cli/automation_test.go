@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,53 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestOperationObservation(t *testing.T) {
+	const id = "mop_0123456789ABCDEF"
+	var reads atomic.Int32
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Idempotency-Key") != "" {
+			t.Error("observer attempted mutation")
+		}
+		switch r.URL.RequestURI() {
+		case "/v0/auth/identity":
+			io.WriteString(w, `{"principal":{"user_id":"usr_0123456789ABCDEF"},"authentication":{"method":"pat"}}`)
+		case "/v1/management/operations/" + id:
+			state := "awaiting_approval"
+			switch reads.Add(1) {
+			case 3:
+				state = "succeeded"
+			case 4:
+				cancel()
+			}
+			fmt.Fprintf(w, `{"id":"%s","action":"create_invitation","organization_id":"org_0123456789ABCDEF","status":"%s","approval_url":"https://console.example.test/operations/%s","expires_at":"2031-02-01T10:00:00Z","invitation_url":"private-marker"}`, id, state, id)
+		default:
+			t.Error(r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	for i, action := range []string{"status", "wait", "wait", "wait"} {
+		var out bytes.Buffer
+		c := t.Context()
+		if i == 2 {
+			c = ctx
+		}
+		args := []string{"operation", action, id, "--json"}
+		if i == 3 {
+			args[2] = "../approve"
+		}
+		code := Main(c, args, map[string]string{"AIMOUNT_API_URL": server.URL, "AIMOUNT_ACCESS_TOKEN": "synthetic", "HOME": t.TempDir()}, os.Stdin, &out, &out)
+		if (code == 0) != (i < 2) || strings.Contains(out.String(), "private-marker") || i == 0 && (!strings.Contains(out.String(), "awaiting_approval") || reads.Load() != 1) || i == 1 && !strings.Contains(out.String(), "succeeded") {
+			t.Fatal("wrong operation observation", i, code, reads.Load())
+		}
+	}
+	if reads.Load() != 4 {
+		t.Fatal("unexpected number of reads", reads.Load())
+	}
+}
 
 func TestAutomationDelivery(t *testing.T) {
 	const id = "aut_0123456789ABCDEF"

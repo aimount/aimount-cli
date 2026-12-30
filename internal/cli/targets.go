@@ -281,7 +281,7 @@ func usesBinding(o Options) bool {
 	if o.Command == "app" && len(o.Args) > 0 && (o.Args[0] == "list" || o.Args[0] == "create") {
 		return false
 	}
-	return o.Command != "auth" && o.Command != "org"
+	return o.Command != "auth" && o.Command != "org" && o.Command != "operation"
 }
 
 // A binding is local input, not permission to forward shell credentials.

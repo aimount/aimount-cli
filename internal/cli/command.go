@@ -124,6 +124,17 @@ func parseOptions(args []string, env map[string]string, tty bool) (Options, erro
 	login.MarkFlagsMutuallyExclusive("development", "app-create")
 	leaf(auth, "logout", "Revoke and remove the saved CLI session for the selected API", "")
 	leaf(auth, "revoke-current", "Revoke the token supplied in AIMOUNT_ACCESS_TOKEN", "")
+	operation := group("operation", "Observe an approval initiated with your personal token")
+	for _, action := range []string{"status", "wait"} {
+		cmd := leaf(operation, action, map[string]string{"status": "Read the current outcome once", "wait": "Wait for an outcome without resubmitting the operation"}[action], "")
+		cmd.Use = action + " <mop_…>"
+		cmd.Args = func(_ *cobra.Command, args []string) error {
+			if len(args) != 1 || !idValid(args[0], "mop") {
+				return errors.New("provide a management operation ID")
+			}
+			return nil
+		}
+	}
 	automation := group("automation-token", "Manage CI tokens for one Environment with a personal token")
 	automation.PersistentFlags().Var(&stringOption{target: &o.App}, "app", "App address org/app or id:app_…")
 	automation.PersistentFlags().Var(&stringOption{target: &o.Layer}, "env", "Environment slug or id:env_…")

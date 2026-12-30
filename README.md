@@ -362,6 +362,22 @@ is uncertain, inspect the inventory before rotating or revoking the affected ID.
 `aimount auth revoke-current --yes` revokes both secrets of the explicit
 `AIMOUNT_ACCESS_TOKEN`; `auth logout` acts only on the saved login.
 
+## Browser approvals
+
+When a Management request returns `202` with `awaiting_approval`, open its
+`approval_url` in Console as the person who issued the PAT. Review the action
+within 15 minutes. With the original PAT and API URL, observe the operation:
+
+```sh
+aimount operation status mop_0123456789ABCDEF --json
+aimount operation wait mop_0123456789ABCDEF
+```
+
+`status` reads once. `wait` only polls; interrupting it leaves the operation
+alone. Inspect `status` before continuing automation. A successful read can
+report `declined`, `expired`, `invalidated`, `failed` or `uncertain`. Neither
+command submits a decision or recovers an invitation secret.
+
 ## App credentials
 
 ```sh

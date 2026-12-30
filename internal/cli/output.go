@@ -155,6 +155,14 @@ func printText(out io.Writer, result Result, o Options) {
 		}
 	}
 	switch result.Command {
+	case "operation status", "operation wait":
+		line("Operation", value["id"])
+		line("Status", value["status"])
+		if value["status"] == "awaiting_approval" {
+			line("Review in Console", value["approval_url"])
+			line("Expires", value["expires_at"])
+		}
+		line("Result", value["result_id"])
 	case "auth revoke-current":
 		fmt.Fprintln(out, "Token revoked. Unset AIMOUNT_ACCESS_TOKEN in your shell.")
 	case "automation-token list":
