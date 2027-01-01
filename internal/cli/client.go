@@ -312,7 +312,7 @@ func (e *APIError) Error() string {
 			message += " Credential ID: " + e.CredentialID
 		}
 		return message
-	case "tool_secret_limit":
+	case "webhook_secret_limit", "tool_secret_limit":
 		return "Two webhook secrets are already active. Verify the switch before revoking one."
 	case "invalid_credential", "unauthorized":
 		return "The API did not accept your credentials."

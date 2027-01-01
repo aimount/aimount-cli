@@ -15,6 +15,10 @@ func mergeName(d object) string {
 	return str(d["kind"]) + "/" + str(d["slug"])
 }
 
+func missingStorage(d object) bool {
+	return d["kind"] == "storage" && (d["decision"] == "delete" || d["decision"] == "conflict" && d["source_missing"] == true)
+}
+
 func writeComparison(out io.Writer, diff object) {
 	fmt.Fprintln(out, "App", diff["app_id"], diff["source_environment_id"], "→", diff["environment_id"])
 	for _, d := range objects(diff["differences"]) {
@@ -22,7 +26,11 @@ func writeComparison(out io.Writer, diff object) {
 		if d["local"] == true {
 			local = " (Local, excluded by default)"
 		}
-		fmt.Fprintln(out, strings.ToUpper(str(d["decision"])), mergeName(d)+local)
+		if missingStorage(d) {
+			fmt.Fprintln(out, "RETAIN", mergeName(d)+local, "(delete separately in the target)")
+		} else {
+			fmt.Fprintln(out, strings.ToUpper(str(d["decision"])), mergeName(d)+local)
+		}
 	}
 }
 
@@ -48,6 +56,12 @@ func mergeSelections(o Options, diffs []object) ([]any, error) {
 			continue
 		}
 		if d["local"] == true && (!explicit || !o.IncludeLocal) {
+			continue
+		}
+		if missingStorage(d) && resolution != "target" {
+			if explicit {
+				return nil, commandError("invalid_selection", "Merge cannot delete "+name+". Delete it separately in the target.", 1)
+			}
 			continue
 		}
 		if resolution == "" {
@@ -107,7 +121,12 @@ func (r *runner) mergeEnvironment(c *Client, o Options, target object) (object, 
 			return nil, invalid
 		}
 		seen[mergeName(d)] = true
-		diffs = append(diffs, fields(d, "kind", "slug", "local", "decision"))
+		if _, present := d["source_missing"]; present {
+			if _, ok := d["source_missing"].(bool); !ok {
+				return nil, invalid
+			}
+		}
+		diffs = append(diffs, fields(d, "kind", "slug", "local", "decision", "source_missing"))
 	}
 	diff := object{"app_id": app, "environment_id": env, "source_environment_id": source["id"], "differences": diffs, "comparison": raw["comparison"]}
 	if o.Args[0] == "diff" {

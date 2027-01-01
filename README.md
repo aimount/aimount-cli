@@ -470,6 +470,9 @@ an existing entry. JSON create/revoke results include `.result.id` and
 `.result.app_id`; list exposes `.result.items` and `.result.app_id`.
 
 App API keys use `app_credentials`; signing secrets use `webhook_secrets`.
+CLI-issued keys explicitly request full Users, Sessions and Memory, User Token issuance,
+and read access to Agents and Quotas. Files, Events and transcription are not granted.
+Use the Console to select a different combination, including File access.
 Add `--quotas-write` to `app api-key create` or `app connect` to allow Reset and
 Grant. This requires `quota_adjustments` and sends `permissions.quotas: write` only when issuing
 a new key. The default grants no adjustment authority. `connect` never upgrades

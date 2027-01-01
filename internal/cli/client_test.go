@@ -145,6 +145,13 @@ func TestApplyTransportCannotReplayOnReusedConnection(t *testing.T) {
 	}
 }
 
+func TestWebhookLimitExplainsRotation(t *testing.T) {
+	err := &APIError{Status: 409, Code: safeCredentialError(409, "webhook_secret_limit")}
+	if !strings.Contains(err.Error(), "revoking") {
+		t.Fatal(err)
+	}
+}
+
 func TestInteractiveRevokeFailsClosed(t *testing.T) {
 	const runtimePath = "/v1/management/apps/app_0000000000000001/environments/env_0000000000000001/keys"
 	const app = "app_0000000000000001"

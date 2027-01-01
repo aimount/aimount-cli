@@ -65,6 +65,9 @@ func (r *runner) agentCheck(c *Client, o Options, target object) (object, error)
 		result, err = c.send(r.ctx, "POST", path, body, key, "", o.RecoverKey != "")
 		if err != nil {
 			if a, ok := err.(*APIError); ok && a.Status >= 400 && a.Status < 500 && a.Status != 408 && a.Code != "invalid_response" {
+				if o.RecoverKey != "" && (a.Code == "check_receipt_unavailable" || a.Code == "stop_receipt_unavailable") {
+					return nil, unknown
+				}
 				return nil, err
 			}
 			return nil, unknown

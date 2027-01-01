@@ -114,6 +114,17 @@ func TestEnvironmentRetainedStorage(t *testing.T) {
 }
 
 func TestEnvironmentMergeSelection(t *testing.T) {
+	missing := []object{{"kind": "storage", "slug": "faq", "decision": "delete", "source_missing": true}}
+	if s, err := mergeSelections(Options{}, missing); err != nil || len(s) != 0 {
+		t.Error("implicit Storage deletion", s, err)
+	}
+	missing[0]["decision"] = "conflict"
+	if _, err := mergeSelections(Options{Take: []string{"storage/faq"}}, missing); err == nil {
+		t.Error("accepted Storage deletion during conflict")
+	}
+	if s, err := mergeSelections(Options{Keep: []string{"storage/faq"}}, missing); err != nil || len(s) != 1 {
+		t.Error("cannot retain target", err)
+	}
 	diffs := []object{{"kind": "tool", "slug": "lookup", "decision": "update"}, {"kind": "agent", "slug": "private", "decision": "conflict", "local": true}, {"kind": "access", "slug": "", "decision": "keep"}}
 	for _, o := range []Options{{Yes: true}, {Take: []string{"agent/private"}, IncludeLocal: true}, {Keep: []string{"agent/private"}, IncludeLocal: true}} {
 		s, err := mergeSelections(o, diffs)

@@ -451,8 +451,12 @@ func (r *runner) issueEnvironment(c *Client, app, env, name, key string, quotasW
 	hint := (Options{API: c.API}).suggest(recovery)
 	unknown := commandError("credential_create_unknown", "Issuance unconfirmed. Check IDs before another attempt: "+hint, 1)
 	body := object{"name": name}
-	if quotasWrite {
-		body["permissions"] = object{"sessions": "full", "users": "full", "user_tokens": true, "memory": "full", "files": "full", "agents": "read", "quotas": "write"}
+	if api {
+		quotas := "read"
+		if quotasWrite {
+			quotas = "write"
+		}
+		body["permissions"] = object{"sessions": "full", "users": "full", "user_tokens": true, "memory": "full", "files": "none", "agents": "read", "quotas": quotas}
 	}
 	m, err := c.request(r.ctx, "POST", path, wire(body), "")
 	if err != nil {
