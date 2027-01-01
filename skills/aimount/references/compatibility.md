@@ -1,6 +1,6 @@
 # Compatibility and installation
 
-The seven local workflows were verified with the Environment CLI at `09b1f30` and the `aimount` SDK source at `655fd22` (`0.1.0-beta.0` package metadata). These are source revisions, not minimum public versions. A public compatible release has not been verified. Do not prescribe an npm install or claim that a newer tag works by version alone.
+The previous seven local workflows were verified with the Environment CLI at `09b1f30` and the `aimount` SDK source at `655fd22` (`0.1.0-beta.0` package metadata). The new headless candidate instead requires `createAssistantAPI` on both direct entries and, for React, `@aimount/react/assistant` with matching `aimount` and React peers. The historical root `@aimount/react` is not that adapter. These are source revisions, not minimum public versions. A public compatible release has not been verified. Do not prescribe an npm install or claim that a newer tag works by version alone.
 
 Use the official `https://github.com/aimount/aimount-cli` checkout at the **same reviewed revision as the binary**. From the repository root, for a host that discovers `.agents/skills`:
 

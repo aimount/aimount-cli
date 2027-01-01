@@ -104,7 +104,7 @@ Mappings merge in that order, lists replace, `null` removes a field. Use
 `override: replace` with a complete file or `override: remove` alone. Markdown
 replaces the full instruction. The CLI validates references after merging.
 
-`aimount generate --env local` writes `App` for `createAssistant<App>()` and
+`aimount generate --env local` writes `App` for `createAssistantAPI<App>()`, browser `createAssistant<App>()` and
 `createToolHandler<App>()`, and Go constants and Tool types in `aimount.gen.go`.
 Paths are relative to the Stack, within its parent tree. Use `--check` in CI
 to fail on missing or stale outputs. Generation does not overwrite handwritten
