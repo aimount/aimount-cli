@@ -1414,8 +1414,11 @@ func TestExecutableAppCredentials(t *testing.T) {
 					attempt := posts.Add(1)
 					body, _ := io.ReadAll(r.Body)
 					want := `{"name":"Production backend"}`
-					if withScope {
-						want = `{"name":"Production backend","permissions":{"agents":"read","files":"full","memory":"full","quotas":"write","sessions":"full","user_tokens":true,"users":"full"}}`
+					if runtimeKey {
+						want = `{"name":"Production backend","permissions":{"agents":"read","files":"none","memory":"full","quotas":"read","sessions":"full","user_tokens":true,"users":"full"}}`
+						if withScope {
+							want = strings.Replace(want, `"quotas":"read"`, `"quotas":"write"`, 1)
+						}
 					}
 					if string(body) != want || r.Header.Get("Content-Type") != "application/json" {
 						t.Error("wrong credential create wire body")

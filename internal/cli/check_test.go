@@ -44,7 +44,7 @@ func TestCheckStopEmptyAccepted(t *testing.T) {
 }
 
 func TestCheckRecoveryCannotStartWork(t *testing.T) {
-	var starts, sends, reads atomic.Int32
+	var starts, sends, reads, lookups atomic.Int32
 	var original atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -66,6 +66,11 @@ func TestCheckRecoveryCannotStartWork(t *testing.T) {
 			}
 			if r.Header.Get("Idempotency-Recovery-Only") != "true" || original.Load() != r.Header.Get("Idempotency-Key") {
 				t.Error("incorrect recovery")
+			}
+			if lookups.Add(1) == 1 {
+				w.WriteHeader(409)
+				io.WriteString(w, `{"error":{"code":"check_receipt_unavailable","message":"Conflict"}}`)
+				return
 			}
 			w.WriteHeader(202)
 			io.WriteString(w, `{"id":"req_0123456789ABCDEF","session_id":"ses_0123456789ABCDEF","agent":"main","mode":"quick","status":"running"}`)
@@ -98,6 +103,10 @@ func TestCheckRecoveryCannotStartWork(t *testing.T) {
 	var problem *CommandError
 	if !errors.As(err, &problem) || problem.Code != "check_unconfirmed" || sends.Load() != 1 || problem.Details["key"] != original.Load() {
 		t.Fatal("missing recovery key", err)
+	}
+	_, err = run("--recover-key", str(problem.Details["key"]))
+	if !errors.As(err, &problem) || problem.Code != "check_unconfirmed" || problem.Details["key"] != original.Load() {
+		t.Fatal("missing receipt must preserve the recovery key", err)
 	}
 	v, err := run("--recover-key", str(problem.Details["key"]))
 	if err != nil || v["text"] != "answer" || v["secret"] != nil || starts.Load() != 1 || sends.Load() != 1 || reads.Load() != 1 {

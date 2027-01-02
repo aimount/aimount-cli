@@ -145,6 +145,13 @@ func TestApplyTransportCannotReplayOnReusedConnection(t *testing.T) {
 	}
 }
 
+func TestWebhookLimitExplainsRotation(t *testing.T) {
+	err := &APIError{Status: 409, Code: safeCredentialError(409, "webhook_secret_limit")}
+	if !strings.Contains(err.Error(), "revoking") {
+		t.Fatal(err)
+	}
+}
+
 func TestInteractiveRevokeFailsClosed(t *testing.T) {
 	const runtimePath = "/v1/management/apps/app_0000000000000001/environments/env_0000000000000001/keys"
 	const app = "app_0000000000000001"
@@ -156,6 +163,8 @@ func TestInteractiveRevokeFailsClosed(t *testing.T) {
 		{"revoked-only", apiKeys, runtimePage(strings.TrimSuffix(item, "}") + `,"revoked_at":"2026-11-02T00:00:00Z"}`), "", "credential_not_found"},
 		{"multiple-pages", apiKeys, strings.Replace(runtimePage(item), "null", `"next"`, 1), runtimePage(item), "invalid_response"},
 		{"wrong-app", apiKeys, runtimePage(strings.Replace(item, app, "app_0000000000000002", 1)), "", "invalid_response"},
+		{"malformed-expiry", apiKeys, runtimePage(strings.TrimSuffix(item, "}") + `,"expires_at":"unknown"}`), "", "invalid_response"},
+		{"null-revocation", apiKeys, runtimePage(strings.TrimSuffix(item, "}") + `,"revoked_at":null}`), "", "invalid_response"},
 		{"bad-later-page", apiKeys, strings.Replace(runtimePage(item), "null", `"next"`, 1), `{}`, "invalid_response"},
 		{"duplicate-field", apiKeys, runtimePage(strings.TrimSuffix(item, "}") + `,"name":"different"}`), "", "invalid_response"},
 		{"webhook-no-match", webhookSecrets, `{"items":[]}`, "", "credential_not_found"},

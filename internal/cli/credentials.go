@@ -68,18 +68,14 @@ func credentialMetadata(m object, app string, runtime bool) object {
 	}
 	out := fields(m, "id", "name", "created_at")
 	if runtime {
-		if m["app_id"] != app {
+		if m["app_id"] != nil && m["app_id"] != app {
 			return nil
 		}
-		if raw, present := m["scopes"]; present {
-			scopes, ok := raw.([]any)
-			if !ok || len(scopes) > 1 || len(scopes) == 1 && scopes[0] != quotaWriteScope {
-				return nil
-			}
-			out["scopes"] = scopes
+		if obj(m["permissions"])["quotas"] == "write" {
+			out["scopes"] = []any{quotaWriteScope}
 		}
 		for _, field := range []string{"expires_at", "revoked_at"} {
-			if value, present := m[field]; present {
+			if value, present := m[field]; present && !(field == "expires_at" && value == nil) {
 				if _, err := time.Parse(time.RFC3339Nano, str(value)); err != nil {
 					return nil
 				}
@@ -112,22 +108,7 @@ func listAppCredentials(ctx context.Context, c *Client, path, app string, runtim
 	safe := make([]object, 0, len(items))
 	seen := map[string]bool{}
 	for _, item := range items {
-		raw := obj(item)
-		if runtime {
-			meta := fields(raw, "id", "name", "created_at", "revoked_at")
-			if raw["app_id"] != nil && raw["app_id"] != app {
-				return nil, invalid
-			}
-			meta["app_id"] = app
-			if raw["expires_at"] != nil {
-				meta["expires_at"] = raw["expires_at"]
-			}
-			if obj(raw["permissions"])["quotas"] == "write" {
-				meta["scopes"] = []any{quotaWriteScope}
-			}
-			raw = meta
-		}
-		m := credentialMetadata(raw, app, runtime)
+		m := credentialMetadata(obj(item), app, runtime)
 		id := str(m["id"])
 		if m == nil || seen[id] {
 			return nil, invalid
